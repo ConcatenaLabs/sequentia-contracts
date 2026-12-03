@@ -633,6 +633,14 @@ func decodeProgram(program, witness []byte) ([]*sNode, error) {
 	if err := checkCanonical(nodes); err != nil {
 		return nil, err
 	}
+	if witness == nil {
+		for _, n := range nodes {
+			if n.tag == "hidden" && string(n.hidden) != string(failRoot()) {
+				return nil, decodeErr(fmt.Sprintf("the program has a hidden node whose root %x is not a fail's; a program "+
+					"compiled with debug symbols holds such nodes: seal one compiled without them", n.hidden))
+			}
+		}
+	}
 	seenHidden := map[string]bool{}
 	for _, n := range nodes {
 		if n.tag == "hidden" {
@@ -968,11 +976,104 @@ func checkSharing(nodes []*sNode, withValues bool) error {
 // ---------------------------------------------------------------------------
 // Cost: the library's bound analysis.
 
+// failRoot is the one hidden node a committed program may hold: the
+// commitment root of a fail node of zero entropy, the arm the compiler's
+// unwrap never takes.
+func failRoot() []byte { return compress(cmrIV["fail"], make([]byte, 64)) }
+
+// cannotSucceed marks each node of a committed program that cannot succeed:
+// a fail, or a hidden node (a fail's root); a case both of whose arms cannot;
+// any other combinator with a child that cannot.
+func cannotSucceed(nodes []*sNode) []bool {
+	marks := make([]bool, len(nodes))
+	for i, n := range nodes {
+		switch {
+		case n.tag == "fail" || n.tag == "hidden":
+			marks[i] = true
+		case n.tag == "case":
+			marks[i] = marks[n.children[0]] && marks[n.children[1]]
+		default:
+			for _, c := range n.children {
+				marks[i] = marks[i] || marks[c]
+			}
+		}
+	}
+	return marks
+}
+
+// costProgram is the cost program: every case with exactly one arm that
+// cannot succeed has that arm replaced by a hidden node of its root. It keeps
+// the committed program's sharing, is listed in canonical order, and has its
+// types inferred again.
+func costProgram(nodes []*sNode) ([]*sNode, error) {
+	marks := cannotSucceed(nodes)
+	if marks[len(nodes)-1] {
+		return nil, decodeErr("the program cannot succeed: its root cannot succeed, so it has no cost program")
+	}
+	var out []*sNode
+	index := map[int]int{}
+	hidden := map[string]int{}
+	hiddenOf := func(root []byte) int {
+		key := string(root)
+		if i, ok := hidden[key]; ok {
+			return i
+		}
+		out = append(out, &sNode{tag: "hidden", hidden: root, cmr: root})
+		hidden[key] = len(out) - 1
+		return len(out) - 1
+	}
+	type frame struct {
+		i     int
+		ready bool
+	}
+	stack := []frame{{len(nodes) - 1, false}}
+	for len(stack) > 0 {
+		f := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if _, ok := index[f.i]; ok {
+			continue
+		}
+		n := nodes[f.i]
+		if n.tag == "hidden" {
+			index[f.i] = hiddenOf(n.hidden)
+			continue
+		}
+		replaced := func(c int) bool { return n.tag == "case" && marks[c] }
+		if !f.ready {
+			stack = append(stack, frame{f.i, true})
+			for j := len(n.children) - 1; j >= 0; j-- {
+				c := n.children[j]
+				if _, ok := index[c]; !ok && !replaced(c) {
+					stack = append(stack, frame{c, false})
+				}
+			}
+			continue
+		}
+		kids := make([]int, len(n.children))
+		for j, c := range n.children {
+			if replaced(c) {
+				kids[j] = hiddenOf(nodes[c].cmr)
+			} else {
+				kids[j] = index[c]
+			}
+		}
+		m := &sNode{tag: n.tag, children: kids, jet: n.jet, wordSize: n.wordSize, wordValue: n.wordValue,
+			hidden: n.hidden, entropy: n.entropy, cmr: n.cmr}
+		out = append(out, m)
+		index[f.i] = len(out) - 1
+	}
+	if err := inferTypes(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 const overheadMilli = 100
 
 // costMilli is the static cost bound of a decoded program, in milli weight
-// units, as the library's analyseBounds computes it. A fail node, which the
-// library never decodes, is never executed and costs nothing, as a hidden node.
+// units, as the library's analyseBounds computes it. On a committed program
+// holding a fail, which the library never decodes, the fail costs nothing:
+// that number is not max_cost_wu, which is the bound of costProgram(nodes).
 func costMilli(nodes []*sNode) uint64 {
 	cost := make([]uint64, len(nodes))
 	for i, n := range nodes {

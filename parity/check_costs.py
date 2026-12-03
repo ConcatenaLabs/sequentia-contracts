@@ -9,13 +9,14 @@ every Simplicity program of templates/*/descriptor.v3.json and of
 docs/descriptor-vectors/: the committed programs (max_cost_wu), and the
 spends' pruned programs with their witness data (the cost of a spend).
 
-The library's decoder refuses a fail node, which only an arm of a case that no
-spend may take holds (SimplicityHL's panic is `comp unit fail`). So a committed
-program with fail nodes is given to the library with each such arm written as
-a hidden node of the same root: the program a spend that takes the other arm
-reveals, with the same root. Its bound equals the committed program's when the
-other arm costs at least as much as the panicking one, and the script reports
-whether the two agree.
+A committed program's max_cost_wu is the bound of its cost program: every
+case with exactly one arm that cannot succeed has that arm hidden (a fail
+cannot succeed, nor can a hidden node, which only ever stands for a fail's
+root, a case both of whose arms cannot, or any other combinator with a child
+that cannot). The library's decoder refuses a fail node, and accepts the cost
+program, which holds none: the script builds it (mirrors/python), encodes it in
+canonical order with the committed program's sharing, and requires the
+library's root and bound to equal the readers'.
 """
 import argparse
 import base64
@@ -132,41 +133,6 @@ def encode(nodes, fail_as_hidden):
     return w.bytes()
 
 
-def hide_failing_arms(nodes):
-    """The program with each case arm that holds a fail node written as a
-    hidden node of its root, re-listed in canonical order."""
-    # A fail node reachable from a node without passing through a case: an
-    # arm holding one is hidden; fail nodes behind deeper cases are left to
-    # those cases.
-    has_fail = []
-    for n in nodes:
-        has_fail.append(n.tag == "fail" or n.tag != "case" and any(has_fail[c] for c in n.children))
-    out, index = [], {}
-
-    def emit(i, hide):
-        key = (i, hide)
-        if key in index:
-            return index[key]
-        n = nodes[i]
-        if hide:
-            h = S.Node("hidden")
-            h.hidden = n.cmr
-            h.cmr = n.cmr
-            out.append(h)
-        else:
-            kids = []
-            for k, c in enumerate(n.children):
-                kids.append(emit(c, n.tag == "case" and has_fail[c] and not nodes[c].tag == "hidden"))
-            m = S.Node(n.tag, kids)
-            m.jet, m.word, m.hidden, m.entropy, m.cmr = n.jet, n.word, n.hidden, n.entropy, n.cmr
-            out.append(m)
-        index[key] = len(out) - 1
-        return index[key]
-    emit(len(nodes) - 1, False)
-    # Two hidden nodes of one root are one node.
-    return out
-
-
 def value_bits(nodes):
     out = []
     for n in nodes:
@@ -195,6 +161,8 @@ def programs():
                             None, s["cmr"], None, s["max_cost_wu"]))
     vec = os.path.join(ROOT, "docs", "descriptor-vectors")
     for p in json.load(open(os.path.join(vec, "programs.json")))["programs"]:
+        if "refused" in p:
+            continue  # the readers' refusals; nothing to cost
         out.append(("programs.json:" + p["name"], base64.b64decode(p["program"]), None, p["cmr"],
                     p["cost_milli"], p["max_cost_wu"]))
     for c in json.load(open(os.path.join(vec, "stacks.json")))["cases"]:
@@ -224,12 +192,14 @@ def main():
         failed = 0
         for where, program, witness, cmr, cost, max_wu in programs():
             nodes = S.decode(program, witness)
-            fails = sum(n.tag == "fail" for n in nodes)
-            given = encode(hide_failing_arms(nodes), False) if witness is None and fails else program
-            if witness is None and not fails and given != program:
-                print("FAIL %s: the program does not encode back to itself" % where)
-                failed += 1
-                continue
+            if witness is None:
+                # A committed program: its bound is its cost program's.
+                cp = S.cost_program(nodes)
+                given = encode(cp, False)
+                ours = S.cost_milli(cp)
+                hidden = sum(n.tag == "hidden" for n in cp)
+            else:
+                given, ours, hidden = program, S.cost_milli(nodes), 0
             args = [exe, given.hex()] + ([witness.hex()] if witness is not None else [])
             r = subprocess.run(args, capture_output=True, text=True).stdout.split()
             if r[0] != "cmr":
@@ -237,11 +207,10 @@ def main():
                 failed += 1
                 continue
             lib_cmr, lib_cost = r[1], int(r[3])
-            ours = S.cost_milli(nodes)
             ok = lib_cost == ours and (cmr is None or lib_cmr == cmr) and lib_cmr == S.root(nodes)
             ok = ok and (cost is None or cost == lib_cost) and (max_wu is None or max_wu == -(-lib_cost // 1000))
             print("%s %s: library cost %d milli%s%s" % ("ok  " if ok else "FAIL", where, lib_cost,
-                                                     ", its %d fail nodes' arms hidden" % fails if fails else "",
+                                                     ", the cost program with %d hidden nodes" % hidden if hidden else "",
                                                      "" if max_wu is None else ", max_cost_wu %d" % max_wu))
             failed += not ok
         print("%d programs, %d differ" % (len(programs()), failed))

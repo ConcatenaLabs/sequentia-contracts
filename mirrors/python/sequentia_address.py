@@ -699,7 +699,7 @@ def _simplicity():
     return importlib.import_module("sequentia_simplicity")
 
 
-# Types (§3.3): ("word", n), ("bool",), ("Pubkey",), ("Signature",),
+# Types: ("word", n), ("bool",), ("Pubkey",), ("Signature",),
 # ("tuple", [..]), ("either", a, b), ("option", a), ("array", a, n).
 
 _WORDS = [("u256", 256), ("u128", 128), ("u64", 64), ("u32", 32), ("u16", 16), ("u8", 8),
@@ -1297,7 +1297,10 @@ def _check_program(S, leaf):
         src = w["source"]
         if not (src.startswith("param:") or src.startswith("slot:")) and w["name"] not in leaf["witness_nodes"]:
             raise ValueError("witness %s is declared and names no witness node" % w["name"])
-    wu = -(-S.cost_milli(nodes) // 1000)
+    try:
+        wu = -(-S.cost_milli(S.cost_program(nodes)) // 1000)
+    except S.DecodeError as e:
+        raise ValueError(str(e))
     if wu != leaf["max_cost_wu"]:
         raise ValueError("max_cost_wu is %d, the program's cost bound is %d" % (leaf["max_cost_wu"], wu))
 
@@ -1374,7 +1377,7 @@ def _check_continues(t, p, wits):
 
 
 def readable_form(d, leaf, values=None):
-    """The form (§3.6) a leaf is read in, or None when it is unreadable.
+    """The form a leaf is read in, or None when it is unreadable.
     values, when given, are the instance's parameter values."""
     t = d["template"]
     tree = _node3(t["tree"], 0, "template.tree")
@@ -1454,7 +1457,7 @@ def pruned_cost(witness, program):
 
 
 def walk_stack(d, params, slots, stack):
-    """Reads a spend of an instance (§3.12). stack: witness values, pruned
+    """Reads a spend of an instance. stack: witness values, pruned
     program, root, control block (bytes), then an annex if any. Returns the
     leaf's name and the values of the witnesses the spend reached."""
     S = _simplicity()
@@ -1488,20 +1491,153 @@ def _walk(S, leaf, witness, program):
         name = leaf["witness_nodes"][k]
         ty = parse_type(declared[name]["type"])
         for node in reached[k]:
-            if node.target is not structure(ty):
-                raise ValueError("witness %s is of type %s in the spend, not the structure of %s"
+            if not narrows(node.target, structure(ty)):
+                raise ValueError("witness %s is of type %s in the spend, which does not narrow the structure of %s"
                                  % (name, S.structure_text(node.target), declared[name]["type"]))
-            v, at = bits_value(ty, node.value)
+            v, at = read_under(ty, node.target, node.value, 0)
             if at != len(node.value):
                 raise ValueError("witness %s's value is not of its type's width" % name)
-            if name in out and out[name] != v:
-                raise ValueError("witness %s carries two values in one spend" % name)
+            if name in out:
+                joined = _join(out[name], v)
+                if joined is _CONFLICT:
+                    raise ValueError("witness %s carries two values in one spend" % name)
+                v = joined
             out[name] = v
     return out
 
 
+ABSENT = {"absent": None}
+_CONFLICT = object()
+UNIT_PART = "the reading needs a value from a part that is unit in the spend"
+
+
+def _is_absent(v):
+    return v == ABSENT
+
+
+def _holds_absent(v):
+    if _is_absent(v):
+        return True
+    if isinstance(v, list):
+        return any(_holds_absent(x) for x in v)
+    if isinstance(v, dict):
+        return any(_holds_absent(x) for x in v.values())
+    return False
+
+
+def _join(a, b):
+    """Two readings of one name joined: a part one does not carry is taken
+    from the other; _CONFLICT when they disagree on a part both carry."""
+    if _is_absent(a):
+        return b
+    if _is_absent(b):
+        return a
+    if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        parts = [_join(x, y) for x, y in zip(a, b)]
+        return _CONFLICT if any(p is _CONFLICT for p in parts) else parts
+    if isinstance(a, dict) and isinstance(b, dict) and len(a) == 1 and list(a) == list(b):
+        (k, x), = a.items()
+        p = _join(x, b[k])
+        return _CONFLICT if p is _CONFLICT else {k: p}
+    return a if a == b and type(a) is type(b) else _CONFLICT
+
+
+def narrows(s, t):
+    """Whether a spend's type s narrows a declared structure t: equal; unit in
+    the spend; unit in the declaration, whatever the spend's; or both sums, or
+    both products, part by part."""
+    S = _simplicity()
+    if s is t or s is S.UNIT or t is S.UNIT:
+        return True
+    if s[0] == t[0] and s[0] in "+*":
+        return narrows(s[1], t[1]) and narrows(s[2], t[2])
+    return False
+
+
+def _skip(s, bits, at):
+    stack = [s]
+    while stack:
+        x = stack.pop()
+        if x[0] == "+":
+            if at >= len(bits):
+                raise ValueError("the bits run out")
+            b = bits[at]
+            at += 1
+            stack.append(x[2] if b else x[1])
+        elif x[0] == "*":
+            stack.append(x[2])
+            stack.append(x[1])
+    return at
+
+
+def read_under(t, s, bits, at):
+    """Reads a value of declared type t from bits of the spend's type s, which
+    narrows t: (value, next position). A part unit in the declaration is
+    skipped and reads as None; a part unit in the spend only reads as ABSENT;
+    a word that is not whole in the spend reads as ABSENT."""
+    S = _simplicity()
+    ts = structure(t)
+    if ts is S.UNIT:
+        return None, _skip(s, bits, at)
+    if s is S.UNIT:
+        return dict(ABSENT), at
+    k = t[0]
+    if k in ("word", "Pubkey", "Signature"):
+        if s is ts:
+            w = S.bit_width(s)
+            if at + w > len(bits):
+                raise ValueError("the bits run out")
+            v, _ = bits_value(t, bits[at:at + w])
+            return v, at + w
+        return dict(ABSENT), _skip(s, bits, at)
+    if k in ("bool", "either", "option"):
+        if s[0] != "+":
+            raise ValueError("the spend's type does not have the shape of %s" % type_text(t))
+        if at >= len(bits):
+            raise ValueError("the bits run out")
+        b = bits[at]
+        at += 1
+        unit = ("tuple", [])
+        left, right = {"bool": (unit, unit), "either": (t[1], t[2]) if k == "either" else None,
+                       "option": (unit, t[1]) if k == "option" else None}[k]
+        v, at = read_under(right if b else left, s[2] if b else s[1], bits, at)
+        if k == "bool":
+            return b == 1, at
+        if k == "option":
+            return ({"some": v} if b else {"none": None}), at
+        return ({"right": v} if b else {"left": v}), at
+    items = t[1] if k == "tuple" else [t[1]] * t[2]
+    vs, at = _read_fold(items, s, bits, at)
+    return vs, at
+
+
+def _read_fold(items, s, bits, at):
+    S = _simplicity()
+    if len(items) == 1:
+        v, at = read_under(items[0], s, bits, at)
+        return [v], at
+    if s is S.UNIT:
+        out = []
+        for it in items:
+            v, at = read_under(it, s, bits, at)
+            out.append(v)
+        return out, at
+    if s[0] != "*":
+        raise ValueError("the spend's type does not have the shape of the declared tuple")
+    n = len(items)
+    p = 1
+    while p < n:
+        p *= 2
+    h = n - p // 2
+    a, at = _read_fold(items[:h], s[1], bits, at)
+    b, at = _read_fold(items[h:], s[2], bits, at)
+    return a + b, at
+
+
 def _matches(v, branch):
     for c in branch:
+        if _is_absent(v):
+            raise ValueError(UNIT_PART)
         if c in ("false", "true") and v is (c == "true"):
             v = None
         elif isinstance(v, dict) and list(v) == [c]:
@@ -1512,7 +1648,7 @@ def _matches(v, branch):
 
 
 def follow_stack(d, params, slots, stack, outputs):
-    """Follows a spend (§3.11). Returns {"output": i, "slots": {...}} or
+    """Follows a spend. Returns {"output": i, "slots": {...}} or
     {"unknown": reason}."""
     try:
         leaf, reading = walk_stack(d, params, slots, stack)
@@ -1525,7 +1661,11 @@ def follow_stack(d, params, slots, stack, outputs):
             w = p["select"]["witness"]
             if w not in reading:
                 return {"unknown": "the selecting witness %s was not reached" % w}
-            if _matches(reading[w], p["select"]["branch"]):
+            try:
+                hit = _matches(reading[w], p["select"]["branch"])
+            except ValueError as e:
+                return {"unknown": "the walk failed: %s" % e}
+            if hit:
                 path = p
                 break
     if path is None:
@@ -1540,6 +1680,8 @@ def follow_stack(d, params, slots, stack, outputs):
         w = how[len("witness:"):]
         if w not in reading:
             return {"unknown": "witness %s, which continues names, was not reached by the spend" % w}
+        if _holds_absent(reading[w]):
+            return {"unknown": "witness %s: %s" % (w, UNIT_PART)}
         if not isinstance(reading[w], str):
             return {"unknown": "witness %s's value is not a slot value" % w}
         nxt[slot] = reading[w]

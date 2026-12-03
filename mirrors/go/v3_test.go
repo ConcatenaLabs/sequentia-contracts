@@ -191,7 +191,21 @@ func TestPrograms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if why, ok := p["refused"].(string); ok {
+			nodes, err := decodeProgram(b, nil)
+			if err == nil {
+				_, err = costProgram(nodes)
+			}
+			if err == nil || !strings.Contains(err.Error(), why) {
+				t.Errorf("%s: %v", p["name"], err)
+			}
+			continue
+		}
 		nodes, err := decodeProgram(b, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", p["name"], err)
+		}
+		cp, err := costProgram(nodes)
 		if err != nil {
 			t.Fatalf("%s: %v", p["name"], err)
 		}
@@ -202,16 +216,28 @@ func TestPrograms(t *testing.T) {
 		for _, w := range p["witness_nodes"].([]any) {
 			want = append(want, w.(map[string]any)["structure"].(string))
 		}
-		c := costMilli(nodes)
+		c := costMilli(cp)
 		if programRoot(nodes) != p["cmr"] || !reflect.DeepEqual(got, want) || int64(c) != num(p["cost_milli"]) ||
 			int64((c+999)/1000) != num(p["max_cost_wu"]) {
 			t.Errorf("%s: root %s, nodes %v, cost %d", p["name"], programRoot(nodes), got, c)
+		}
+		if z, ok := p["fail_at_zero_milli"]; ok && int64(costMilli(nodes)) != num(z) {
+			t.Errorf("%s: fail at zero %d", p["name"], costMilli(nodes))
 		}
 	}
 	a, b := ps[0].(map[string]any), ps[1].(map[string]any)
 	if a["program"] != b["program"] || reflect.DeepEqual(a["witness_nodes"], b["witness_nodes"]) {
 		t.Error("swapping same-typed names should move the names alone")
 	}
+}
+
+func fixtureDescriptors(t *testing.T, v map[string]any) map[string]Descriptor {
+	ds := map[string]Descriptor{}
+	for _, e := range v["descriptors"].([]any) {
+		d := e.(map[string]any)["descriptor"]
+		ds[d.(map[string]any)["template"].(map[string]any)["name"].(string)] = parseValue(t, d)
+	}
+	return ds
 }
 
 func TestStacksAndAnnexes(t *testing.T) {
@@ -243,15 +269,11 @@ func TestStacksAndAnnexes(t *testing.T) {
 
 func TestWalk(t *testing.T) {
 	v := vectors3(t, "walk.json")
-	ds := map[string]Descriptor{}
-	for _, d := range v["descriptors"].([]any) {
-		ds[d.(map[string]any)["template"].(map[string]any)["name"].(string)] = parseValue(t, d)
-	}
-	params, slots := strMap(v["params"]), strMap(v["slots"])
+	ds := fixtureDescriptors(t, v)
 	for _, ci := range v["cases"].([]any) {
 		c := ci.(map[string]any)
 		reads := c["reads"].(map[string]any)
-		leaf, values, err := WalkStack(ds[c["descriptor"].(string)], params, slots, stackOf(t, c["stack"]))
+		leaf, values, err := WalkStack(ds[c["descriptor"].(string)], strMap(c["params"]), strMap(c["slots"]), stackOf(t, c["stack"]))
 		if _, fails := reads["fails"]; fails {
 			if err == nil {
 				t.Errorf("%s: read", c["name"])
@@ -266,19 +288,21 @@ func TestWalk(t *testing.T) {
 
 func TestContinues(t *testing.T) {
 	v := vectors3(t, "continues.json")
-	d := parseValue(t, v["descriptor"])
-	params, slots := strMap(v["params"]), strMap(v["slots"])
+	ds := fixtureDescriptors(t, v)
 	for _, ci := range v["cases"].([]any) {
 		c := ci.(map[string]any)
 		var outputs []string
 		for _, o := range c["outputs"].([]any) {
 			outputs = append(outputs, o.(string))
 		}
-		got := FollowStack(d, params, slots, stackOf(t, c["stack"]), outputs)
+		got := FollowStack(ds[c["descriptor"].(string)], strMap(c["params"]), strMap(c["slots"]), stackOf(t, c["stack"]), outputs)
 		next := c["next"].(map[string]any)
 		if _, unknown := next["unknown"]; unknown {
 			if got.Unknown == "" {
 				t.Errorf("%s: followed", c["name"])
+			}
+			if strings.Contains(next["unknown"].(string), unitPart) && !strings.Contains(got.Unknown, unitPart) {
+				t.Errorf("%s: %s", c["name"], got.Unknown)
 			}
 			continue
 		}

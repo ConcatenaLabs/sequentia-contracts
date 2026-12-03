@@ -48,7 +48,7 @@
       {
         "label": "Close: a block height below 500,000,000, or a unix time at or above it, after which the project reclaims",
         "name": "CLOSE",
-        "role": "number",
+        "role": "time",
         "type": "u32"
       },
       {
@@ -220,7 +220,7 @@
     },
     "version": 1
   },
-  "template_hash": "21d8c6b3f7d17be910ef0b7487a1c79964bf90b4dd305b90156bedfd4385aee4",
+  "template_hash": "193449ffcac68b91a897c29a201e5b9aab4d8aa6638354c83568c7fc9cdcfffb",
   "chains": [
     {
       "bech32_hrp": "tb",

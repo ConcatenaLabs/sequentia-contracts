@@ -376,6 +376,12 @@ def decode(program, witness=None):
         if any(hidden) and (n.tag != "case" or all(hidden)):
             raise DecodeError("a hidden node outside a case, or both of a case's children hidden")
     _canonical(nodes)
+    if witness is None:
+        for n in nodes:
+            if n.tag == "hidden" and n.hidden != fail_root():
+                raise DecodeError(
+                    "the program has a hidden node whose root %s is not a fail's; a program compiled "
+                    "with debug symbols holds such nodes: seal one compiled without them" % n.hidden.hex())
     seen_hidden = set()
     for n in nodes:
         if n.tag == "hidden":
@@ -607,10 +613,82 @@ OVERHEAD = 100
 _CAP = 0xffffffff
 
 
+def fail_root():
+    """The one hidden node a committed program may hold: the commitment root
+    of a fail node of zero entropy, the arm the compiler's unwrap never takes."""
+    return compress(_CMR_IV["fail"], bytes(64))
+
+
+def cannot_succeed(nodes):
+    """For each node of a committed program, whether it cannot succeed: a
+    fail, or a hidden node (a fail's root); a case both of whose arms cannot;
+    any other combinator with a child that cannot."""
+    marks = []
+    for n in nodes:
+        k = [marks[c] for c in n.children]
+        if n.tag in ("fail", "hidden"):
+            m = True
+        elif n.tag == "case":
+            m = k[0] and k[1]
+        else:
+            m = any(k)
+        marks.append(m)
+    return marks
+
+
+def cost_program(nodes):
+    """The cost program: every case with exactly one arm that cannot succeed
+    has that arm replaced by a hidden node of its root. It keeps the committed
+    program's sharing, is listed in canonical order, and has its types
+    inferred again. Raises DecodeError when the root cannot succeed."""
+    marks = cannot_succeed(nodes)
+    if marks[-1]:
+        raise DecodeError("the program cannot succeed: its root cannot succeed, so it has no cost program")
+    out, index = [], {}
+
+    def hidden_of(root):
+        key = ("hidden", root)
+        if key not in index:
+            h = Node("hidden")
+            h.hidden = h.cmr = root
+            out.append(h)
+            index[key] = len(out) - 1
+        return index[key]
+
+    def emit(i):
+        if i in index:
+            return index[i]
+        n = nodes[i]
+        kids = []
+        for c in n.children:
+            if n.tag == "case" and marks[c]:
+                kids.append(hidden_of(nodes[c].cmr))
+            else:
+                kids.append(emit(c))
+        if n.tag == "hidden":
+            return hidden_of(n.hidden)
+        m = Node(n.tag, kids)
+        m.jet, m.word, m.hidden, m.entropy, m.cmr = n.jet, n.word, n.hidden, n.entropy, n.cmr
+        out.append(m)
+        index[i] = len(out) - 1
+        return index[i]
+
+    import sys
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(limit, 10 * len(nodes) + 1000))
+    try:
+        emit(len(nodes) - 1)
+    finally:
+        sys.setrecursionlimit(limit)
+    _infer(out)
+    return out
+
+
 def cost_milli(nodes):
     """The static cost bound of a decoded program, in milli weight units, as
-    the library's analyseBounds computes it. A fail node, which the library
-    never decodes, is never executed and costs nothing, as a hidden node."""
+    the library's analyseBounds computes it. On a committed program holding a
+    fail node, which the library never decodes, the fail costs nothing: that
+    number is not max_cost_wu, which is the bound of cost_program(nodes)."""
     cost = []
     for n in nodes:
         k = [cost[c] for c in n.children]
@@ -646,7 +724,7 @@ def root(nodes):
 
 
 # ---------------------------------------------------------------------------
-# Walking a template's program and a spend's pruned program together (§3.12).
+# Walking a template's program and a spend's pruned program together.
 
 def walk(template, pruned):
     """Pairs each template node with the pruned node at the same position,

@@ -1207,7 +1207,14 @@ function checkProgram(leaf) {
       throw new Error(`witness ${w.name} is declared and names no witness node`);
     }
   }
-  const wu = Math.ceil(S.costMilli(nodes) / 1000);
+  let cost;
+  try {
+    cost = S.costMilli(S.costProgram(nodes));
+  } catch (e) {
+    if (e instanceof S.DecodeError) throw new Error(e.message);
+    throw e;
+  }
+  const wu = Math.ceil(cost / 1000);
   if (wu !== leaf.max_cost_wu) throw new Error(`max_cost_wu is ${leaf.max_cost_wu}, the program's cost bound is ${wu}`);
 }
 
@@ -1270,7 +1277,7 @@ function checkContinues(t, p, wits) {
   }
 }
 
-// The form (§3.6) a leaf is read in, or null when it is unreadable. values,
+// The form a leaf is read in, or null when it is unreadable. values,
 // when given, are the instance's parameter values.
 export function readableForm(d, leaf, values = null) {
   const t = d.template;
@@ -1342,7 +1349,7 @@ export function prunedCost(witness, program) {
   }
 }
 
-// Reads a spend of an instance (§3.12). stack: witness values, pruned program,
+// Reads a spend of an instance. stack: witness values, pruned program,
 // root, control block (bytes), then an annex if any. Returns [leaf name,
 // values of the witnesses the spend reached].
 export function walkStack(d, params, slots, stack) {
@@ -1377,20 +1384,123 @@ function walk3(leaf, witness, program) {
     const name = leaf.witness_nodes[k];
     const ty = parseType(declared.get(name).type);
     for (const node of reached.get(k)) {
-      if (node.target !== structure(ty)) {
-        throw new Error(`witness ${name} is of type ${S.structureText(node.target)} in the spend, not the structure of ${declared.get(name).type}`);
+      if (!narrows(node.target, structure(ty))) {
+        throw new Error(`witness ${name} is of type ${S.structureText(node.target)} in the spend, which does not narrow the structure of ${declared.get(name).type}`);
       }
-      const [v, at] = bitsValue(ty, node.value);
+      const [v, at] = readUnder(ty, node.target, node.value, 0);
       if (at !== node.value.length) throw new Error(`witness ${name}'s value is not of its type's width`);
-      if (own(out, name) && JSON.stringify(out[name]) !== JSON.stringify(v)) throw new Error(`witness ${name} carries two values in one spend`);
-      out[name] = v;
+      if (own(out, name)) {
+        const joined = join(out[name], v);
+        if (joined === CONFLICT) throw new Error(`witness ${name} carries two values in one spend`);
+        out[name] = joined;
+      } else out[name] = v;
     }
   }
   return Object.fromEntries(Object.keys(out).sort().map((k) => [k, out[k]]));
 }
 
+const CONFLICT = Symbol('conflict');
+const UNIT_PART = 'the reading needs a value from a part that is unit in the spend';
+const absent = () => ({ absent: null });
+const isAbsent = (v) => isObject(v) && Object.keys(v).length === 1 && own(v, 'absent') && v.absent === null;
+const holdsAbsent = (v) => isAbsent(v) || (Array.isArray(v) ? v.some(holdsAbsent) : isObject(v) && Object.values(v).some(holdsAbsent));
+
+// Two readings of one name joined: a part one does not carry is taken from the
+// other; CONFLICT when they disagree on a part both carry.
+function join(a, b) {
+  if (isAbsent(a)) return b;
+  if (isAbsent(b)) return a;
+  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+    const parts = a.map((x, i) => join(x, b[i]));
+    return parts.includes(CONFLICT) ? CONFLICT : parts;
+  }
+  if (isObject(a) && isObject(b) && Object.keys(a).length === 1 && Object.keys(a)[0] === Object.keys(b)[0]) {
+    const k = Object.keys(a)[0];
+    const p = join(a[k], b[k]);
+    return p === CONFLICT ? CONFLICT : { [k]: p };
+  }
+  return JSON.stringify(a) === JSON.stringify(b) ? a : CONFLICT;
+}
+
+// Whether a spend's type s narrows a declared structure t: equal; unit in the
+// spend; unit in the declaration, whatever the spend's; or both sums, or both
+// products, part by part.
+export function narrows(s, t) {
+  if (s === t || s === S.UNIT || t === S.UNIT) return true;
+  if (s.k === t.k && s.k !== '1') return narrows(s.a, t.a) && narrows(s.b, t.b);
+  return false;
+}
+
+function skip(s, bits, at) {
+  const stack = [s];
+  while (stack.length) {
+    const x = stack.pop();
+    if (x.k === '+') {
+      if (at >= bits.length) throw new Error('the bits run out');
+      const b = bits[at++];
+      stack.push(b ? x.b : x.a);
+    } else if (x.k === '*') stack.push(x.b, x.a);
+  }
+  return at;
+}
+
+// Reads a value of declared type t from bits of the spend's type s, which
+// narrows t: [value, next position]. A part unit in the declaration is skipped
+// and reads as null; a part unit in the spend only reads as {absent: null}; a
+// word that is not whole in the spend reads as {absent: null}.
+export function readUnder(t, s, bits, at) {
+  const ts = structure(t);
+  if (ts === S.UNIT) return [null, skip(s, bits, at)];
+  if (s === S.UNIT) return [absent(), at];
+  if (t.k === 'word' || t.k === 'Pubkey' || t.k === 'Signature') {
+    if (s === ts) {
+      const w = S.bitWidth(s);
+      if (at + w > bits.length) throw new Error('the bits run out');
+      return [bitsValue(t, bits.slice(at, at + w))[0], at + w];
+    }
+    return [absent(), skip(s, bits, at)];
+  }
+  if (t.k === 'bool' || t.k === 'either' || t.k === 'option') {
+    if (s.k !== '+') throw new Error(`the spend's type does not have the shape of ${typeText(t)}`);
+    if (at >= bits.length) throw new Error('the bits run out');
+    const b = bits[at++];
+    const unit = { k: 'tuple', items: [] };
+    const [left, right] = t.k === 'bool' ? [unit, unit] : t.k === 'either' ? [t.a, t.b] : [unit, t.a];
+    const [v, next] = readUnder(b ? right : left, b ? s.b : s.a, bits, at);
+    if (t.k === 'bool') return [b === 1, next];
+    if (t.k === 'option') return [b ? { some: v } : { none: null }, next];
+    return [b ? { right: v } : { left: v }, next];
+  }
+  const items = t.k === 'tuple' ? t.items : Array(t.n).fill(t.a);
+  return readFold(items, s, bits, at);
+}
+
+function readFold(items, s, bits, at) {
+  if (items.length === 1) {
+    const [v, next] = readUnder(items[0], s, bits, at);
+    return [[v], next];
+  }
+  if (s === S.UNIT) {
+    const out = [];
+    for (const it of items) {
+      const [v, next] = readUnder(it, s, bits, at);
+      out.push(v);
+      at = next;
+    }
+    return [out, at];
+  }
+  if (s.k !== '*') throw new Error("the spend's type does not have the shape of the declared tuple");
+  let p = 1;
+  while (p < items.length) p *= 2;
+  const h = items.length - p / 2;
+  const [a, mid] = readFold(items.slice(0, h), s.a, bits, at);
+  const [b, end] = readFold(items.slice(h), s.b, bits, mid);
+  return [[...a, ...b], end];
+}
+
 function matches(v, branch) {
   for (const c of branch) {
+    if (isAbsent(v)) throw new Error(UNIT_PART);
     if ((c === 'false' || c === 'true') && v === (c === 'true')) v = null;
     else if (isObject(v) && Object.keys(v).length === 1 && own(v, c)) v = v[c];
     else return false;
@@ -1398,7 +1508,7 @@ function matches(v, branch) {
   return true;
 }
 
-// Follows a spend (§3.11): {output, slots} or {unknown: reason}.
+// Follows a spend: {output, slots} or {unknown: reason}.
 export function followStack(d, params, slots, stack, outputs) {
   let leaf;
   let reading;
@@ -1413,7 +1523,13 @@ export function followStack(d, params, slots, stack, outputs) {
     for (const p of ps) {
       const w = p.select.witness;
       if (!own(reading, w)) return { unknown: `the selecting witness ${w} was not reached` };
-      if (matches(reading[w], p.select.branch)) { path = p; break; }
+      let hit;
+      try {
+        hit = matches(reading[w], p.select.branch);
+      } catch (e) {
+        return { unknown: `the walk failed: ${e.message}` };
+      }
+      if (hit) { path = p; break; }
     }
   }
   if (!path) return { unknown: "no path's select matches the spend" };
@@ -1423,6 +1539,7 @@ export function followStack(d, params, slots, stack, outputs) {
     if (how === 'same') { next[slot] = slots[slot]; continue; }
     const w = how.slice('witness:'.length);
     if (!own(reading, w)) return { unknown: `witness ${w}, which continues names, was not reached by the spend` };
+    if (holdsAbsent(reading[w])) return { unknown: `witness ${w}: ${UNIT_PART}` };
     if (typeof reading[w] !== 'string') return { unknown: `witness ${w}'s value is not a slot value` };
     next[slot] = reading[w];
   }

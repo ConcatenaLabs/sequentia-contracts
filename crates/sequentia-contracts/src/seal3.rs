@@ -28,6 +28,8 @@ pub struct Compiled3 {
     pub cmr: String,
     /// The witness nodes' names, in the order the encoding lists the nodes.
     pub witness_nodes: Vec<String>,
+    /// Each witness node's inferred type, in the same order.
+    pub witness_types: Vec<Arc<simplicityhl::simplicity::types::Final>>,
     pub max_cost_wu: u64,
     /// SHA-256 of the text compiled.
     pub source_sha256: String,
@@ -133,6 +135,7 @@ pub fn compile3(text: &str) -> Result<Compiled3, String> {
     Ok(Compiled3 {
         cmr: facts.cmr,
         max_cost_wu: milli_to_wu(facts.cost_milli),
+        witness_types: facts.witness_types,
         program,
         witness_nodes,
         source_sha256: hex(
@@ -171,6 +174,37 @@ pub fn seal_value(
             };
             let text = read(&source)?;
             let c = compile3(&text).map_err(|e| format!("leaf {name}: {e}"))?;
+            // Each declared type is the one the program gives the name: the
+            // written type, with `()` for any part the program never reads.
+            if let Some(ws) = s.get_mut("witness").and_then(Value::as_array_mut) {
+                for w in ws {
+                    let Some(wname) = w.get("name").and_then(Value::as_str).map(str::to_string) else {
+                        continue;
+                    };
+                    let Some(written) = w.get("type").and_then(Value::as_str).map(str::to_string) else {
+                        continue;
+                    };
+                    let inferred: Vec<_> = c
+                        .witness_nodes
+                        .iter()
+                        .zip(&c.witness_types)
+                        .filter(|(n, _)| **n == wname)
+                        .map(|(_, t)| Arc::clone(t))
+                        .collect();
+                    let Some(first) = inferred.first() else { continue };
+                    if inferred.iter().any(|t| t.tmr() != first.tmr()) {
+                        return Err(format!("leaf {name}: witness {wname}'s nodes have two types"));
+                    }
+                    let ty = crate::descriptor3::parse_type(&written)?;
+                    let narrowed = crate::descriptor3::narrow_type(&ty, first).ok_or_else(|| {
+                        format!(
+                            "leaf {name}: witness {wname}: no type of the grammar has the type the program gives it, {}",
+                            crate::descriptor3::structure_text(first)
+                        )
+                    })?;
+                    w["type"] = narrowed.to_string().into();
+                }
+            }
             s["program"] = base64_encode(&c.program).into();
             s["cmr"] = c.cmr.into();
             s["witness_nodes"] = c.witness_nodes.into();

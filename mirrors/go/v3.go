@@ -32,7 +32,7 @@ const (
 var Forms = []string{"key-alone-tapscript", "key-alone-simplicity", "lock-time-then-key", "relative-lock-then-key"}
 
 // ---------------------------------------------------------------------------
-// Types (§3.3).
+// Types.
 
 // Ty is a witness type of the grammar.
 type Ty struct {
@@ -1221,7 +1221,11 @@ func checkProgram3(l *leaf3) error {
 			return fmt.Errorf("witness %s is declared and names no witness node", w.name)
 		}
 	}
-	wu := int64((costMilli(nodes) + 999) / 1000)
+	cp, err := costProgram(nodes)
+	if err != nil {
+		return err
+	}
+	wu := int64((costMilli(cp) + 999) / 1000)
 	if wu != l.maxCostWU {
 		return fmt.Errorf("max_cost_wu is %d, the program's cost bound is %d", l.maxCostWU, wu)
 	}
@@ -1376,7 +1380,7 @@ func (x *desc3) checkContinues(p path3, wits []wit3) error {
 }
 
 // ---------------------------------------------------------------------------
-// §3.6: the forms a wallet reads.
+// The forms a wallet reads.
 
 // ReadableForm is the form a leaf is read in, or "" when it is unreadable.
 // values, when not nil, are the instance's parameter values.
@@ -1454,7 +1458,7 @@ func ReadableForm(d Descriptor, leaf string, values map[string]string) string {
 }
 
 // ---------------------------------------------------------------------------
-// §3.7: the witness stack and the annex.
+// The witness stack and the annex.
 
 // StackSize is the size of a witness stack as consensus serializes it.
 func StackSize(items [][]byte) int {
@@ -1500,7 +1504,7 @@ func PrunedCost(witness, program []byte) (uint64, error) {
 }
 
 // ---------------------------------------------------------------------------
-// §3.11 and §3.12: reading and following a spent state.
+// Reading and following a spent state.
 
 // WalkStack reads a spend of an instance: stack is the input's witness stack,
 // witness values, pruned program, root and control block, then an annex if
@@ -1553,18 +1557,22 @@ func walkLeaf(l *leaf3, witness, program []byte) (map[string]any, error) {
 			return nil, err
 		}
 		for _, n := range reached[k] {
-			if n.target != structure(ty) {
-				return nil, fmt.Errorf("witness %s is of type %s in the spend, not the structure of %s", name, structureText(n.target), declared[name].ty)
+			if !narrows(n.target, structure(ty)) {
+				return nil, fmt.Errorf("witness %s is of type %s in the spend, which does not narrow the structure of %s", name, structureText(n.target), declared[name].ty)
 			}
-			v, at, err := BitsValue(ty, n.value, 0)
+			v, at, err := readUnder(ty, n.target, n.value, 0)
 			if err != nil {
 				return nil, err
 			}
 			if at != len(n.value) {
 				return nil, fmt.Errorf("witness %s's value is not of its type's width", name)
 			}
-			if prev, ok := out[name]; ok && !reflect.DeepEqual(prev, v) {
-				return nil, fmt.Errorf("witness %s carries two values in one spend", name)
+			if prev, ok := out[name]; ok {
+				joined, ok := join(prev, v)
+				if !ok {
+					return nil, fmt.Errorf("witness %s carries two values in one spend", name)
+				}
+				v = joined
 			}
 			out[name] = v
 		}
@@ -1572,23 +1580,252 @@ func walkLeaf(l *leaf3, witness, program []byte) (map[string]any, error) {
 	return out, nil
 }
 
-func matches(v any, branch []string) bool {
+const unitPart = "the reading needs a value from a part that is unit in the spend"
+
+func absent() any { return map[string]any{"absent": nil} }
+
+func isAbsent(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) != 1 {
+		return false
+	}
+	x, ok := m["absent"]
+	return ok && x == nil
+}
+
+func holdsAbsent(v any) bool {
+	if isAbsent(v) {
+		return true
+	}
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			if holdsAbsent(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, e := range x {
+			if holdsAbsent(e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// join joins two readings of one name: a part one does not carry is taken
+// from the other; false when they disagree on a part both carry.
+func join(a, b any) (any, bool) {
+	if isAbsent(a) {
+		return b, true
+	}
+	if isAbsent(b) {
+		return a, true
+	}
+	if x, ok := a.([]any); ok {
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return nil, false
+		}
+		out := make([]any, len(x))
+		for i := range x {
+			p, ok := join(x[i], y[i])
+			if !ok {
+				return nil, false
+			}
+			out[i] = p
+		}
+		return out, true
+	}
+	if x, ok := a.(map[string]any); ok && len(x) == 1 {
+		y, ok := b.(map[string]any)
+		if !ok || len(y) != 1 {
+			return nil, false
+		}
+		for k, xv := range x {
+			yv, ok := y[k]
+			if !ok {
+				return nil, false
+			}
+			p, ok := join(xv, yv)
+			if !ok {
+				return nil, false
+			}
+			return map[string]any{k: p}, true
+		}
+	}
+	if reflect.DeepEqual(a, b) {
+		return a, true
+	}
+	return nil, false
+}
+
+// narrows says whether a spend's type s narrows a declared structure t:
+// equal; unit in the spend; unit in the declaration, whatever the spend's; or
+// both sums, or both products, part by part.
+func narrows(s, t *sType) bool {
+	if s == t || s == unitType || t == unitType {
+		return true
+	}
+	if s.k == t.k && s.k != '1' {
+		return narrows(s.a, t.a) && narrows(s.b, t.b)
+	}
+	return false
+}
+
+func skipBits(s *sType, bits []byte, at int) (int, error) {
+	stack := []*sType{s}
+	for len(stack) > 0 {
+		x := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		switch x.k {
+		case '+':
+			if at >= len(bits) {
+				return 0, errors.New("the bits run out")
+			}
+			b := bits[at]
+			at++
+			if b == 1 {
+				stack = append(stack, x.b)
+			} else {
+				stack = append(stack, x.a)
+			}
+		case '*':
+			stack = append(stack, x.b, x.a)
+		}
+	}
+	return at, nil
+}
+
+// readUnder reads a value of declared type t from bits of the spend's type
+// s, which narrows t. A part unit in the declaration is skipped and reads as
+// nil; a part unit in the spend only reads as {"absent": null}; a word that is
+// not whole in the spend reads as {"absent": null}.
+func readUnder(t *Ty, s *sType, bits []byte, at int) (any, int, error) {
+	ts := structure(t)
+	if ts == unitType {
+		next, err := skipBits(s, bits, at)
+		return nil, next, err
+	}
+	if s == unitType {
+		return absent(), at, nil
+	}
+	switch t.K {
+	case "word", "Pubkey", "Signature":
+		if s == ts {
+			w := int(bitWidth(s))
+			if at+w > len(bits) {
+				return nil, 0, errors.New("the bits run out")
+			}
+			v, _, err := BitsValue(t, bits[at:at+w], 0)
+			return v, at + w, err
+		}
+		next, err := skipBits(s, bits, at)
+		return absent(), next, err
+	case "bool", "either", "option":
+		if s.k != '+' {
+			return nil, 0, fmt.Errorf("the spend's type does not have the shape of %s", t)
+		}
+		if at >= len(bits) {
+			return nil, 0, errors.New("the bits run out")
+		}
+		b := bits[at]
+		at++
+		unit := &Ty{K: "tuple"}
+		left, right := unit, unit
+		switch t.K {
+		case "either":
+			left, right = t.A, t.B
+		case "option":
+			right = t.A
+		}
+		arm, sArm := left, s.a
+		if b == 1 {
+			arm, sArm = right, s.b
+		}
+		v, next, err := readUnder(arm, sArm, bits, at)
+		if err != nil {
+			return nil, 0, err
+		}
+		switch {
+		case t.K == "bool":
+			return b == 1, next, nil
+		case t.K == "option" && b == 1:
+			return map[string]any{"some": v}, next, nil
+		case t.K == "option":
+			return map[string]any{"none": nil}, next, nil
+		case b == 1:
+			return map[string]any{"right": v}, next, nil
+		}
+		return map[string]any{"left": v}, next, nil
+	}
+	items := t.Items
+	if t.K == "array" {
+		items = make([]*Ty, t.N)
+		for i := range items {
+			items[i] = t.A
+		}
+	}
+	vs, next, err := readFold(items, s, bits, at)
+	return vs, next, err
+}
+
+func readFold(items []*Ty, s *sType, bits []byte, at int) ([]any, int, error) {
+	if len(items) == 1 {
+		v, next, err := readUnder(items[0], s, bits, at)
+		return []any{v}, next, err
+	}
+	if s == unitType {
+		out := make([]any, len(items))
+		for i, it := range items {
+			v, next, err := readUnder(it, s, bits, at)
+			if err != nil {
+				return nil, 0, err
+			}
+			out[i], at = v, next
+		}
+		return out, at, nil
+	}
+	if s.k != '*' {
+		return nil, 0, errors.New("the spend's type does not have the shape of the declared tuple")
+	}
+	p := 1
+	for p < len(items) {
+		p *= 2
+	}
+	h := len(items) - p/2
+	a, mid, err := readFold(items[:h], s.a, bits, at)
+	if err != nil {
+		return nil, 0, err
+	}
+	b, end, err := readFold(items[h:], s.b, bits, mid)
+	if err != nil {
+		return nil, 0, err
+	}
+	return append(a, b...), end, nil
+}
+
+func matches(v any, branch []string) (bool, error) {
 	for _, c := range branch {
+		if isAbsent(v) {
+			return false, errors.New(unitPart)
+		}
 		if b, ok := v.(bool); ok && (c == "true" || c == "false") && b == (c == "true") {
 			v = nil
 			continue
 		}
 		m, ok := v.(map[string]any)
 		if !ok || len(m) != 1 {
-			return false
+			return false, nil
 		}
 		x, ok := m[c]
 		if !ok {
-			return false
+			return false, nil
 		}
 		v = x
 	}
-	return true
+	return true, nil
 }
 
 // Next is what a follower finds: the output that carries the next state and
@@ -1622,7 +1859,11 @@ func FollowStack(d Descriptor, params, slots map[string]string, stack [][]byte, 
 			if !ok {
 				return Next{Unknown: "the selecting witness " + ps[i].selectWitness + " was not reached"}
 			}
-			if matches(v, ps[i].selectBranch) {
+			hit, err := matches(v, ps[i].selectBranch)
+			if err != nil {
+				return Next{Unknown: "the walk failed: " + err.Error()}
+			}
+			if hit {
 				path = &ps[i]
 				break
 			}
@@ -1644,6 +1885,9 @@ func FollowStack(d Descriptor, params, slots map[string]string, stack [][]byte, 
 		v, ok := reading[w]
 		if !ok {
 			return Next{Unknown: "witness " + w + ", which continues names, was not reached by the spend"}
+		}
+		if holdsAbsent(v) {
+			return Next{Unknown: "witness " + w + ": " + unitPart}
 		}
 		s, ok := v.(string)
 		if !ok {

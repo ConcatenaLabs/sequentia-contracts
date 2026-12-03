@@ -250,7 +250,7 @@ impl TyParser<'_> {
     }
 }
 
-/// The structure of a type (§3.3) as the Simplicity library's type, so that it
+/// The structure of a type as the Simplicity library's type, so that it
 /// compares with the type a decoder infers.
 #[must_use]
 pub fn structure(t: &Ty) -> Arc<Final> {
@@ -287,6 +287,53 @@ pub fn structure(t: &Ty) -> Arc<Final> {
     }
 }
 
+/// The type a program gives a witness, written from its declared type `t`
+/// and the structure `s` the program infers: `t` where they agree, `()` for a
+/// part the program never reads. `None` when no type of the grammar has that
+/// structure (a word read in part).
+#[must_use]
+pub fn narrow_type(t: &Ty, s: &Final) -> Option<Ty> {
+    if structure(t).tmr() == s.tmr() {
+        return Some(t.clone());
+    }
+    if s.is_unit() {
+        return Some(Ty::Tuple(Vec::new()));
+    }
+    match t {
+        Ty::Either(a, b) => {
+            let (sa, sb) = s.as_sum()?;
+            Some(Ty::Either(Box::new(narrow_type(a, sa)?), Box::new(narrow_type(b, sb)?)))
+        }
+        Ty::Option(a) => {
+            let (sa, sb) = s.as_sum()?;
+            if !sa.is_unit() {
+                return None;
+            }
+            Some(Ty::Option(Box::new(narrow_type(a, sb)?)))
+        }
+        Ty::Tuple(items) if !items.is_empty() => {
+            let out = narrow_fold(items, s)?;
+            Some(Ty::Tuple(out))
+        }
+        Ty::Array(one, n) => Some(Ty::Tuple(narrow_fold(&vec![(**one).clone(); *n], s)?)),
+        _ => None,
+    }
+}
+
+fn narrow_fold(items: &[Ty], s: &Final) -> Option<Vec<Ty>> {
+    if items.len() == 1 {
+        return Some(vec![narrow_type(&items[0], s)?]);
+    }
+    if s.is_unit() {
+        return Some(vec![Ty::Tuple(Vec::new()); items.len()]);
+    }
+    let h = items.len() - items.len().next_power_of_two() / 2;
+    let (sa, sb) = s.as_product()?;
+    let mut out = narrow_fold(&items[..h], sa)?;
+    out.extend(narrow_fold(&items[h..], sb)?);
+    Some(out)
+}
+
 /// A structure written out: `1` for unit, `wN` for the word of N bits,
 /// `(A+B)` for a sum and `(A*B)` for a product. Every reader writes it alike.
 #[must_use]
@@ -316,7 +363,7 @@ pub fn structure_text(f: &Final) -> String {
 // ---------------------------------------------------------------------------
 // Values
 
-/// Reads a JSON value of a type (§3.3) into its bits, in Simplicity's compact
+/// Reads a JSON value of a type into its bits, in Simplicity's compact
 /// encoding: a sum is one bit (0 left, 1 right) then its arm, a product is its
 /// first element then its second, unit is nothing.
 ///
@@ -1033,7 +1080,7 @@ impl Descriptor3 {
             ));
         }
 
-        // §3.1 names.
+        // Names.
         let mut all = BTreeSet::new();
         let leaves = t.tree.leaves();
         let named: Vec<(&str, &str)> = t
@@ -1111,7 +1158,7 @@ impl Descriptor3 {
             }
         }
 
-        // §3.4 to §3.5, and §3.11: the paths.
+        // The paths.
         let leaf_of = |n: &str| leaves.iter().map(|(l, _)| *l).find(|l| l.name() == Some(n));
         let mut by_leaf: BTreeMap<&str, Vec<&Path3>> = BTreeMap::new();
         for p in &t.paths {
@@ -1456,19 +1503,164 @@ fn check_continues(
 // ---------------------------------------------------------------------------
 // Programs
 
+/// The one hidden node a committed program may hold: the commitment root of a
+/// `fail` node with zero entropy, as the compiler writes the arm an `unwrap`
+/// never takes. Revealing it gives a `fail`, which no spend can run.
+#[must_use]
+pub fn fail_root() -> simplicityhl::simplicity::Cmr {
+    simplicityhl::simplicity::Cmr::fail(simplicityhl::simplicity::FailEntropy::ZERO)
+}
+
 /// What decoding a program gives.
 #[derive(Debug, Clone)]
 pub struct ProgramFacts {
     pub cmr: String,
     /// Each witness node's type, in the order the encoding lists them.
     pub witness_types: Vec<Arc<Final>>,
-    /// The static cost bound with every branch kept, in milli weight units.
+    /// The cost bound of the cost program, in milli weight units: what
+    /// `max_cost_wu` is (rounded up to weight units).
     pub cost_milli: u64,
+    /// The bound of the committed program itself with each `fail` costing
+    /// nothing, as simplicity-lang computes it: never smaller, and not
+    /// `max_cost_wu`. Kept for the vectors that show the difference.
+    pub fail_at_zero_milli: u64,
+}
+
+/// The bound depends on types alone, so each witness is given its zero value.
+struct Zero;
+
+impl Converter<Commit, Redeem> for Zero {
+    type Error = String;
+    fn convert_witness(
+        &mut self,
+        data: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
+        _: &simplicityhl::simplicity::node::NoWitness,
+    ) -> Result<SValue, String> {
+        Ok(SValue::zero(&data.node.arrow().target))
+    }
+    fn convert_disconnect(
+        &mut self,
+        _: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
+        _: Option<&Arc<RedeemNode>>,
+        _: &NoDisconnect,
+    ) -> Result<Arc<RedeemNode>, String> {
+        Err("disconnect".into())
+    }
+    fn convert_data(
+        &mut self,
+        data: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
+        inner: Inner<&Arc<RedeemNode>, &Arc<RedeemNode>, &SValue>,
+    ) -> Result<Arc<simplicityhl::simplicity::node::RedeemData>, String> {
+        let inner = inner
+            .map(|node| node.cached_data())
+            .map_disconnect(|node| node.cached_data())
+            .map_witness(SValue::shallow_clone);
+        Ok(Arc::new(simplicityhl::simplicity::node::RedeemData::new(
+            data.node.arrow().shallow_clone(),
+            inner,
+        )))
+    }
+}
+
+/// The cost bound, in milli weight units, of a program whose types are final.
+fn bound_of(node: &CommitNode) -> Result<u64, String> {
+    let redeem = node.convert::<InternalSharing, _, _>(&mut Zero)?;
+    Ok(cost_milli(&redeem))
+}
+
+/// Which nodes of a committed program cannot succeed: a `fail`; a `case`
+/// both of whose arms cannot; any other combinator with a child that cannot.
+/// Decided bottom-up, children before parents.
+fn cannot_succeed(node: &CommitNode) -> HashMap<*const CommitNode, bool> {
+    let mut marks: HashMap<*const CommitNode, bool> = HashMap::new();
+    for item in node.post_order_iter::<InternalSharing>() {
+        let n = item.node;
+        let m = |c: &Arc<CommitNode>| marks[&(c.as_ref() as *const CommitNode)];
+        let cannot = match n.inner() {
+            Inner::Fail(_) => true,
+            Inner::Case(a, b) => m(a) && m(b),
+            Inner::InjL(c) | Inner::InjR(c) | Inner::Take(c) | Inner::Drop(c) => m(c),
+            Inner::Comp(a, b) | Inner::Pair(a, b) => m(a) || m(b),
+            // A committed hidden arm is a `fail`'s root: it cannot succeed,
+            // so its `case` can only by its visible arm, and it stays.
+            Inner::AssertL(a, _) | Inner::AssertR(_, a) => m(a),
+            _ => false,
+        };
+        marks.insert(n as *const CommitNode, cannot);
+    }
+    marks
+}
+
+/// The bound of the cost program: the committed program in which every `case`
+/// with exactly one arm that cannot succeed has that arm replaced by a hidden
+/// node of its root, with the committed program's sharing, its types inferred
+/// again.
+///
+/// # Errors
+/// When the root cannot succeed: there is no cost program.
+pub fn cost_program_milli(node: &Arc<CommitNode>) -> Result<u64, String> {
+    use simplicityhl::simplicity::node::{
+        ConstructNode, CoreConstructible, JetConstructible, WitnessConstructible,
+    };
+    use simplicityhl::simplicity::types::Context;
+    let marks = cannot_succeed(node);
+    if marks[&(node.as_ref() as *const CommitNode)] {
+        return Err(
+            "the program cannot succeed: its root cannot succeed, so it has no cost program".into(),
+        );
+    }
+    Context::with_context(|ctx| {
+        let mut built: HashMap<*const CommitNode, Arc<ConstructNode>> = HashMap::new();
+        let mut last = None;
+        for item in node.as_ref().post_order_iter::<InternalSharing>() {
+            let n = item.node;
+            let key = n as *const CommitNode;
+            if marks[&key] {
+                continue;
+            }
+            let b = |c: &Arc<CommitNode>| Arc::clone(&built[&(c.as_ref() as *const CommitNode)]);
+            let cannot = |c: &Arc<CommitNode>| marks[&(c.as_ref() as *const CommitNode)];
+            let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
+            let new: Arc<ConstructNode> = match n.inner() {
+                Inner::Iden => Arc::<ConstructNode>::iden(&ctx),
+                Inner::Unit => Arc::<ConstructNode>::unit(&ctx),
+                Inner::InjL(c) => Arc::<ConstructNode>::injl(&b(c)),
+                Inner::InjR(c) => Arc::<ConstructNode>::injr(&b(c)),
+                Inner::Take(c) => Arc::<ConstructNode>::take(&b(c)),
+                Inner::Drop(c) => Arc::<ConstructNode>::drop_(&b(c)),
+                Inner::Comp(x, y) => Arc::<ConstructNode>::comp(&b(x), &b(y)).map_err(e)?,
+                Inner::Pair(x, y) => Arc::<ConstructNode>::pair(&b(x), &b(y)).map_err(e)?,
+                Inner::Case(x, y) => match (cannot(x), cannot(y)) {
+                    (false, false) => Arc::<ConstructNode>::case(&b(x), &b(y)).map_err(e)?,
+                    (true, false) => Arc::<ConstructNode>::assertr(x.cmr(), &b(y)).map_err(e)?,
+                    (false, true) => Arc::<ConstructNode>::assertl(&b(x), y.cmr()).map_err(e)?,
+                    (true, true) => unreachable!("a case of two arms that cannot succeed cannot"),
+                },
+                Inner::Witness(_) => Arc::<ConstructNode>::witness(&ctx, None),
+                Inner::Jet(j) => Arc::<ConstructNode>::jet(&ctx, j.as_ref()),
+                Inner::Word(w) => Arc::<ConstructNode>::const_word(&ctx, w.shallow_clone()),
+                Inner::AssertL(x, h) => Arc::<ConstructNode>::assertl(&b(x), *h).map_err(e)?,
+                Inner::AssertR(h, y) => Arc::<ConstructNode>::assertr(*h, &b(y)).map_err(e)?,
+                Inner::Fail(_) | Inner::Disconnect(..) => {
+                    return Err("the program has a node the cost program cannot hold".to_string())
+                }
+            };
+            built.insert(key, Arc::clone(&new));
+            last = Some(new);
+        }
+        let root = last.ok_or("an empty program")?;
+        let commit = root
+            .finalize_types()
+            .map_err(|e| format!("the cost program does not type: {e}"))?;
+        bound_of(&commit)
+    })
 }
 
 /// Decodes a program without witness data, with the Elements jets, and
-/// reads its root, its witness nodes' types in encoding order, and its cost
-/// bound. Refuses a program that does not decode or has a disconnect node.
+/// reads its root, its witness nodes' types in encoding order, and the cost
+/// bound of its cost program. Refuses a program that does not decode, has a
+/// disconnect node or a hidden node other than a `fail`'s root, or whose root
+/// cannot succeed.
 ///
 /// # Errors
 /// Says why.
@@ -1485,49 +1677,23 @@ pub fn read_program(bytes: &[u8]) -> Result<ProgramFacts, String> {
     for item in node.as_ref().post_order_iter::<InternalSharing>() {
         match item.node.inner() {
             Inner::Disconnect(..) => return Err("the program has a disconnect node".into()),
+            Inner::AssertL(_, h) | Inner::AssertR(h, _) if *h != fail_root() => {
+                return Err(format!(
+                    "the program does not decode: the program has a hidden node whose root {h} is not a fail's; \
+                     a program compiled with debug symbols holds such nodes: seal one compiled without them"
+                ))
+            }
             Inner::Witness(..) => witness_types.push(Arc::clone(&item.node.arrow().target)),
             _ => {}
         }
     }
-    // The bound depends on types alone, so each witness is given its zero value.
-    struct Zero;
-    impl Converter<Commit, Redeem> for Zero {
-        type Error = String;
-        fn convert_witness(
-            &mut self,
-            data: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
-            _: &simplicityhl::simplicity::node::NoWitness,
-        ) -> Result<SValue, String> {
-            Ok(SValue::zero(&data.node.arrow().target))
-        }
-        fn convert_disconnect(
-            &mut self,
-            _: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
-            _: Option<&Arc<RedeemNode>>,
-            _: &NoDisconnect,
-        ) -> Result<Arc<RedeemNode>, String> {
-            Err("disconnect".into())
-        }
-        fn convert_data(
-            &mut self,
-            data: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
-            inner: Inner<&Arc<RedeemNode>, &Arc<RedeemNode>, &SValue>,
-        ) -> Result<Arc<simplicityhl::simplicity::node::RedeemData>, String> {
-            let inner = inner
-                .map(|node| node.cached_data())
-                .map_disconnect(|node| node.cached_data())
-                .map_witness(SValue::shallow_clone);
-            Ok(Arc::new(simplicityhl::simplicity::node::RedeemData::new(
-                data.node.arrow().shallow_clone(),
-                inner,
-            )))
-        }
-    }
-    let redeem = node.convert::<InternalSharing, _, _>(&mut Zero)?;
+    let fail_at_zero_milli = bound_of(&node)?;
+    let cost_milli = cost_program_milli(&node)?;
     Ok(ProgramFacts {
         cmr: hex(node.cmr().as_ref()),
         witness_types,
-        cost_milli: cost_milli(&redeem),
+        cost_milli,
+        fail_at_zero_milli,
     })
 }
 
@@ -1595,7 +1761,7 @@ fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// §3.6: the forms a wallet reads
+// The forms a wallet reads
 
 /// The four readable forms, by name.
 pub const FORMS: [&str; 4] = [
@@ -1679,7 +1845,7 @@ pub fn readable_form(
 }
 
 // ---------------------------------------------------------------------------
-// §3.7: the witness stack and the annex
+// The witness stack and the annex
 
 fn compact_size(n: usize) -> usize {
     match n {
@@ -1755,7 +1921,7 @@ pub fn annex_for(items: &[Vec<u8>], cost_wu: u64) -> Result<Option<Vec<u8>>, Str
 }
 
 // ---------------------------------------------------------------------------
-// §3.12: reading a spent state's witness values
+// Reading a spent state's witness values
 
 /// What a follower reads from a spend: each reached witness name's value.
 pub type Reading = BTreeMap<String, Value>;
@@ -1839,30 +2005,27 @@ pub fn walk(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Re
                 let name = &leaf.witness_nodes[k];
                 let w = declared[name.as_str()];
                 let ty = parse_type(w.ty.as_deref().expect("a type"))?;
-                let want = structure(&ty);
-                if want.tmr() != p.arrow().target.tmr() {
+                let spend = &p.arrow().target;
+                if !narrows(spend, &structure(&ty)) {
                     return Err(format!(
-                        "witness {name} is of type {} in the spend, not the structure of {}",
-                        structure_text(&p.arrow().target),
+                        "witness {name} is of type {} in the spend, which does not narrow the structure of {}",
+                        structure_text(spend),
                         w.ty.as_deref().unwrap_or("")
                     ));
                 }
                 let bits: Vec<bool> = v.iter_compact().collect();
                 let mut at = 0;
-                let value = bits_value(&ty, &bits, &mut at)?;
+                let value = read_under(&ty, spend, &bits, &mut at)?;
                 if at != bits.len() {
                     return Err(format!("witness {name}'s value is not of its type's width"));
                 }
-                match reached.get(name) {
-                    Some(prev) if prev != &value => {
-                        return Err(format!(
-                            "witness {name} carries two values in one spend"
-                        ))
-                    }
-                    _ => {
-                        reached.insert(name.clone(), value);
-                    }
-                }
+                let merged = match reached.get(name) {
+                    None => value,
+                    Some(prev) => merge(prev, &value).ok_or_else(|| {
+                        format!("witness {name} carries two values in one spend")
+                    })?,
+                };
+                reached.insert(name.clone(), merged);
             }
             _ => return Err(mismatch()),
         }
@@ -1905,26 +2068,196 @@ pub fn spent_path<'a>(t: &'a Template3, leaf: &str, reading: &Reading) -> Result
         let v = reading
             .get(&s.witness)
             .ok_or_else(|| format!("the selecting witness {} was not reached", s.witness))?;
-        if matches_branch(v, &s.branch) {
+        if matches_branch(v, &s.branch)? {
             return Ok(p);
         }
     }
     Err("no path's select matches the spend".into())
 }
 
-fn matches_branch(v: &Value, branch: &[String]) -> bool {
+/// Whether a value matches a select's branch. A step into a part that is unit
+/// in the spend needs a value that part does not carry, and fails the reading.
+fn matches_branch(v: &Value, branch: &[String]) -> Result<bool, String> {
     let mut cur = v;
     for c in branch {
+        if is_absent(cur) {
+            return Err(UNIT_PART.into());
+        }
         cur = match (c.as_str(), cur) {
             ("false", Value::Bool(false)) | ("true", Value::Bool(true)) => &Value::Null,
             (k, Value::Object(m)) if m.len() == 1 && m.contains_key(k) => &m[k],
-            _ => return false,
+            _ => return Ok(false),
         };
     }
-    true
+    Ok(true)
 }
 
-/// What a follower finds as the next state of a spent state (§3.11).
+const UNIT_PART: &str = "the reading needs a value from a part that is unit in the spend";
+
+/// The marker of a part that is unit in the spend where the declared type is
+/// not: it carries no value, and any reading that needs it fails.
+#[must_use]
+pub fn absent() -> Value {
+    serde_json::json!({"absent": null})
+}
+
+fn is_absent(v: &Value) -> bool {
+    v.as_object().is_some_and(|m| m.len() == 1 && m.get("absent") == Some(&Value::Null))
+}
+
+fn holds_absent(v: &Value) -> bool {
+    is_absent(v)
+        || match v {
+            Value::Array(a) => a.iter().any(holds_absent),
+            Value::Object(m) => m.values().any(holds_absent),
+            _ => false,
+        }
+}
+
+/// Two readings of one name, joined: a part one of them does not carry is
+/// taken from the other; `None` when they disagree on a part both carry.
+fn merge(a: &Value, b: &Value) -> Option<Value> {
+    if is_absent(a) {
+        return Some(b.clone());
+    }
+    if is_absent(b) {
+        return Some(a.clone());
+    }
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => x
+            .iter()
+            .zip(y)
+            .map(|(p, q)| merge(p, q))
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array),
+        (Value::Object(x), Value::Object(y)) if x.len() == 1 && x.keys().eq(y.keys()) => {
+            let (k, p) = x.iter().next().expect("one entry");
+            merge(p, &y[k]).map(|v| serde_json::json!({ k.clone(): v }))
+        }
+        _ if a == b => Some(a.clone()),
+        _ => None,
+    }
+}
+
+/// Whether a spend's type `s` narrows a declared structure `t`: equal; unit in
+/// the spend; unit in the declaration, whatever the spend's; or both sums, or
+/// both products, part by part.
+#[must_use]
+pub fn narrows(s: &Final, t: &Final) -> bool {
+    if s.tmr() == t.tmr() || s.is_unit() || t.is_unit() {
+        return true;
+    }
+    if let (Some((sa, sb)), Some((ta, tb))) = (s.as_sum(), t.as_sum()) {
+        return narrows(sa, ta) && narrows(sb, tb);
+    }
+    if let (Some((sa, sb)), Some((ta, tb))) = (s.as_product(), t.as_product()) {
+        return narrows(sa, ta) && narrows(sb, tb);
+    }
+    false
+}
+
+fn skip(s: &Final, bits: &[bool], at: &mut usize) -> Result<(), String> {
+    if let Some((a, b)) = s.as_sum() {
+        let bit = *bits.get(*at).ok_or("the bits run out")?;
+        *at += 1;
+        skip(if bit { b } else { a }, bits, at)
+    } else if let Some((a, b)) = s.as_product() {
+        skip(a, bits, at)?;
+        skip(b, bits, at)
+    } else {
+        Ok(())
+    }
+}
+
+/// Reads a witness value of declared type `t` from bits of the spend's type
+/// `s`, which narrows `t`. A part unit in the declaration is skipped and reads
+/// as `null`; a part unit in the spend only reads as [`absent`]; a word that
+/// is not whole in the spend reads as [`absent`].
+///
+/// # Errors
+/// When the bits run out, or `s` does not have the shape `t` asks.
+pub fn read_under(t: &Ty, s: &Final, bits: &[bool], at: &mut usize) -> Result<Value, String> {
+    let ts = structure(t);
+    if ts.is_unit() {
+        skip(s, bits, at)?;
+        return Ok(Value::Null);
+    }
+    if s.is_unit() {
+        return Ok(absent());
+    }
+    match t {
+        Ty::Word(_) | Ty::Pubkey | Ty::Signature => {
+            if s.tmr() == ts.tmr() {
+                let width = s.bit_width();
+                let part: Vec<bool> = bits.get(*at..*at + width).ok_or("the bits run out")?.to_vec();
+                *at += width;
+                let mut i = 0;
+                bits_value(t, &part, &mut i)
+            } else {
+                skip(s, bits, at)?;
+                Ok(absent())
+            }
+        }
+        Ty::Bool => read_under(
+            &Ty::Either(Box::new(Ty::Tuple(vec![])), Box::new(Ty::Tuple(vec![]))),
+            s,
+            bits,
+            at,
+        )
+        .map(|v| Value::Bool(v.get("right").is_some())),
+        Ty::Either(a, b) => {
+            let (bit, v) = read_sum(a, b, s, bits, at)?;
+            Ok(if bit { serde_json::json!({"right": v}) } else { serde_json::json!({"left": v}) })
+        }
+        Ty::Option(a) => {
+            let (bit, v) = read_sum(&Ty::Tuple(vec![]), a, s, bits, at)?;
+            Ok(if bit { serde_json::json!({"some": v}) } else { serde_json::json!({"none": null}) })
+        }
+        Ty::Tuple(items) => Ok(Value::Array(read_fold(items, s, bits, at)?)),
+        Ty::Array(one, n) => {
+            let items = vec![(**one).clone(); *n];
+            Ok(Value::Array(read_fold(&items, s, bits, at)?))
+        }
+    }
+}
+
+fn read_sum(
+    a: &Ty,
+    b: &Ty,
+    s: &Final,
+    bits: &[bool],
+    at: &mut usize,
+) -> Result<(bool, Value), String> {
+    let (sa, sb) = s
+        .as_sum()
+        .ok_or("the spend's type does not have the shape of the declared sum")?;
+    let bit = *bits.get(*at).ok_or("the bits run out")?;
+    *at += 1;
+    let v = if bit { read_under(b, sb, bits, at)? } else { read_under(a, sa, bits, at)? };
+    Ok((bit, v))
+}
+
+fn read_fold(items: &[Ty], s: &Final, bits: &[bool], at: &mut usize) -> Result<Vec<Value>, String> {
+    if items.len() == 1 {
+        return Ok(vec![read_under(&items[0], s, bits, at)?]);
+    }
+    if s.is_unit() {
+        return items
+            .iter()
+            .map(|t| read_under(t, s, bits, at))
+            .collect();
+    }
+    let n = items.len();
+    let h = n - n.next_power_of_two() / 2;
+    let (sa, sb) = s
+        .as_product()
+        .ok_or("the spend's type does not have the shape of the declared tuple")?;
+    let mut out = read_fold(&items[..h], sa, bits, at)?;
+    out.extend(read_fold(&items[h..], sb, bits, at)?);
+    Ok(out)
+}
+
+/// What a follower finds as the next state of a spent state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Next {
     /// The output at this index carries the next state, with these slots.
@@ -1944,7 +2277,7 @@ pub fn read_pruned_cost(witness: &[u8], program: &[u8]) -> Result<u64, String> {
     Ok(cost_milli(&pruned))
 }
 
-/// Reads a spend of an instance (§3.12): `stack` is the input's witness stack,
+/// Reads a spend of an instance: `stack` is the input's witness stack,
 /// witness values, pruned program, root and control block, then an annex if
 /// any. Finds the Simplicity leaf of the instance the spend reveals, and walks
 /// it. Returns the leaf's name and the values read.
@@ -1975,7 +2308,7 @@ pub fn walk_stack(
     Err("the spend's leaf is not a Simplicity leaf of the instance".into())
 }
 
-/// Follows a spend of an instance (§3.11): reads the witness values, picks
+/// Follows a spend of an instance: reads the witness values, picks
 /// the path, builds the next slots from the same parameters, derives the next
 /// script and looks for it among `outputs` (each output's script, hex).
 #[must_use]
@@ -2009,6 +2342,9 @@ pub fn follow_stack(
                     return Next::Unknown(format!(
                         "witness {w}, which continues names, was not reached by the spend"
                     ))
+                }
+                Some(v) if holds_absent(v) => {
+                    return Next::Unknown(format!("witness {w}: {UNIT_PART}"))
                 }
                 Some(Value::String(s)) => s.clone(),
                 Some(other) => {

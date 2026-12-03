@@ -8,7 +8,7 @@
 //! check every derived field from the inputs alone (`tests/descriptor3.rs`,
 //! and each mirror's tests).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -23,7 +23,8 @@ use simplicityhl::elements::{
     Transaction, TxIn, TxInWitness, TxOut, TxOutWitness,
 };
 use simplicityhl::simplicity::jet::elements::{ElementsEnv, ElementsUtxo};
-use simplicityhl::simplicity::Cmr;
+use simplicityhl::simplicity::dag::DagLike;
+use simplicityhl::simplicity::{BitMachine, Cmr, RedeemNode, Value as SValue};
 use simplicityhl::{Arguments, WitnessValues};
 
 use crate::descriptor3::{
@@ -42,7 +43,7 @@ fn bits_text(b: &[bool]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Types and values (§3.3)
+// Types and values
 
 fn types() -> Result<Value, String> {
     let cases: Vec<(&str, Vec<Value>)> = vec![
@@ -152,7 +153,7 @@ fn types() -> Result<Value, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Programs (§3.2)
+// Programs
 
 const NESTED: &str = "fn main() {
     let ab: (Pubkey, Pubkey) = (witness::A, witness::B);
@@ -222,6 +223,205 @@ fn program_vector(name: &str, source: &str, witness: &[(&str, &str)]) -> Result<
     }))
 }
 
+type CNode<'b> = Arc<simplicityhl::simplicity::node::ConstructNode<'b>>;
+
+/// The programs that show the cost program and the hidden nodes a committed
+/// program may hold, built node by node. `W` (and `W2`) select the arm.
+fn shape<'b>(kind: &str, ctx: &simplicityhl::simplicity::types::Context<'b>) -> Result<CNode<'b>, String> {
+    use simplicityhl::simplicity::node::{CoreConstructible, JetConstructible, WitnessConstructible};
+    use simplicityhl::simplicity::FailEntropy;
+    let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
+    let w = || CNode::witness(ctx, None);
+    let unit = || CNode::unit(ctx);
+    let iden = || CNode::iden(ctx);
+    let fail = |n: u8| CNode::fail(ctx, FailEntropy::from_byte_array([n; 64]));
+    let fail_root = crate::descriptor3::fail_root();
+    // comp(pair(W, unit), case(x, z)): W chooses the arm.
+    let sel = |sel: CNode<'b>, x: CNode<'b>, z: CNode<'b>| -> Result<CNode<'b>, String> {
+        CNode::comp(&CNode::pair(&sel, &unit()).map_err(e)?, &CNode::case(&x, &z).map_err(e)?).map_err(e)
+    };
+    let then_unit = |x: CNode<'b>| CNode::comp(&x, &unit()).map_err(e);
+    let unwrap_r = |sel: CNode<'b>| -> Result<CNode<'b>, String> {
+        let a = CNode::assertr(fail_root, &CNode::take(&iden())).map_err(e)?;
+        CNode::comp(&CNode::pair(&sel, &unit()).map_err(e)?, &a).map_err(e)
+    };
+    Ok(match kind {
+        "comp-left" => sel(w(), then_unit(fail(1))?, unit())?,
+        "comp-right" => sel(w(), CNode::comp(&unit(), &fail(1)).map_err(e)?, unit())?,
+        "pair-left" => sel(w(), then_unit(CNode::pair(&fail(1), &iden()).map_err(e)?)?, unit())?,
+        "pair-right" => sel(w(), then_unit(CNode::pair(&iden(), &fail(1)).map_err(e)?)?, unit())?,
+        "injl" => sel(w(), then_unit(CNode::injl(&fail(1)))?, unit())?,
+        "injr" => sel(w(), then_unit(CNode::injr(&fail(1)))?, unit())?,
+        "take" => sel(w(), then_unit(CNode::take(&fail(1)))?, unit())?,
+        "drop" => sel(w(), then_unit(CNode::drop_(&fail(1)))?, unit())?,
+        "outward" => {
+            let inner = sel(w(), then_unit(fail(1))?, CNode::comp(&unit(), &fail(2)).map_err(e)?)?;
+            // `inner` has input 1 and output 1; as an arm it takes (A x 1).
+            sel(w(), CNode::comp(&unit(), &inner).map_err(e)?, unit())?
+        }
+        "costlier" => {
+            let verify = CNode::jet(ctx, &simplicityhl::simplicity::jet::Elements::Bip0340Verify);
+            sel(w(), CNode::comp(&fail(1), &verify).map_err(e)?, unit())?
+        }
+        "root" => sel(w(), then_unit(fail(1))?, CNode::comp(&unit(), &fail(2)).map_err(e)?)?,
+        "unwrap-right" => unwrap_r(w())?,
+        "unwrap-left" => {
+            let a = CNode::assertl(&CNode::take(&iden()), fail_root).map_err(e)?;
+            CNode::comp(&CNode::pair(&w(), &unit()).map_err(e)?, &a).map_err(e)?
+        }
+        "shared" => CNode::comp(&unwrap_r(w())?, &unwrap_r(w())?).map_err(e)?,
+        "other-hash" => {
+            let a = CNode::assertl(&unit(), simplicityhl::simplicity::Cmr::unit()).map_err(e)?;
+            CNode::comp(&CNode::pair(&w(), &unit()).map_err(e)?, &a).map_err(e)?
+        }
+        "half-right" => {
+            let a = CNode::assertr(fail_root, &then_unit(fail(1))?).map_err(e)?;
+            let x = CNode::comp(&CNode::pair(&w(), &unit()).map_err(e)?, &a).map_err(e)?;
+            sel(w(), CNode::comp(&unit(), &x).map_err(e)?, unit())?
+        }
+        "half-left" => {
+            let a = CNode::assertl(&then_unit(fail(1))?, fail_root).map_err(e)?;
+            let x = CNode::comp(&CNode::pair(&w(), &unit()).map_err(e)?, &a).map_err(e)?;
+            sel(w(), CNode::comp(&unit(), &x).map_err(e)?, unit())?
+        }
+        _ => return Err(format!("no shape {kind}")),
+    })
+}
+
+fn built_program(kind: &str) -> Result<Vec<u8>, String> {
+    simplicityhl::simplicity::types::Context::with_context(|ctx| {
+        let root = shape(kind, &ctx)?;
+        let commit = root.finalize_types().map_err(|e| format!("{kind}: {e}"))?;
+        Ok(commit.to_vec_without_witness())
+    })
+}
+
+/// A program vector from bytes: what a reader reproduces, or the reason it
+/// refuses the program.
+fn bytes_vector(name: &str, program: &[u8], names: &[&str], refused: Option<&str>) -> Result<Value, String> {
+    if let Some(why) = refused {
+        let err = match read_program(program) {
+            Ok(_) => return Err(format!("{name}: read")),
+            Err(e) => e,
+        };
+        if !err.contains(why) {
+            return Err(format!("{name}: refused for {err}"));
+        }
+        return Ok(json!({"name": name, "program": base64_encode(program), "refused": why}));
+    }
+    let facts = read_program(program)?;
+    if facts.witness_types.len() != names.len() {
+        return Err(format!("{name}: {} witness nodes", facts.witness_types.len()));
+    }
+    let nodes: Vec<Value> = names
+        .iter()
+        .zip(&facts.witness_types)
+        .map(|(n, t)| json!({"name": n, "structure": structure_text(t)}))
+        .collect();
+    Ok(json!({
+        "name": name,
+        "program": base64_encode(program),
+        "cmr": facts.cmr,
+        "witness_nodes": nodes,
+        "cost_milli": facts.cost_milli,
+        "max_cost_wu": facts.cost_milli.div_ceil(1000),
+        "fail_at_zero_milli": facts.fail_at_zero_milli,
+    }))
+}
+
+const DEBUG: &str = "fn main() {
+    let x: u32 = witness::X;
+    assert!(jet::eq_32(x, 1));
+}
+";
+
+fn cost_and_hidden_vectors() -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    for (kind, name) in [
+        ("comp-left", "a fail as comp's left child: its arm is hidden in the cost program"),
+        ("comp-right", "a fail as comp's right child"),
+        ("pair-left", "a fail as pair's left child"),
+        ("pair-right", "a fail as pair's right child"),
+        ("injl", "a fail under injl"),
+        ("injr", "a fail under injr"),
+        ("take", "a fail under take"),
+        ("drop", "a fail under drop"),
+    ] {
+        out.push(bytes_vector(name, &built_program(kind)?, &["W"], None)?);
+    }
+    out.push(bytes_vector(
+        "a case both of whose arms cannot succeed: the hiding moves out to the arm that holds it",
+        &built_program("outward")?,
+        &["W", "W2"],
+        None,
+    )?);
+    let costlier = bytes_vector(
+        "a never-running arm that costs more than its sibling: a fail costed at 0 gives a larger number",
+        &built_program("costlier")?,
+        &["W"],
+        None,
+    )?;
+    if costlier["fail_at_zero_milli"].as_u64() <= costlier["cost_milli"].as_u64() {
+        return Err("the costlier arm does not cost more at 0".into());
+    }
+    out.push(costlier);
+    out.push(bytes_vector(
+        "a root that cannot succeed: there is no cost program, and the program is refused",
+        &built_program("root")?,
+        &[],
+        Some("cannot succeed"),
+    )?);
+    out.push(bytes_vector(
+        "the compiler's unwrap: assertr with the root of a fail of zero entropy, read",
+        &built_program("unwrap-right")?,
+        &["W"],
+        None,
+    )?);
+    out.push(bytes_vector(
+        "the compiler's unwrap_left: assertl with the root of a fail of zero entropy, read",
+        &built_program("unwrap-left")?,
+        &["W"],
+        None,
+    )?);
+    out.push(bytes_vector(
+        "two unwraps: one hidden node shared by two cases, read",
+        &built_program("shared")?,
+        &["W", "W"],
+        None,
+    )?);
+    out.push(bytes_vector(
+        "a hidden node whose root is not a fail's: refused",
+        &built_program("other-hash")?,
+        &[],
+        Some("is not a fail's"),
+    )?);
+    out.push(bytes_vector(
+        "an assertr whose visible arm cannot succeed, under an outer case: the outer arm is hidden",
+        &built_program("half-right")?,
+        &["W", "W"],
+        None,
+    )?);
+    out.push(bytes_vector(
+        "an assertl whose visible arm cannot succeed, under an outer case: the outer arm is hidden",
+        &built_program("half-left")?,
+        &["W", "W"],
+        None,
+    )?);
+    let debug = crate::template(DEBUG)?
+        .instantiate(Arguments::default(), true)?
+        .commit()
+        .to_vec_without_witness();
+    let mut v = bytes_vector(
+        "a program compiled with debug symbols: its hidden nodes are debug symbols, refused",
+        &debug,
+        &[],
+        Some("is not a fail's"),
+    )?;
+    v["source"] = DEBUG.into();
+    out.push(v);
+    Ok(out)
+}
+
 fn programs() -> Result<Value, String> {
     let w4 = [("A", "Pubkey"), ("B", "Pubkey"), ("X", "u64"), ("Y", "u64")];
     let a = program_vector("two Pubkey and two u64 witnesses in a nested expression", NESTED, &w4)?;
@@ -243,6 +443,8 @@ fn programs() -> Result<Value, String> {
         TUPLE_PARTIAL,
         &[("T", "((),(bool,(u32,())))")],
     )?;
+    let mut all = vec![a, b, t, partial];
+    all.extend(cost_and_hidden_vectors()?);
     Ok(json!({
         "vectors": "programs",
         "about": "Simplicity programs, as version 3 carries them. A reader decodes each program \
@@ -255,35 +457,50 @@ fn programs() -> Result<Value, String> {
                   source is the SimplicityHL each was compiled from, for reference. The carried \
                   templates' programs are the vectors of templates/*/descriptor.v3.json. A witness \
                   node's type is what the program does with it, so a part the program never \
-                  reads is unit, and the declared type says so (the last program).",
-        "programs": [a, b, t, partial],
+                  reads is unit, and the declared type says so. cost_milli is the bound of \
+                  the cost program: every case with exactly one arm that cannot succeed has \
+                  that arm hidden, the types inferred again; fail_at_zero_milli is the bound \
+                  of the committed program with each fail at 0, never smaller and not \
+                  max_cost_wu. A program with refused is refused, for a reason containing it. \
+                  The programs after the SimplicityHL ones are built node by node, W and W2 \
+                  being the witnesses that choose an arm.",
+        "programs": all,
     }))
 }
 
 // ---------------------------------------------------------------------------
-// A fixture contract for §3.7, §3.11 and §3.12
+// Fixture contracts for the stack, following and the walk
 
-fn counter_source(selector: &str) -> String {
-    let (top, take) = match selector {
-        "bool" => ("false", "true"),
-        _ => ("Left(u: ())", "Right(sig: Signature)"),
+/// A counter's program. `variant`: `bool` selects by a `bool`; `either` by an
+/// `Either<(),Signature>` whose `withdraw` arm carries the owner's signature;
+/// `late` reads `NEW_COUNT` before the match, so a `withdraw` spend reaches it
+/// with no reader.
+fn counter_source(variant: &str) -> String {
+    let (top, take) = match variant {
+        "either" => ("Left(u: ())", "Right(sig: Signature)"),
+        _ => ("false", "true"),
     };
-    let verify = if selector == "bool" {
-        "jet::bip_0340_verify((owner, jet::sig_all_hash()), witness::SIG);"
-    } else {
+    let verify = if variant == "either" {
         "jet::bip_0340_verify((owner, jet::sig_all_hash()), sig);"
+    } else {
+        "jet::bip_0340_verify((owner, jet::sig_all_hash()), witness::SIG);"
     };
+    let (early, inner) = if variant == "late" {
+        ("    let next: u32 = witness::NEW_COUNT;\n", "")
+    } else {
+        ("", "            let next: u32 = witness::NEW_COUNT;\n")
+    };
+    let junk = "";
     format!(
         "fn main() {{
     let owner: Pubkey = witness::OWNER;
     let count: u32 = witness::COUNT;
-    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), owner);
+{junk}{early}    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), owner);
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, count);
     assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), unwrap(jet::tappath(0))));
     match witness::PATH {{
         {top} => {{
-            let next: u32 = witness::NEW_COUNT;
-            let (carry, sum): (bool, u32) = jet::add_32(count, 1);
+{inner}            let (carry, sum): (bool, u32) = jet::add_32(count, 1);
             assert!(jet::eq_32(sum, next));
         }},
         {take} => {{
@@ -295,15 +512,30 @@ fn counter_source(selector: &str) -> String {
     )
 }
 
-/// The fixture's descriptor: a counter that anyone moves on by one
-/// (`top_up`) and its owner closes (`withdraw`). `selector` is `bool`, whose
-/// arms carry nothing, or `either`, whose `withdraw` arm carries the owner's
-/// signature.
-fn counter(selector: &str) -> Result<(Value, String), String> {
-    let source = counter_source(selector);
-    let (path_ty, top, take) = match selector {
-        "bool" => ("bool", "false", "true"),
-        _ => ("Either<(),Signature>", "left", "right"),
+/// Seals a fixture descriptor whose leaf `main` compiles from `source`; the
+/// source stays in the vector file, not beside the descriptor.
+fn seal_fixture(mut d: Value, source: &str) -> Result<Value, String> {
+    seal_value(&mut d, &mut |_| Ok(source.to_string()))?;
+    fn strip(n: &mut Value) {
+        if let Some(c) = n.get_mut("branch").and_then(Value::as_array_mut) {
+            c.iter_mut().for_each(strip);
+        } else if let Some(s) = n.get_mut("simplicity").and_then(Value::as_object_mut) {
+            s.remove("source");
+        }
+    }
+    strip(&mut d["template"]["tree"]);
+    d["template_hash"] = crate::descriptor::template_hash(&d["template"]).into();
+    Descriptor3::from_value(&d)?;
+    Ok(d)
+}
+
+/// The counter's descriptor: anyone moves it on by one (`top_up`), its owner
+/// closes it (`withdraw`).
+fn counter(variant: &str) -> Result<(Value, String), String> {
+    let source = counter_source(variant);
+    let (path_ty, top, take) = match variant {
+        "either" => ("Either<(),Signature>", "left", "right"),
+        _ => ("bool", "false", "true"),
     };
     let mut witness = vec![
         json!({"name": "OWNER", "type": "Pubkey", "source": "param:OWNER"}),
@@ -317,14 +549,14 @@ fn counter(selector: &str) -> Result<(Value, String), String> {
         "select": {"witness": "PATH", "branch": [take]},
         "continues": {"slots": {"COUNT": "witness:NEW_COUNT"}},
     });
-    if selector == "bool" {
+    if variant != "either" {
         witness.push(json!({"name": "SIG", "type": "Signature", "source": "signature:sig_all_hash:OWNER"}));
         withdraw["signer"] = "SIG".into();
     }
-    let mut d = json!({
+    let d = json!({
         "descriptor": 3,
         "template": {
-            "name": format!("vectors/counter-{selector}"),
+            "name": format!("vectors/counter-{variant}"),
             "version": 1,
             "summary": "A counter: anyone moves it on by one; its owner closes it.",
             "internal_key": crate::descriptor::NUMS_KEY,
@@ -348,15 +580,126 @@ fn counter(selector: &str) -> Result<(Value, String), String> {
         "template_hash": "",
         "chains": [{"name": "elementsregtest", "genesis": null, "bech32_hrp": "ert"}],
     });
-    seal_value(&mut d, &mut |_| Ok(source.clone()))?;
-    // The fixture's source is in the vector file, not beside it.
-    d["template"]["tree"]["branch"][0]["simplicity"]
-        .as_object_mut()
-        .expect("a leaf")
-        .remove("source");
+    Ok((seal_fixture(d, &source)?, source))
+}
+
+/// `comp(pair(J, N), comp(comp(pair(drop iden, comp(unit, word 42)), eq_32),
+/// verify))`: N must be 42, and J is never read.
+fn merge_program<'b>(ctx: &simplicityhl::simplicity::types::Context<'b>, values: Option<(SValue, SValue)>) -> Result<CNode<'b>, String> {
+    use simplicityhl::simplicity::jet::Elements;
+    use simplicityhl::simplicity::node::{CoreConstructible, JetConstructible, WitnessConstructible};
+    let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
+    let (jv, nv) = match values {
+        Some((a, b)) => (Some(a), Some(b)),
+        None => (None, None),
+    };
+    let j = CNode::witness(ctx, jv);
+    let n = CNode::witness(ctx, nv);
+    let word = CNode::const_word(ctx, simplicityhl::simplicity::Word::u32(42));
+    let forty_two = CNode::comp(&CNode::unit(ctx), &word).map_err(e)?;
+    let both = CNode::pair(&CNode::drop_(&CNode::iden(ctx)), &forty_two).map_err(e)?;
+    let eq = CNode::comp(&both, &CNode::jet(ctx, &Elements::Eq32)).map_err(e)?;
+    let body = CNode::comp(&eq, &CNode::jet(ctx, &Elements::Verify)).map_err(e)?;
+    CNode::comp(&CNode::pair(&j, &n).map_err(e)?, &body).map_err(e)
+}
+
+/// A keyless template whose one path continues its slot from `N`.
+fn merge_fixture() -> Result<Value, String> {
+    let program = simplicityhl::simplicity::types::Context::with_context(|ctx| -> Result<Vec<u8>, String> {
+        let root = merge_program(&ctx, None)?;
+        Ok(root.finalize_types().map_err(|e| e.to_string())?.to_vec_without_witness())
+    })?;
+    let facts = read_program(&program)?;
+    let mut d = json!({
+        "descriptor": 3,
+        "template": {
+            "name": "vectors/merge",
+            "version": 1,
+            "summary": "A count anyone moves to 42; it never reads J.",
+            "internal_key": crate::descriptor::NUMS_KEY,
+            "params": [],
+            "slots": [{"name": "COUNT", "type": "u32", "role": "number", "label": "Count"}],
+            "budget": {"per_witness_byte": 4, "offset": 50, "max": 4000050},
+            "tree": {"branch": [
+                {"leaf": "main", "simplicity": {
+                    "program": base64_encode(&program), "cmr": facts.cmr,
+                    "max_cost_wu": facts.cost_milli.div_ceil(1000),
+                    "witness": [
+                        {"name": "J", "type": "()", "source": "spender"},
+                        {"name": "N", "type": "u32", "source": "spender"},
+                    ],
+                    "witness_nodes": ["J", "N"]}},
+                {"leaf": "state", "data": ["COUNT"]},
+            ]},
+            "paths": [{"name": "move", "leaf": "main", "who": "anyone", "effect": "Moves the count to N.",
+                       "continues": {"slots": {"COUNT": "witness:N"}}}],
+        },
+        "template_hash": "",
+        "chains": [{"name": "elementsregtest", "genesis": null, "bech32_hrp": "ert"}],
+    });
     d["template_hash"] = crate::descriptor::template_hash(&d["template"]).into();
     Descriptor3::from_value(&d)?;
-    Ok((d, source))
+    Ok(d)
+}
+
+/// The honest spend of the merge fixture: J unit, N 42.
+fn merge_spend() -> Result<Arc<RedeemNode>, String> {
+    simplicityhl::simplicity::types::Context::with_context(|ctx| {
+        let root = merge_program(&ctx, Some((SValue::unit(), SValue::u32(42))))?;
+        root.finalize_unpruned().map_err(|e| e.to_string())
+    })
+}
+
+/// `comp(pair(X, X'), comp(le_32, verify))`: two witness nodes, both named X.
+fn twice_program<'b>(ctx: &simplicityhl::simplicity::types::Context<'b>, values: Option<(SValue, SValue)>) -> Result<CNode<'b>, String> {
+    use simplicityhl::simplicity::jet::Elements;
+    use simplicityhl::simplicity::node::{CoreConstructible, JetConstructible, WitnessConstructible};
+    let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
+    let (a, b) = match values {
+        Some((a, b)) => (Some(a), Some(b)),
+        None => (None, None),
+    };
+    let le = CNode::comp(&CNode::jet(ctx, &Elements::Le32), &CNode::jet(ctx, &Elements::Verify)).map_err(e)?;
+    let x = CNode::pair(&CNode::witness(ctx, a), &CNode::witness(ctx, b)).map_err(e)?;
+    CNode::comp(&x, &le).map_err(e)
+}
+
+/// A template whose program reads one witness name in two places.
+fn twice() -> Result<Value, String> {
+    let program = simplicityhl::simplicity::types::Context::with_context(|ctx| -> Result<Vec<u8>, String> {
+        Ok(twice_program(&ctx, None)?.finalize_types().map_err(|e| e.to_string())?.to_vec_without_witness())
+    })?;
+    let facts = read_program(&program)?;
+    let mut d = json!({
+        "descriptor": 3,
+        "template": {
+            "name": "vectors/twice",
+            "version": 1,
+            "summary": "Reads one witness name in two places.",
+            "internal_key": crate::descriptor::NUMS_KEY,
+            "params": [], "slots": [],
+            "budget": {"per_witness_byte": 4, "offset": 50, "max": 4000050},
+            "tree": {"leaf": "main", "simplicity": {
+                "program": base64_encode(&program), "cmr": facts.cmr,
+                "max_cost_wu": facts.cost_milli.div_ceil(1000),
+                "witness": [{"name": "X", "type": "u32", "source": "spender"}],
+                "witness_nodes": ["X", "X"]}},
+            "paths": [{"name": "spend", "leaf": "main", "who": "anyone", "effect": "Spends it."}],
+        },
+        "template_hash": "",
+        "chains": [{"name": "elementsregtest", "genesis": null, "bech32_hrp": "ert"}],
+    });
+    d["template_hash"] = crate::descriptor::template_hash(&d["template"]).into();
+    Descriptor3::from_value(&d)?;
+    Ok(d)
+}
+
+fn twice_spend(a: u32, b: u32) -> Result<Arc<RedeemNode>, String> {
+    simplicityhl::simplicity::types::Context::with_context(|ctx| {
+        twice_program(&ctx, Some((SValue::u32(a), SValue::u32(b))))?
+            .finalize_unpruned()
+            .map_err(|e| e.to_string())
+    })
 }
 
 /// The fixture owner's key: the test key whose secret is 32 bytes of 0x01,
@@ -366,32 +709,46 @@ fn owner_key() -> Keypair {
     Keypair::from_secret_key(&Secp256k1::new(), &sk)
 }
 
-/// A spend of the fixture's `main` leaf at the instance (OWNER, `count`):
-/// its stack (witness values, pruned program, root, control block) and the
-/// transaction's output scripts.
-fn spend(
+fn owner_hex() -> String {
+    hex(&owner_key().x_only_public_key().0.serialize())
+}
+
+type Strings = BTreeMap<String, String>;
+
+/// A spend's transaction: the instance's coin at input 0, of `asset` and
+/// `amount`, and outputs of (script, asset, amount).
+struct Tx<'a> {
+    asset: [u8; 32],
+    amount: u64,
+    outputs: &'a [(String, [u8; 32], u64)],
+}
+
+/// The environment of a spend of leaf `leaf` of an instance, its control block
+/// and the leaf's root.
+fn spend_env(
     d: &Value,
-    source: &str,
-    count: u32,
-    path: Value,
-    new_count: Option<u32>,
-    outputs: &[String],
-) -> Result<Vec<Vec<u8>>, String> {
+    leaf: &str,
+    params: &Strings,
+    slots: &Strings,
+    tx: &Tx,
+) -> Result<(ElementsEnv<Arc<Transaction>>, Vec<u8>, String), String> {
     let d3 = Descriptor3::from_value(d)?;
-    let owner = hex(&owner_key().x_only_public_key().0.serialize());
-    let params = BTreeMap::from([("OWNER".to_string(), owner.clone())]);
-    let slots = BTreeMap::from([("COUNT".to_string(), format!("{count:08x}"))]);
-    let x = d3.model().derive(&params, &slots)?;
-    let leaf = &x.leaves["main"];
-    let cb_hex = leaf.control_block.as_deref().expect("a control block");
-    let cb_bytes = crate::descriptor::unhex_exact(cb_hex, cb_hex.len() / 2)?;
+    let x = d3.model().derive(params, slots)?;
+    let cb_hex = x.leaves[leaf].control_block.clone().ok_or("no control block")?;
+    let cb_bytes = crate::descriptor::unhex_exact(&cb_hex, cb_hex.len() / 2)?;
     let cb = ControlBlock::from_slice(&cb_bytes).map_err(|e| e.to_string())?;
-    let cmr_hex = d["template"]["tree"]["branch"][0]["simplicity"]["cmr"]
-        .as_str()
-        .expect("sealed")
-        .to_string();
+    let cmr_hex = d3
+        .template
+        .tree
+        .leaves()
+        .iter()
+        .find_map(|(n, _)| match n {
+            crate::descriptor3::Node3::Simplicity { name, leaf: l } if name == leaf => Some(l.cmr.clone()),
+            _ => None,
+        })
+        .ok_or("no such Simplicity leaf")?;
     let cmr = Cmr::from_str(&cmr_hex).map_err(|e| e.to_string())?;
-    let tx = Transaction {
+    let transaction = Transaction {
         version: 2,
         lock_time: LockTime::ZERO,
         input: vec![TxIn {
@@ -402,66 +759,162 @@ fn spend(
             asset_issuance: AssetIssuance::default(),
             witness: TxInWitness::default(),
         }],
-        output: outputs
+        output: tx
+            .outputs
             .iter()
-            .map(|s| TxOut {
-                asset: confidential::Asset::Explicit(AssetId::from_slice(&[7u8; 32]).expect("an id")),
-                value: confidential::Value::Explicit(1000),
+            .map(|(s, a, v)| TxOut {
+                asset: confidential::Asset::Explicit(AssetId::from_slice(a).expect("an id")),
+                value: confidential::Value::Explicit(*v),
                 nonce: confidential::Nonce::Null,
                 script_pubkey: Script::from(crate::descriptor::unhex_exact(s, s.len() / 2).expect("hex")),
                 witness: TxOutWitness::default(),
             })
             .collect(),
     };
-    let spk = Script::from(crate::descriptor::unhex_exact(&x.script_pubkey, 34)?);
     let utxo = ElementsUtxo {
-        script_pubkey: spk,
-        asset: confidential::Asset::Explicit(AssetId::from_slice(&[7u8; 32]).expect("an id")),
-        value: confidential::Value::Explicit(1000 * outputs.len().max(1) as u64),
+        script_pubkey: Script::from(crate::descriptor::unhex_exact(&x.script_pubkey, 34)?),
+        asset: confidential::Asset::Explicit(AssetId::from_slice(&tx.asset).expect("an id")),
+        value: confidential::Value::Explicit(tx.amount),
     };
     let genesis = BlockHash::from_str(GENESIS).map_err(|e| e.to_string())?;
-    let env = ElementsEnv::new(Arc::new(tx), vec![utxo], 0, cmr, cb, None, genesis);
+    let env = ElementsEnv::new(Arc::new(transaction), vec![utxo], 0, cmr, cb, None, genesis);
+    Ok((env, cb_bytes, cmr_hex))
+}
+
+/// Satisfies `source` with `values` (SimplicityHL value text by witness name;
+/// `{SIG}` stands for the owner's signature over this spend), pruned for `env`.
+fn satisfy(
+    source: &str,
+    values: &[(&str, String)],
+    env: &ElementsEnv<Arc<Transaction>>,
+) -> Result<Arc<RedeemNode>, String> {
     let sighash = env.c_tx_env().sighash_all().to_byte_array();
     let sig = Secp256k1::new()
         .sign_schnorr_no_aux_rand(&Message::from_digest(sighash), &owner_key())
         .serialize();
+    let sig_text = format!("0x{}", hex(&sig));
     let compiled = crate::compile_expanded(source, Arguments::default())?;
-    let mut map = std::collections::HashMap::new();
     let types = compiled.witness_types();
-    let mut put = |name: &str, text: String| -> Result<(), String> {
+    let mut map = std::collections::HashMap::new();
+    for (name, text) in values {
         let wname = simplicityhl::str::WitnessName::from_str_unchecked(name);
-        let ty = types
-            .get(&wname)
-            .ok_or_else(|| format!("no witness {name}"))?
-            .clone();
-        let v = simplicityhl::Value::parse_from_str(&text, &ty).map_err(|e| e.to_string())?;
+        let ty = types.get(&wname).ok_or_else(|| format!("no witness {name}"))?.clone();
+        let text = text.replace("{SIG}", &sig_text);
+        let v = simplicityhl::Value::parse_from_str(&text, &ty).map_err(|e| format!("{name}: {e}"))?;
         map.insert(wname, v);
-        Ok(())
-    };
-    put("OWNER", format!("0x{owner}"))?;
-    put("COUNT", count.to_string())?;
-    put("NEW_COUNT", new_count.unwrap_or(0).to_string())?;
-    let sig_hex = format!("0x{}", hex(&sig));
-    let path_text = match &path {
-        Value::Bool(b) => b.to_string(),
-        Value::Object(m) if m.contains_key("left") => "Left(())".to_string(),
-        _ => format!("Right({sig_hex})"),
-    };
-    put("PATH", path_text)?;
-    if types.get(&simplicityhl::str::WitnessName::from_str_unchecked("SIG")).is_some() {
-        put("SIG", sig_hex)?;
     }
-    let satisfied = compiled.satisfy_with_env(WitnessValues::from(map), Some(&env))?;
-    let (program, witness) = satisfied.redeem().to_vec_with_witness();
-    Ok(vec![witness, program, crate::descriptor::unhex_exact(&cmr_hex, 32)?, cb_bytes])
+    let satisfied = compiled.satisfy_with_env(WitnessValues::from(map), Some(env))?;
+    Ok(Arc::clone(satisfied.redeem()))
 }
 
-fn instance(count: u32) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
-    let owner = hex(&owner_key().x_only_public_key().0.serialize());
+fn stack_of(node: &RedeemNode, cmr_hex: &str, cb: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    let (program, witness) = node.to_vec_with_witness();
+    Ok(vec![witness, program, crate::descriptor::unhex_exact(cmr_hex, 32)?, cb.to_vec()])
+}
+
+/// The program of `root` built again: each witness occurrence's value from
+/// `value_of` (by its place in post-order), and the witness nodes `merge`
+/// names made one node, which carries the second's value.
+fn rebuild(
+    root: &RedeemNode,
+    value_of: &dyn Fn(usize, &SValue) -> SValue,
+    merge: Option<(*const RedeemNode, *const RedeemNode)>,
+) -> Result<Arc<RedeemNode>, String> {
+    use simplicityhl::simplicity::dag::{DagLike, InternalSharing};
+    use simplicityhl::simplicity::node::{
+        ConstructNode, CoreConstructible, Inner, JetConstructible, WitnessConstructible,
+    };
+    use simplicityhl::simplicity::types::Context;
+    let mut values: HashMap<*const RedeemNode, SValue> = HashMap::new();
+    let mut k = 0;
+    for item in root.post_order_iter::<InternalSharing>() {
+        if let Inner::Witness(v) = item.node.inner() {
+            values.insert(item.node as *const RedeemNode, value_of(k, v));
+            k += 1;
+        }
+    }
+    Context::with_context(|ctx| {
+        let mut built: HashMap<*const RedeemNode, Arc<ConstructNode>> = HashMap::new();
+        let mut last = None;
+        for item in root.post_order_iter::<InternalSharing>() {
+            let n = item.node;
+            let key = n as *const RedeemNode;
+            let b = |c: &Arc<RedeemNode>| Arc::clone(&built[&(c.as_ref() as *const RedeemNode)]);
+            let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
+            let new: Arc<ConstructNode> = match n.inner() {
+                Inner::Iden => Arc::<ConstructNode>::iden(&ctx),
+                Inner::Unit => Arc::<ConstructNode>::unit(&ctx),
+                Inner::InjL(c) => Arc::<ConstructNode>::injl(&b(c)),
+                Inner::InjR(c) => Arc::<ConstructNode>::injr(&b(c)),
+                Inner::Take(c) => Arc::<ConstructNode>::take(&b(c)),
+                Inner::Drop(c) => Arc::<ConstructNode>::drop_(&b(c)),
+                Inner::Comp(x, y) => Arc::<ConstructNode>::comp(&b(x), &b(y)).map_err(e)?,
+                Inner::Pair(x, y) => Arc::<ConstructNode>::pair(&b(x), &b(y)).map_err(e)?,
+                Inner::Case(x, y) => Arc::<ConstructNode>::case(&b(x), &b(y)).map_err(e)?,
+                Inner::AssertL(x, h) => Arc::<ConstructNode>::assertl(&b(x), *h).map_err(e)?,
+                Inner::AssertR(h, y) => Arc::<ConstructNode>::assertr(*h, &b(y)).map_err(e)?,
+                Inner::Jet(j) => Arc::<ConstructNode>::jet(&ctx, j.as_ref()),
+                Inner::Word(w) => Arc::<ConstructNode>::const_word(&ctx, w.shallow_clone()),
+                Inner::Fail(f) => Arc::<ConstructNode>::fail(&ctx, *f),
+                Inner::Witness(_) => match merge {
+                    Some((from, to)) if key == from || key == to => {
+                        let other = if key == from { to } else { from };
+                        match built.get(&other) {
+                            Some(shared) => Arc::clone(shared),
+                            None => Arc::<ConstructNode>::witness(&ctx, Some(values[&to].shallow_clone())),
+                        }
+                    }
+                    _ => Arc::<ConstructNode>::witness(&ctx, Some(values[&key].shallow_clone())),
+                },
+                Inner::Disconnect(..) => return Err("disconnect".to_string()),
+            };
+            built.insert(key, Arc::clone(&new));
+            last = Some(new);
+        }
+        last.ok_or("an empty program")?
+            .finalize_unpruned()
+            .map_err(|e| format!("the rebuilt program does not finalize: {e}"))
+    })
+}
+
+/// Runs a program on its spend's environment: the spend is valid.
+fn runs(node: &RedeemNode, env: &ElementsEnv<Arc<Transaction>>) -> Result<(), String> {
+    let mut mac = BitMachine::for_program(node).map_err(|e| format!("bit machine: {e}"))?;
+    mac.exec(node, env).map(|_| ()).map_err(|e| format!("the spend does not run: {e}"))
+}
+
+fn counter_instance(count: u32) -> (Strings, Strings) {
     (
-        BTreeMap::from([("OWNER".to_string(), owner)]),
+        BTreeMap::from([("OWNER".to_string(), owner_hex())]),
         BTreeMap::from([("COUNT".to_string(), format!("{count:08x}"))]),
     )
+}
+
+const ASSET: [u8; 32] = [7u8; 32];
+
+/// A spend of a counter at 41, its `PATH` value text, and its stack.
+fn counter_spend(
+    d: &Value,
+    source: &str,
+    variant: &str,
+    path: &str,
+    outputs: &[String],
+) -> Result<(Vec<Vec<u8>>, Arc<RedeemNode>, ElementsEnv<Arc<Transaction>>), String> {
+    let (params, slots) = counter_instance(41);
+    let outs: Vec<(String, [u8; 32], u64)> = outputs.iter().map(|s| (s.clone(), ASSET, 1000)).collect();
+    let tx = Tx { asset: ASSET, amount: 1000 * outputs.len().max(1) as u64, outputs: &outs };
+    let (env, cb, cmr) = spend_env(d, "main", &params, &slots, &tx)?;
+    let mut values = vec![
+        ("OWNER", format!("0x{}", owner_hex())),
+        ("COUNT", "41".to_string()),
+        ("NEW_COUNT", "42".to_string()),
+        ("PATH", path.to_string()),
+    ];
+    if variant != "either" {
+        values.push(("SIG", "{SIG}".to_string()));
+    }
+    let node = satisfy(source, &values, &env)?;
+    Ok((stack_of(&node, &cmr, &cb)?, node, env))
 }
 
 fn hexes(stack: &[Vec<u8>]) -> Vec<String> {
@@ -475,106 +928,212 @@ fn next_json(n: &Next) -> Value {
     }
 }
 
-fn continues_and_walk() -> Result<(Value, Value), String> {
-    let (dbool, sbool) = counter("bool")?;
-    let (deither, seither) = counter("either")?;
-    let d3 = Descriptor3::from_value(&dbool)?;
-    let (params, slots) = instance(41);
-    let next_spk = d3
-        .model()
-        .derive(&params, &instance(42).1)?
-        .script_pubkey;
-    let other = "0014".to_string() + &"ab".repeat(20);
-    let top_up = spend(&dbool, &sbool, 41, json!(false), Some(42), &[next_spk.clone()])?;
-    let withdraw = spend(&dbool, &sbool, 41, json!(true), None, &[other.clone()])?;
-    let mut cases = Vec::new();
-    for (name, stack, outputs) in [
-        ("top_up, one output carries the next state", &top_up, vec![other.clone(), next_spk.clone()]),
-        ("top_up, no output carries it", &top_up, vec![other.clone()]),
-        ("top_up, two outputs carry it", &top_up, vec![next_spk.clone(), other.clone(), next_spk.clone()]),
-        ("withdraw, whose declaration names a witness its spend pruned away", &withdraw, vec![next_spk.clone(), other.clone()]),
-    ] {
-        let got = follow_stack(&d3, &params, &slots, stack, &outputs);
-        cases.push(json!({
-            "name": name,
-            "stack": hexes(stack),
-            "outputs": outputs,
-            "next": next_json(&got),
-        }));
+/// The carried vault (`templates/pignus_vault`) and a `top_up` of its first
+/// vector's instance: its collateral at input 0, and output 0 at its own
+/// script holding one atom more.
+fn vault_top_up() -> Result<(Value, Strings, Strings, Vec<Vec<u8>>, Vec<String>), String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/pignus_vault");
+    let read = |f: &str| std::fs::read_to_string(root.join(f)).map_err(|e| e.to_string());
+    let d = crate::descriptor::parse_json(&read("descriptor.v3.json")?)?;
+    let v = crate::descriptor::parse_json(&read("vectors.v3.json")?)?;
+    let inst = &v["addresses"][0];
+    let to_map = |m: &Value| -> Strings {
+        m.as_object().expect("an object").iter().map(|(k, x)| (k.clone(), x.as_str().expect("hex").to_string())).collect()
+    };
+    let (params, slots) = (to_map(&inst["params"]), to_map(&inst["slots"]));
+    let spk = inst["script_pubkey"].as_str().expect("a script").to_string();
+    let coll: [u8; 32] = crate::descriptor::unhex_exact(&params["COLL"], 32)?.try_into().expect("32");
+    let outs = vec![(spk.clone(), coll, 1_000_001u64)];
+    let tx = Tx { asset: coll, amount: 1_000_000, outputs: &outs };
+    let (env, cb, cmr) = spend_env(&d, "vault", &params, &slots, &tx)?;
+    let source = crate::expand(&read("pignus_vault.simf")?)?;
+    let leaf = &d["template"]["tree"]["branch"][0]["simplicity"];
+    let mut values = Vec::new();
+    for w in leaf["witness"].as_array().expect("a list") {
+        let name = w["name"].as_str().expect("a name");
+        let src = w["source"].as_str().expect("a source");
+        let hexv = params.get(name).or_else(|| slots.get(name));
+        let text = match (src, hexv) {
+            (_, Some(h)) if h.len() == 64 => format!("0x{h}"),
+            (_, Some(h)) => u64::from_str_radix(h, 16).map_err(|e| e.to_string())?.to_string(),
+            _ => "Left(Right(()))".to_string(),
+        };
+        values.push((name, text));
     }
-    let continues = json!({
-        "vectors": "continues",
-        "about": "Following a spent state (docs/descriptor.md, continues). The descriptor is a \
-                  fixture contract; the instance is params and slots. For each spend: its \
-                  input's witness stack (witness values, pruned program, root, control block) \
-                  and the output scripts of its transaction. A follower reads the witness \
-                  values, picks the path, builds the next slots, derives the next script, and \
-                  reports the one output that carries it, or that the next state is unknown \
-                  (the reason is for people; a reader matches output and slots, or unknown).",
-        "descriptor": dbool,
-        "source": sbool,
-        "params": params,
-        "slots": slots,
-        "cases": cases,
-    });
+    let node = satisfy(&source, &values, &env)?;
+    runs(&node, &env)?;
+    Ok((d, params, slots, stack_of(&node, &cmr, &cb)?, vec![spk]))
+}
 
-    // §3.12: both cases of each fixture, and the failures.
-    let d_either = Descriptor3::from_value(&deither)?;
-    let either_top = spend(&deither, &seither, 41, json!({"left": null}), Some(42), &[other.clone()])?;
-    let either_take = spend(&deither, &seither, 41, json!({"right": null}), None, &[other.clone()])?;
+fn continues_and_walk() -> Result<(Value, Value), String> {
+    let mut walk_ds = Vec::new();
+    let mut cont_ds = Vec::new();
     let mut walks = Vec::new();
-    let mut add = |name: &str, d: &Descriptor3, dv: &Value, stack: Vec<Vec<u8>>| {
-        let got = match walk_stack(d, &params, &slots, &stack) {
+    let mut follows = Vec::new();
+    let (params, slots) = counter_instance(41);
+    let other = "0014".to_string() + &"ab".repeat(20);
+
+    let mut walk_case = |name: &str, d: &Value, params: &Strings, slots: &Strings, stack: &[Vec<u8>]| -> Result<(), String> {
+        let d3 = Descriptor3::from_value(d)?;
+        let got = match walk_stack(&d3, params, slots, stack) {
             Ok((leaf, r)) => json!({"leaf": leaf, "values": r}),
             Err(e) => json!({"fails": e}),
         };
         walks.push(json!({
-            "name": name,
-            "descriptor": dv["template"]["name"],
-            "stack": hexes(&stack),
-            "reads": got,
+            "name": name, "descriptor": d["template"]["name"], "params": params, "slots": slots,
+            "stack": hexes(stack), "reads": got,
         }));
+        Ok(())
     };
-    add("bool selector, the false case (top_up)", &d3, &dbool, top_up.clone());
-    add("bool selector, the true case (withdraw)", &d3, &dbool, withdraw.clone());
-    add("Either<(),Signature> selector, the left case (top_up)", &d_either, &deither, either_top.clone());
-    add("Either<(),Signature> selector, the right case (withdraw)", &d_either, &deither, either_take.clone());
+    let mut follow_case = |name: &str, d: &Value, params: &Strings, slots: &Strings, stack: &[Vec<u8>], outputs: Vec<String>| -> Result<(), String> {
+        let d3 = Descriptor3::from_value(d)?;
+        let got = follow_stack(&d3, params, slots, stack, &outputs);
+        follows.push(json!({
+            "name": name, "descriptor": d["template"]["name"], "params": params, "slots": slots,
+            "stack": hexes(stack), "outputs": outputs, "next": next_json(&got),
+        }));
+        Ok(())
+    };
+
+    // A bool selector: both cases read; following finds one output, none, two.
+    let (dbool, sbool) = counter("bool")?;
+    let next_spk = Descriptor3::from_value(&dbool)?.model().derive(&params, &counter_instance(42).1)?.script_pubkey;
+    let (top_up, _, _) = counter_spend(&dbool, &sbool, "bool", "false", &[next_spk.clone()])?;
+    let (withdraw, _, _) = counter_spend(&dbool, &sbool, "bool", "true", &[other.clone()])?;
+    walk_case("bool selector, the false case (top_up)", &dbool, &params, &slots, &top_up)?;
+    walk_case("bool selector, the true case (withdraw)", &dbool, &params, &slots, &withdraw)?;
+    follow_case("top_up, one output carries the next state", &dbool, &params, &slots, &top_up, vec![other.clone(), next_spk.clone()])?;
+    follow_case("top_up, no output carries it", &dbool, &params, &slots, &top_up, vec![other.clone()])?;
+    follow_case("top_up, two outputs carry it", &dbool, &params, &slots, &top_up, vec![next_spk.clone(), other.clone(), next_spk.clone()])?;
+    follow_case("withdraw, whose declaration names a witness its spend pruned away", &dbool, &params, &slots, &withdraw, vec![next_spk.clone(), other.clone()])?;
+
+    // A selector that carries data in one arm: both cases read.
+    let (deither, seither) = counter("either")?;
+    let (either_top, _, _) = counter_spend(&deither, &seither, "either", "Left(())", &[other.clone()])?;
+    let (either_take, _, _) = counter_spend(&deither, &seither, "either", "Right({SIG})", &[other.clone()])?;
+    walk_case("Either<(),Signature> selector, the left case (top_up): the pruned arm's Signature is unit in the spend", &deither, &params, &slots, &either_top)?;
+    walk_case("Either<(),Signature> selector, the right case (withdraw)", &deither, &params, &slots, &either_take)?;
+
+    // The carried case: the vault's top_up prunes the liquidation arm's data.
+    let (dvault, vparams, vslots, vstack, voutputs) = vault_top_up()?;
+    walk_case("pignus/vault top_up: PATH's liquidation data is unit in the spend", &dvault, &vparams, &vslots, &vstack)?;
+    follow_case("pignus/vault top_up: output 0 carries the same state", &dvault, &vparams, &vslots, &vstack, voutputs)?;
+
+    // A reading that needs a value from a part that is unit in the spend.
+    let (dlate, slate) = counter("late")?;
+    let next_late = Descriptor3::from_value(&dlate)?.model().derive(&params, &counter_instance(42).1)?.script_pubkey;
+    let (late_take, _, _) = counter_spend(&dlate, &slate, "late", "true", &[next_late.clone()])?;
+    walk_case("withdraw reaches NEW_COUNT, whose only reader it prunes: NEW_COUNT reads as absent", &dlate, &params, &slots, &late_take)?;
+    follow_case("withdraw takes its next COUNT from NEW_COUNT, unit in the spend: unknown", &dlate, &params, &slots, &late_take, vec![next_late.clone()])?;
+
+    // A spend that merges two nodes of one root: J, never read, widens.
+    let dmerge = merge_fixture()?;
+    let mparams = Strings::new();
+    let mslots = BTreeMap::from([("COUNT".to_string(), format!("{:08x}", 41))]);
+    let next_merge = Descriptor3::from_value(&dmerge)?
+        .model()
+        .derive(&mparams, &BTreeMap::from([("COUNT".to_string(), format!("{:08x}", 42))]))?
+        .script_pubkey;
+    let (menv, mcb, mcmr) = spend_env(&dmerge, "main", &mparams, &mslots, &Tx { asset: ASSET, amount: 1000, outputs: &[(next_merge.clone(), ASSET, 1000)] })?;
+    let honest_node = merge_spend()?;
+    runs(&honest_node, &menv)?;
+    let honest = stack_of(&honest_node, &mcmr, &mcb)?;
+    let mut j_node = None;
+    let mut n_node = None;
+    for item in honest_node.as_ref().post_order_iter::<simplicityhl::simplicity::dag::InternalSharing>() {
+        if let simplicityhl::simplicity::node::Inner::Witness(_) = item.node.inner() {
+            if item.node.arrow().target.is_unit() {
+                j_node = Some(item.node as *const RedeemNode);
+            } else {
+                n_node = Some(item.node as *const RedeemNode);
+            }
+        }
+    }
+    let merged = rebuild(&honest_node, &|_, v| v.shallow_clone(), Some((j_node.ok_or("no J node")?, n_node.ok_or("no N node")?)))?;
+    runs(&merged, &menv)?;
+    let mstack = stack_of(&merged, &mcmr, &mcb)?;
+    if mstack == honest {
+        return Err("the merged spend is the honest one".into());
+    }
+    walk_case("a keyless continuing spend, honest", &dmerge, &mparams, &mslots, &honest)?;
+    walk_case("the same spend with J's node merged into N's: J, declared (), is u32 in the spend and reads as no value", &dmerge, &mparams, &mslots, &mstack)?;
+    follow_case("the merged spend still follows", &dmerge, &mparams, &mslots, &mstack, vec![next_merge.clone()])?;
+
+    // One witness name with two values in one spend.
+    let dtwice = twice()?;
+    let empty = Strings::new();
+    let (tenv, tcb, tcmr) = spend_env(&dtwice, "main", &empty, &empty, &Tx { asset: ASSET, amount: 1000, outputs: &[(other.clone(), ASSET, 1000)] })?;
+    let tnode = twice_spend(1, 1)?;
+    runs(&tnode, &tenv)?;
+    walk_case("X read twice with one value", &dtwice, &empty, &empty, &stack_of(&tnode, &tcmr, &tcb)?)?;
+    let two = twice_spend(1, 2)?;
+    runs(&two, &tenv)?;
+    walk_case("X carrying 1 at one node and 2 at the other", &dtwice, &empty, &empty, &stack_of(&two, &tcmr, &tcb)?)?;
+
+    // Failures of the walk.
     let mut s = top_up.clone();
     let n = s[1].len() - 1;
     s[1].truncate(n);
-    add("a pruned program cut one byte short", &d3, &dbool, s);
+    walk_case("a pruned program cut one byte short", &dbool, &params, &slots, &s)?;
     let mut s = top_up.clone();
     s[1] = either_top[1].clone();
     s[0] = either_top[0].clone();
-    add("the pruned program of another program", &d3, &dbool, s);
+    walk_case("the pruned program of another program", &dbool, &params, &slots, &s)?;
     let mut s = top_up.clone();
     s[2] = either_top[2].clone();
-    add("a root that is not the leaf's", &d3, &dbool, s);
+    walk_case("a root that is not the leaf's", &dbool, &params, &slots, &s)?;
     let mut s = top_up.clone();
     let last = s[3].len() - 1;
     s[3][last] ^= 1;
-    add("a control block that reveals no leaf of the instance", &d3, &dbool, s);
+    walk_case("a control block that reveals no leaf of the instance", &dbool, &params, &slots, &s)?;
     let mut s = top_up.clone();
     s[0].push(0);
-    add("witness data with a byte left over", &d3, &dbool, s);
+    walk_case("witness data with a byte left over", &dbool, &params, &slots, &s)?;
+
+    for (d, src) in [(&dbool, &sbool), (&deither, &seither), (&dlate, &slate)] {
+        let entry = json!({"descriptor": d, "source": src});
+        walk_ds.push(entry.clone());
+        cont_ds.push(entry);
+    }
+    let entry = json!({"descriptor": dmerge, "built": "comp(pair(J, N), comp(comp(pair(drop iden, comp(unit, word 42)), eq_32), verify))"});
+    walk_ds.push(entry.clone());
+    cont_ds.push(entry);
+    walk_ds.push(json!({"descriptor": dtwice, "built": "comp(pair(X, X), comp(le_32, verify))"}));
+    walk_ds.push(json!({"descriptor": dvault, "file": "templates/pignus_vault/descriptor.v3.json"}));
+    cont_ds.push(json!({"descriptor": dvault, "file": "templates/pignus_vault/descriptor.v3.json"}));
+
+    let continues = json!({
+        "vectors": "continues",
+        "about": "Following a spent state (docs/descriptor.md, continues). descriptors holds \
+                  fixture contracts (with the source each was compiled from) and the carried \
+                  vault; each case names one, its instance (params and slots), its input's \
+                  witness stack (witness values, pruned program, root, control block) and the \
+                  output scripts of its transaction. A follower reads the witness values, picks \
+                  the path, builds the next slots, derives the next script, and reports the one \
+                  output that carries it, or that the next state is unknown (the reason is for \
+                  people; a reader matches output and slots, or unknown).",
+        "descriptors": cont_ds,
+        "cases": follows,
+    });
     let walk = json!({
         "vectors": "walk",
-        "about": "Reading a spent state's witness values (docs/descriptor.md). descriptors are \
-                  the fixture contracts; each case names one, and spends its instance params and \
-                  slots. A reader checks the spend's leaf, decodes the pruned program with its \
-                  witness data, walks it beside the template's program from the root, and \
-                  reports each reached witness's value, or that the walk fails (the reason is \
-                  for people; a reader matches the values, or a failure).",
-        "descriptors": [dbool, deither],
-        "params": params,
-        "slots": slots,
+        "about": "Reading a spent state's witness values (docs/descriptor.md). descriptors holds \
+                  fixture contracts and the carried vault; each case names one and its instance. \
+                  A reader checks the spend's leaf, decodes the pruned program with its witness \
+                  data, walks it beside the template's program from the root, checks that each \
+                  reached witness's type narrows its declared type, and reports each reached \
+                  name's value, read under the spend's own type, or that the walk fails (the \
+                  reason is for people; a reader matches the values, or a failure). A part that \
+                  is unit in the spend where the declared type is not reads as {\"absent\": null}; \
+                  a part unit in the declared type reads as null whatever its type in the spend.",
+        "descriptors": walk_ds,
         "cases": walks,
     });
     Ok((continues, walk))
 }
 
 // ---------------------------------------------------------------------------
-// Stacks and annexes (§3.7)
+// Stacks and annexes
 
 /// A program that hashes its witness through shared functions: `f(i)` calls
 /// `f(i - 1)` twice, so each level doubles the cost while the program grows

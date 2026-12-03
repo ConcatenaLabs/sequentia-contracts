@@ -319,6 +319,14 @@ export function decode(program, witness = null) {
     }
   }
   canonical(nodes);
+  if (witness === null) {
+    for (const n of nodes) {
+      if (n.tag === 'hidden' && !same(n.hidden, failRoot())) {
+        throw new DecodeError(`the program has a hidden node whose root ${hexOf(n.hidden)} is not a fail's; a program `
+          + 'compiled with debug symbols holds such nodes: seal one compiled without them');
+      }
+    }
+  }
   const seenHidden = new Set();
   for (const n of nodes) {
     if (n.tag === 'hidden') {
@@ -517,11 +525,69 @@ function sharing(nodes, withValues) {
 // ---------------------------------------------------------------------------
 // Cost: the library's bound analysis.
 
+// The one hidden node a committed program may hold: the commitment root of a
+// fail node of zero entropy, the arm the compiler's unwrap never takes.
+export const failRoot = () => compress(CMR_IV.fail, new Uint8Array(64));
+
+// For each node of a committed program, whether it cannot succeed: a fail, or a
+// hidden node (a fail's root); a case both of whose arms cannot; any other
+// combinator with a child that cannot.
+export function cannotSucceed(nodes) {
+  const marks = [];
+  for (const n of nodes) {
+    const k = n.children.map((c) => marks[c]);
+    let m;
+    if (n.tag === 'fail' || n.tag === 'hidden') m = true;
+    else if (n.tag === 'case') m = k[0] && k[1];
+    else m = k.some(Boolean);
+    marks.push(m);
+  }
+  return marks;
+}
+
+// The cost program: every case with exactly one arm that cannot succeed has that
+// arm replaced by a hidden node of its root. It keeps the committed program's
+// sharing, is listed in canonical order, and has its types inferred again.
+export function costProgram(nodes) {
+  const marks = cannotSucceed(nodes);
+  if (marks[marks.length - 1]) throw new DecodeError('the program cannot succeed: its root cannot succeed, so it has no cost program');
+  const out = [];
+  const index = new Map();
+  const hiddenOf = (root) => {
+    const key = `h:${hexOf(root)}`;
+    if (!index.has(key)) {
+      out.push({ tag: 'hidden', children: [], hidden: root, cmr: root });
+      index.set(key, out.length - 1);
+    }
+    return index.get(key);
+  };
+  // Post-order, children before parents, without recursion.
+  const stack = [[nodes.length - 1, false]];
+  while (stack.length) {
+    const [i, ready] = stack.pop();
+    if (index.has(i)) continue;
+    const n = nodes[i];
+    if (n.tag === 'hidden') { index.set(i, hiddenOf(n.hidden)); continue; }
+    const visible = n.children.filter((c) => !(n.tag === 'case' && marks[c]));
+    if (!ready) {
+      stack.push([i, true]);
+      for (const c of [...visible].reverse()) if (!index.has(c)) stack.push([c, false]);
+      continue;
+    }
+    const kids = n.children.map((c) => (n.tag === 'case' && marks[c] ? hiddenOf(nodes[c].cmr) : index.get(c)));
+    out.push({ ...n, children: kids, source: undefined, target: undefined });
+    index.set(i, out.length - 1);
+  }
+  infer(out);
+  return out;
+}
+
 const OVERHEAD = 100;
 
 // The static cost bound of a decoded program, in milli weight units, as the
-// library's analyseBounds computes it. A fail node, which the library never
-// decodes, is never executed and costs nothing, as a hidden node.
+// library's analyseBounds computes it. On a committed program holding a fail,
+// which the library never decodes, the fail costs nothing: that number is not
+// max_cost_wu, which is the bound of costProgram(nodes).
 export function costMilli(nodes) {
   const cost = [];
   for (const n of nodes) {

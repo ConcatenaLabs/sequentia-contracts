@@ -142,7 +142,12 @@ fn programs() {
     let ps = v["programs"].as_array().unwrap();
     for p in ps {
         let bytes = base64_decode(p["program"].as_str().unwrap()).unwrap();
-        let facts = read_program(&bytes).unwrap();
+        if let Some(why) = p["refused"].as_str() {
+            let err = read_program(&bytes).map(|_| ()).expect_err(p["name"].as_str().unwrap());
+            assert!(err.contains(why), "{}: {err}", p["name"]);
+            continue;
+        }
+        let facts = read_program(&bytes).unwrap_or_else(|e| panic!("{}: {e}", p["name"]));
         assert_eq!(facts.cmr, p["cmr"].as_str().unwrap());
         let got: Vec<String> = facts.witness_types.iter().map(|t| structure_text(t)).collect();
         let want: Vec<&str> = p["witness_nodes"]
@@ -152,13 +157,32 @@ fn programs() {
             .map(|w| w["structure"].as_str().unwrap())
             .collect();
         assert_eq!(got, want, "{}", p["name"]);
-        assert_eq!(facts.cost_milli, p["cost_milli"].as_u64().unwrap());
+        assert_eq!(facts.cost_milli, p["cost_milli"].as_u64().unwrap(), "{}", p["name"]);
         assert_eq!(facts.cost_milli.div_ceil(1000), p["max_cost_wu"].as_u64().unwrap());
+        if let Some(z) = p["fail_at_zero_milli"].as_u64() {
+            assert_eq!(facts.fail_at_zero_milli, z, "{}", p["name"]);
+        }
     }
     // Swapping two same-typed names moves the names, not the program.
     assert_eq!(ps[0]["program"], ps[1]["program"]);
     assert_eq!(ps[0]["cmr"], ps[1]["cmr"]);
     assert_ne!(ps[0]["witness_nodes"], ps[1]["witness_nodes"]);
+}
+
+/// A fixture contract: the descriptors named in a vector file, by name.
+fn fixtures(v: &Value) -> BTreeMap<String, Descriptor3> {
+    v["descriptors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let d = &e["descriptor"];
+            (
+                d["template"]["name"].as_str().unwrap().to_string(),
+                Descriptor3::from_value(d).unwrap_or_else(|err| panic!("{}: {err}", d["template"]["name"])),
+            )
+        })
+        .collect()
 }
 
 #[test]
@@ -191,21 +215,10 @@ fn stacks_and_annexes() {
 #[test]
 fn the_walk() {
     let v = load("docs/descriptor-vectors/walk.json");
-    let ds: BTreeMap<String, Descriptor3> = v["descriptors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| {
-            (
-                d["template"]["name"].as_str().unwrap().to_string(),
-                Descriptor3::from_value(d).unwrap(),
-            )
-        })
-        .collect();
-    let (params, slots) = (strings(&v["params"]), strings(&v["slots"]));
+    let ds = fixtures(&v);
     for c in v["cases"].as_array().unwrap() {
         let d = &ds[c["descriptor"].as_str().unwrap()];
-        let got = walk_stack(d, &params, &slots, &stack(&c["stack"]));
+        let got = walk_stack(d, &strings(&c["params"]), &strings(&c["slots"]), &stack(&c["stack"]));
         match c["reads"].get("values") {
             Some(values) => {
                 let (leaf, r) = got.unwrap_or_else(|e| panic!("{}: {e}", c["name"]));
@@ -220,22 +233,27 @@ fn the_walk() {
 #[test]
 fn continues() {
     let v = load("docs/descriptor-vectors/continues.json");
-    let d = Descriptor3::from_value(&v["descriptor"]).unwrap();
-    let (params, slots) = (strings(&v["params"]), strings(&v["slots"]));
+    let ds = fixtures(&v);
     for c in v["cases"].as_array().unwrap() {
+        let d = &ds[c["descriptor"].as_str().unwrap()];
         let outputs: Vec<String> = c["outputs"]
             .as_array()
             .unwrap()
             .iter()
             .map(|o| o.as_str().unwrap().to_string())
             .collect();
-        let got = follow_stack(&d, &params, &slots, &stack(&c["stack"]), &outputs);
+        let got = follow_stack(d, &strings(&c["params"]), &strings(&c["slots"]), &stack(&c["stack"]), &outputs);
         match (&got, c["next"].get("output")) {
             (Next::Found { output, slots }, Some(o)) => {
                 assert_eq!(*output as u64, o.as_u64().unwrap());
                 assert_eq!(*slots, strings(&c["next"]["slots"]));
             }
-            (Next::Unknown(_), None) => {}
+            (Next::Unknown(why), None) => {
+                let unit = "the reading needs a value from a part that is unit in the spend";
+                if c["next"]["unknown"].as_str().unwrap().contains(unit) {
+                    assert!(why.contains(unit), "{}: {why}", c["name"]);
+                }
+            }
             _ => panic!("{}: {got:?}", c["name"]),
         }
     }
@@ -299,4 +317,38 @@ fn every_form() {
 #[test]
 fn the_generator_writes_the_vectors_as_they_are() {
     sequentia_contracts::vectors3::write(&root().join("docs/descriptor-vectors"), true).unwrap();
+}
+
+/// Sealing takes each declared type from the compiled program: the type the
+/// file writes, with `()` for every part the program never reads.
+#[test]
+fn sealing_writes_unit_for_every_part_the_program_never_reads() {
+    let source = "fn main() {
+    let t: ((u8, u16), (bool, (u32, u64))) = witness::T;
+    let (p, q): ((u8, u16), (bool, (u32, u64))) = t;
+    let (b, r): (bool, (u32, u64)) = q;
+    let (c, d): (u32, u64) = r;
+    assert!(b);
+    assert!(jet::eq_32(c, 7));
+}
+";
+    let mut d = serde_json::json!({
+        "descriptor": 3,
+        "template": {
+            "name": "tests/partial", "version": 1, "summary": "Reads part of T.",
+            "internal_key": sequentia_contracts::descriptor::NUMS_KEY,
+            "params": [], "slots": [],
+            "budget": {"per_witness_byte": 4, "offset": 50, "max": 4000050},
+            "tree": {"leaf": "main", "simplicity": {"source": "partial.simf",
+                "witness": [{"name": "T", "type": "((u8,u16),(bool,(u32,u64)))", "source": "spender"}]}},
+            "paths": [{"name": "spend", "leaf": "main", "who": "anyone", "effect": "Spends it."}],
+        },
+        "template_hash": "",
+        "chains": [{"name": "elementsregtest", "genesis": null, "bech32_hrp": "ert"}],
+    });
+    sequentia_contracts::seal3::seal_value(&mut d, &mut |_| Ok(source.to_string())).unwrap();
+    assert_eq!(
+        d["template"]["tree"]["simplicity"]["witness"][0]["type"],
+        "((),(bool,(u32,())))"
+    );
 }

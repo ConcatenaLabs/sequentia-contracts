@@ -196,7 +196,7 @@ A node of `tree` is one of:
 | `compiler` | `{"name": "simplicityhl", "version": "<the pinned version>"}` |
 | `cmr` | The commitment root the source compiles to, hex |
 | `witness` | Each witness value the program declares: `name`, `type`, and `source`, which is `param:<NAME>`, `slot:<NAME>`, `signature:sig_all_hash:<NAME>` (a BIP340 signature by that `Pubkey` parameter over `jet::sig_all_hash()`), or `spender` |
-| `max_cost_wu` | The static cost bound of the program with every branch kept, in weight units rounded up. No spend of the leaf costs more, so a spend whose witness earns less than this under `budget` may need padding |
+| `max_cost_wu` | The static cost bound of the program as committed, every branch kept, in weight units rounded up. A checked figure: a spend's budget and annex come from that spend's own pruned program |
 
 A parameter's `role` says how to show its value: `pubkey`, `asset`, `amount`,
 `script_hash`, `height`, `time`, `hash`, `feed`, `number` or `sequence`. A
@@ -335,7 +335,16 @@ A reader:
    refuses a program that does not decode, that has a disconnect node, that is
    not in canonical order, or whose sharing is not maximal (two nodes that are one
    expression of one type, a witness node and the nodes above it excepted, since
-   a committed witness carries no value);
+   a committed witness carries no value). It refuses a hidden node (an `assertl`
+   or `assertr`) unless its hash is the commitment root of a `fail` node of zero
+   entropy: that is the arm the compiler writes for an `unwrap` and never takes,
+   and revealing it gives a `fail`, which no spend can run. Any other hidden arm is
+   a path a spender could reveal and run that the reader cannot see, and is
+   refused. A program compiled with debug symbols holds such nodes (each debug
+   symbol is a hidden arm): seal one compiled without them. One hidden node shared
+   by several cases is the compiler's usual shape. A `fail` node is accepted: the
+   compiler writes one in each arm no spend may take (its `panic!` is
+   `comp unit fail`);
 2. checks that its commitment root equals `cmr`;
 3. takes the witness nodes in the order the program's encoding lists them, every
    node after its children. `witness_nodes` has one entry per witness node, in
@@ -345,15 +354,38 @@ A reader:
    declared type (below);
 5. checks `max_cost_wu`.
 
-**`max_cost_wu`** is the static cost bound of the program with every branch kept,
-as the node's Simplicity library computes it (`simplicity_analyseBounds`, in the
-version the node carries in `src/simplicity`), in milli weight units, divided by
-1,000 and rounded up. A `fail` node costs nothing: only an arm of a case that no
-spend may take holds one (SimplicityHL's panic is `comp unit fail`), the library's
-decoder refuses one, and the library gives the hidden node that takes its place
-in a spend no cost either. `parity/check_costs.py` runs the node's library on
-every program this repository carries, with each panicking arm hidden, and
-requires the same bound.
+**`max_cost_wu`** is the static cost bound of the leaf's **cost program**, as the
+node's Simplicity library computes it (`simplicity_analyseBounds`, in the version
+the node carries in `src/simplicity`), in milli weight units, divided by 1,000 and
+rounded up.
+
+A node **cannot succeed** when it is a `fail`; when it is a hidden node (the root
+of a `fail`, above); when it is a `case` both of whose arms cannot succeed; or when
+it is any other combinator with a child that cannot succeed, since `comp`, `pair`,
+`injl`, `injr`, `take` and `drop` run every child. `iden`, `unit`, `witness`,
+`word` and a jet can succeed. The marks are decided in one pass over the encoding,
+children before parents.
+
+The **cost program** is the committed program in which every `case` with exactly
+one arm that cannot succeed has that arm replaced by a hidden node carrying the
+arm's commitment root. It keeps the committed program's sharing, is listed in
+canonical order, and has its types inferred again before it is costed. It holds no
+`fail`, so the node's own decoder reads it. A program whose root cannot succeed has
+no cost program, and is refused: no spend of it can succeed. Costing the committed
+program with each `fail` at nothing gives a number never smaller, and is not
+`max_cost_wu`.
+
+The figure bounds every spend that shares no more than the committed program does,
+which is every spend a wallet builds and every pruning of one: a spend hides at
+least the arms that cannot succeed, and hiding more only removes cost. A spend may
+also merge two nodes of one commitment root that the committed program keeps apart,
+which can widen their types and so cost more; such a spend pays for itself from
+its own budget. `max_cost_wu` is a checked figure only: a reader refuses a file
+whose figure differs, and a spend's budget and annex come from that spend's own
+pruned program ([The witness stack and the annex](#the-witness-stack-and-the-annex)),
+never from `max_cost_wu`. `parity/check_costs.py` builds the cost program of every
+program this repository carries and requires the node's library to give the same
+root and bound.
 
 A witness node's type is what the program does with it: a part of a witness the
 program never reads is inferred as unit. So a witness's declared type is the type
@@ -527,22 +559,35 @@ the transaction that spent it:
    the walk does not enter;
 4. takes the template's witness nodes the walk reaches: `witness_nodes` gives their
    names, and the pruned program's nodes at those positions their values. A
-   witness no reached node carries was pruned away, and has no value.
+   witness no reached node carries was pruned away, and has no value;
+5. checks that each reached node's type in the spend **narrows** the structure of
+   its name's declared type. A type `s` narrows `t` when `s` equals `t`; or `s` is
+   unit, whatever `t` is; or `t` is unit, whatever `s` is; or both are sums, or both
+   products, and each part of `s` narrows the matching part of `t`.
+
+Values are read under the spend's own type. A part that is unit in the spend where
+the declared type is not carries no value, and reads as `{"absent": null}`. A part
+that is unit in the declared type is a part the program never reads: its bits are
+skipped under the spend's own type, and it reads as `null`, whatever its type in
+the spend. A word that is not whole in the spend reads as absent too.
 
 The walk fails, and reads nothing, when the leaf is not one of the instance's or
 its root is not `cmr`; when the pruned program does not decode or its root
 differs; when at some position the pruned node is neither of the two above; when a
-reached witness's type in the decoded program is not the structure of the type the
-template gives that name, or its value is not of that type's width; or when one
-name carries two different values. A failed walk is never partial.
+reached witness's type does not narrow its declared type, or its value is not of
+the spend's type's width; or when one name labels several reached nodes that
+disagree on a part both carry. A failed walk is never partial. A reading that needs
+a value from a part that is absent fails too: a slot a `continues` declaration
+takes, or a selector's constructor that decides the path. A follower then reports
+the next state as unknown. An absent part says only that this spend did not need
+it: never that the value was zero, `none`, a left case or anything else.
 
-Pruning hides a case's unused arm, and a type only that arm uses is inferred as
-unit in the spend. So a selecting witness whose arms carry data is read only in a
-spend that takes the arm with the data: a spend of `Either<(),Signature>` that
-takes `left` decodes it as `Either<(),()>`, and its walk fails.
-`docs/descriptor-vectors/walk.json` shows both. A template meant to be followed
-selects by a witness whose arms carry nothing (`bool`, `Option<()>`,
-`Either<(),()>`), and gives each path's data witnesses of their own.
+Why a spend's type can be narrower or wider: pruning hides a case's unused arm, and
+a type only that arm uses is inferred as unit in the spend; the vault's `top_up`
+hides the liquidation arm, so its `PATH`'s data in that arm is unit there and reads
+as absent, while the selector's constructors read. A spend may also merge two nodes
+of one root that the committed program keeps apart, which can give a part the
+program never reads any type; that part reads as `null`. `walk.json` shows each.
 
 **Following.** The follower picks the path whose `select` matches the value read
 for the selecting witness (a leaf with one path needs none), builds the next slots
@@ -579,7 +624,12 @@ same scripts and addresses as their version 2 files, with version 3's fields. In
 `one_key_exit`, `faucet_drip`, `capped_sale` and `subscription_escrow` a leaf
 shared its name with a path; the leaf takes the suffix `_leaf` (the path `exit`
 spends the leaf `exit_leaf`). Leaf names are in no script, so the addresses stay;
-the template hashes are the version 3 files' own. `vectors.v3.json` holds the same
+the template hashes are the version 3 files' own. A re-seal changes one other thing
+where it makes a leaf readable: a parameter a `lock-time-then-key` leaf uses as its
+lock may take the role `height` or `time`, which is in no script. `capped_sale`'s
+`CLOSE` has the role `time`, so its reclaim leaf reads for every instance whose
+close is a time; `subscription_escrow`'s leaves are in no readable form, and its
+roles stay. `vectors.v3.json` holds the same
 instances as `vectors.json`, and `cargo test` and every mirror require their
 scripts and addresses to be the version 2 ones.
 
@@ -676,9 +726,11 @@ python3 parity/check_costs.py --node <Sequentia>/src/simplicity              # e
 ```
 
 `seal` names each witness node from the compiler's own record of its names, and
-writes the witness types as the template gives them: a type must be the one the
-program uses (see [A Simplicity leaf](#a-simplicity-leaf)), and `seal` refuses a
-file whose types are not.
+takes each declared type from the compiled program: the type the file writes,
+with `()` for every part the program never reads (see
+[A Simplicity leaf](#a-simplicity-leaf)). It refuses a witness whose type no type
+of the grammar has (a word read in part), and a program compiled with debug
+symbols.
 
 `cargo test` runs `check` over every template and fixture, and runs the refusals
 and version 3's vectors; the mirrors run their own checks:

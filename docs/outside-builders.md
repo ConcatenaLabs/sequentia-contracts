@@ -69,11 +69,11 @@ the chain's own.
   commitment to part of a transaction, such as a resting offer, is a path that
   takes no signature and checks the transaction itself.
 - **Several ways to spend one leaf.** Give the leaf one spender witness that
-  selects the way, and match on it. Its arms should carry nothing (`bool`,
-  `Option<()>`, `Either<(),()>`), with each way's data in witnesses of its own: a
-  spend prunes the arms it does not take, and an arm's data type is then unknown
-  to anyone who reads the spend, so a follower can read the selector only in the
-  spends that take the arm with data.
+  selects the way, and match on it. Its arms may carry data. A spend prunes the
+  arms it does not take, and the data of a pruned arm is unit in that spend: a
+  follower reads the selector's constructors, and reads that data as absent. A
+  value a follower must read, such as the one a `continues` declaration takes,
+  belongs in a part the spend's own arm reads.
 - **Witness types.** A witness's type in the program is what the program does
   with it: a part it never reads has type `()`. Declare the type the program
   uses.
@@ -96,18 +96,28 @@ the chain's own.
 Sealing writes, for each Simplicity leaf, what a reader checks. A builder can use
 `seqc descriptor seal`, or compute it in order:
 
-1. Compile each program with no parameters, and encode it without witness data.
-   `program` is that encoding in standard, padded base64.
+1. Compile each program with no parameters and without debug symbols, and encode
+   it without witness data. `program` is that encoding in standard, padded base64.
+   A reader refuses a committed hidden node unless it is the arm an `unwrap`
+   never takes (the root of a `fail` of zero entropy); a debug symbol is a hidden
+   node of another root.
 2. `cmr` is the program's commitment root, hex.
 3. `witness_nodes` names each witness node in the order the encoding lists the
    nodes, every node after its children. A name may appear more than once, when
    the program reads one witness in two places.
 4. Each declared witness has a `type` of the format's grammar whose structure is
-   the type the decoder infers for its nodes, a `source` (`param:P`, `slot:P`,
+   the type the decoder infers for its nodes (`()` for any part the program never
+   reads), a `source` (`param:P`, `slot:P`,
    `spender`, `signature:sig_all_hash:P` or
    `signature:sig_all_hash:spender:K`), and optionally a `role` and a `label`.
-5. `max_cost_wu` is the program's cost bound with every branch kept, in milli
-   weight units, divided by 1,000 and rounded up (a `fail` node costs nothing).
+5. `max_cost_wu` is the cost bound of the cost program, in milli weight units,
+   divided by 1,000 and rounded up: mark each node that cannot succeed (a `fail`,
+   an `unwrap`'s hidden arm, a `case` both of whose arms cannot, any other
+   combinator with a child that cannot), replace each `case` arm that cannot
+   succeed beside one that can by a hidden node of its root, infer the types
+   again, and take the library's bound. A program whose root cannot succeed is
+   refused. The figure is checked, not used: a spend's budget and annex come from
+   the spend's own pruned program.
 6. Each path gets its `leaf`, and as the leaf needs, a `select`, a `signer` and a
    `continues`.
 7. `template_hash` is SHA-256 of the canonical JSON of the `template` member:

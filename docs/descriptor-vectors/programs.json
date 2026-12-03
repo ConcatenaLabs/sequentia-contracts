@@ -1,5 +1,5 @@
 {
-  "about": "Simplicity programs, as version 3 carries them. A reader decodes each program (standard base64, then the program without witness data, with the Elements jets), and reproduces its commitment root (cmr), the structure of each witness node's type in the order the encoding lists the nodes, its cost bound in milli weight units, and max_cost_wu (that bound divided by 1,000, rounded up). The names come from the compiler, and a reader takes them as given: the first two programs are one program, whose witness_nodes name its nodes differently. source is the SimplicityHL each was compiled from, for reference. The carried templates' programs are the vectors of templates/*/descriptor.v3.json. A witness node's type is what the program does with it, so a part the program never reads is unit, and the declared type says so (the last program).",
+  "about": "Simplicity programs, as version 3 carries them. A reader decodes each program (standard base64, then the program without witness data, with the Elements jets), and reproduces its commitment root (cmr), the structure of each witness node's type in the order the encoding lists the nodes, its cost bound in milli weight units, and max_cost_wu (that bound divided by 1,000, rounded up). The names come from the compiler, and a reader takes them as given: the first two programs are one program, whose witness_nodes name its nodes differently. source is the SimplicityHL each was compiled from, for reference. The carried templates' programs are the vectors of templates/*/descriptor.v3.json. A witness node's type is what the program does with it, so a part the program never reads is unit, and the declared type says so. cost_milli is the bound of the cost program: every case with exactly one arm that cannot succeed has that arm hidden, the types inferred again; fail_at_zero_milli is the bound of the committed program with each fail at 0, never smaller and not max_cost_wu. A program with refused is refused, for a reason containing it. The programs after the SimplicityHL ones are built node by node, W and W2 being the witnesses that choose an arm.",
   "programs": [
     {
       "cmr": "786b72257712db6890b8f00cfc095b913e6e3efd700246eebd2c1f9f6990897c",
@@ -128,6 +128,248 @@
           "structure": "(1*(w1*(w32*1)))"
         }
       ]
+    },
+    {
+      "cmr": "dd8276447f5157cc3fe619025b8cc3a6ac9c4d66edd912f128cf9a7b92cfb9fb",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 702,
+      "max_cost_wu": 1,
+      "name": "a fail as comp's left child: its arm is hidden in the cost program",
+      "program": "0OkUKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQKkMAxAA==",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "2132c6a3a5224162d957af4bc19592ab6394af4a58c37e3f0cfd3ff6c157f496",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 702,
+      "max_cost_wu": 1,
+      "name": "a fail as comp's right child",
+      "program": "0OkUJUAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAggKgxAA==",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "bec1ab5e4d5b644bfeb38f063a55cdab0ebed35bd1d92bed2bd2e0b50ae2ba83",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 902,
+      "max_cost_wu": 1,
+      "name": "a fail as pair's left child",
+      "program": "1ukUKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAUChIISGAaA",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "2d08bdd69128733531dea28c27a925745e7cb446dfc8755b7ba7ed380075c21e",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 902,
+      "max_cost_wu": 1,
+      "name": "a fail as pair's right child",
+      "program": "1ukUIUAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAihIISGAaA",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "263bbbea7415b4a23f5b23e99f12e6f176d473658deea08460939f0b1be12453",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 803,
+      "max_cost_wu": 1,
+      "name": "a fail under injl",
+      "program": "1OkUKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBASEghIYBmA=",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "b1cc767c471af8d88d6ba6c046cf4f3c35fe314dba57319c3089a5fd751828a4",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 803,
+      "max_cost_wu": 1,
+      "name": "a fail under injr",
+      "program": "1OkUKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBASkghIYBmA=",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "9351f5cdf6b0f9bbb0cf8c744b1e9ea5b6a3745eb8de05d283713642942d2c76",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 802,
+      "max_cost_wu": 1,
+      "name": "a fail under take",
+      "program": "0ukUKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBATAMEhgGQA=",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "6b5ae53c4d3a24f4de4f889cd8c6c1d4cff5a8c42fbf7af24d2ef5f6810818e7",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 802,
+      "max_cost_wu": 1,
+      "name": "a fail under drop",
+      "program": "0ukUKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBATgMEhgGQA=",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "ab18f176b0e0e3b6404670863c85046fc3e6ca527dab8e034118e25df2c4b236",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 1404,
+      "max_cost_wu": 1,
+      "name": "a case both of whose arms cannot succeed: the hiding moves out to the arm that holds it",
+      "program": "3ukUJcTBQCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBkoCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBkDQMgNILUDYA=",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        },
+        {
+          "name": "W2",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "30ce5c1b395e0ced30c6acfd7f76db3912d250f3857f78c870b8e27868603fc4",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 50813,
+      "max_cost_wu": 1,
+      "name": "a never-running arm that costs more than its sibling: a fail costed at 0 gives a larger number",
+      "program": "0ukUKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAdjAQkMAyA=",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "name": "a root that cannot succeed: there is no cost program, and the program is refused",
+      "program": "1OkUKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQKlQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECA4AZgA==",
+      "refused": "cannot succeed"
+    },
+    {
+      "cmr": "58999ba577464e23c68367497787fae32118cbafe0555918789ae771fab47ce1",
+      "cost_milli": 702,
+      "fail_at_zero_milli": 702,
+      "max_cost_wu": 1,
+      "name": "the compiler's unwrap: assertr with the root of a fail of zero entropy, read",
+      "program": "0OkUM6IZzkLPP/t8aZ/NfTm5pw5IQ0J/duRiaFMIlp35sJi6DA0DEA==",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "a043afcbd30d481a39001a281f3b696885e53beefa288755810d44f6ba70c9c2",
+      "cost_milli": 702,
+      "fail_at_zero_milli": 702,
+      "max_cost_wu": 1,
+      "name": "the compiler's unwrap_left: assertl with the root of a fail of zero entropy, read",
+      "program": "0OkUIMZ0QznIWef/b40z+a+nNzThyQhoT+7cjE0KYRLTvzYTFwwDEA==",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "5446b961fee8df22795a3622ef423324440ee22b304f50558d833b1d31e5de4e",
+      "cost_milli": 1504,
+      "fail_at_zero_milli": 1504,
+      "max_cost_wu": 2,
+      "name": "two unwraps: one hidden node shared by two cases, read",
+      "program": "2OkUM6IZzkLPP/t8aZ/NfTm5pw5IQ0J/duRiaFMIlp35sJi6DA0DE4mgDAGA",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        },
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "name": "a hidden node whose root is not a fail's: refused",
+      "program": "zdIoS2IFCBMfuhtaCwVl944bfdJfJsrvjA1LRX9Vr1YSPW/7hgGA",
+      "refused": "is not a fail's"
+    },
+    {
+      "cmr": "c4c0ea9c386954630fb74b2625fd5d412c3ea906522a3d8f629b389b15488d26",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 1404,
+      "max_cost_wu": 1,
+      "name": "an assertr whose visible arm cannot succeed, under an outer case: the outer arm is hidden",
+      "program": "3OkUJcTBnRDOchZ5/9vjTP5r6c3NOHJCGhP7tyMTQphEtO/NhMXUAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgZhoGIGgFpBrA==",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        },
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "cmr": "783b2a9e48ab85c27a030f28b4a86e5dfe006de33f7378a49511b2592dbb9187",
+      "cost_milli": 602,
+      "fail_at_zero_milli": 1404,
+      "max_cost_wu": 1,
+      "name": "an assertl whose visible arm cannot succeed, under an outer case: the outer arm is hidden",
+      "program": "3OkUJcTBQCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBkzohnOQs8/+3xpn819ObmnDkhDQn925GJoUwiWnfmwmLhgGIGgFpBrA==",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "w1"
+        },
+        {
+          "name": "W",
+          "structure": "w1"
+        }
+      ]
+    },
+    {
+      "name": "a program compiled with debug symbols: its hidden nodes are debug symbols, refused",
+      "program": "4U6BQkhBlkAAAAAgxCoWTNuJzXXcvB6E6noyBxnL/G3JXlGU+eypltVaey12jFEeKjEOGAYhbGDmcVRCRXQmYAIq4WDF4UsJ7AwqF1hL9cVIyFlhwCtu/AEMAxCcDPwYEA4O",
+      "refused": "is not a fail's",
+      "source": "fn main() {\n    let x: u32 = witness::X;\n    assert!(jet::eq_32(x, 1));\n}\n"
     }
   ],
   "vectors": "programs"

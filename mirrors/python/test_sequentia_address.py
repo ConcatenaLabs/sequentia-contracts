@@ -186,15 +186,26 @@ class Version3(unittest.TestCase):
         v = self.load("programs.json")
         for p in v["programs"]:
             with self.subTest(p["name"]):
-                nodes = ss.decode(base64.b64decode(p["program"]))
+                raw = base64.b64decode(p["program"])
+                if "refused" in p:
+                    with self.assertRaises(ss.DecodeError) as e:
+                        ss.cost_program(ss.decode(raw))
+                    self.assertIn(p["refused"], str(e.exception))
+                    continue
+                nodes = ss.decode(raw)
                 self.assertEqual(ss.root(nodes), p["cmr"])
                 self.assertEqual([ss.structure_text(n.target) for n in ss.witness_nodes(nodes)],
                                  [w["structure"] for w in p["witness_nodes"]])
-                self.assertEqual(ss.cost_milli(nodes), p["cost_milli"])
+                self.assertEqual(ss.cost_milli(ss.cost_program(nodes)), p["cost_milli"])
                 self.assertEqual(-(-p["cost_milli"] // 1000), p["max_cost_wu"])
+                if "fail_at_zero_milli" in p:
+                    self.assertEqual(ss.cost_milli(nodes), p["fail_at_zero_milli"])
         a, b = v["programs"][0], v["programs"][1]
         self.assertEqual((a["program"], a["cmr"]), (b["program"], b["cmr"]))
         self.assertNotEqual(a["witness_nodes"], b["witness_nodes"])
+
+    def fixtures(self, v):
+        return {e["descriptor"]["template"]["name"]: e["descriptor"] for e in v["descriptors"]}
 
     def test_stacks_and_annexes(self):
         for c in self.load("stacks.json")["cases"]:
@@ -211,29 +222,34 @@ class Version3(unittest.TestCase):
 
     def test_the_walk(self):
         v = self.load("walk.json")
-        ds = {d["template"]["name"]: d for d in v["descriptors"]}
+        ds = self.fixtures(v)
         for d in ds.values():
             sa.check_descriptor(d)
         for c in v["cases"]:
             with self.subTest(c["name"]):
                 st = [bytes.fromhex(x) for x in c["stack"]]
+                d = ds[c["descriptor"]]
                 if "fails" in c["reads"]:
-                    self.assertRaises(ValueError, sa.walk_stack, ds[c["descriptor"]], v["params"], v["slots"], st)
+                    self.assertRaises(ValueError, sa.walk_stack, d, c["params"], c["slots"], st)
                 else:
-                    leaf, values = sa.walk_stack(ds[c["descriptor"]], v["params"], v["slots"], st)
+                    leaf, values = sa.walk_stack(d, c["params"], c["slots"], st)
                     self.assertEqual({"leaf": leaf, "values": values}, c["reads"])
 
     def test_continues(self):
         v = self.load("continues.json")
-        sa.check_descriptor(v["descriptor"])
+        ds = self.fixtures(v)
         for c in v["cases"]:
             with self.subTest(c["name"]):
-                got = sa.follow_stack(v["descriptor"], v["params"], v["slots"],
+                got = sa.follow_stack(ds[c["descriptor"]], c["params"], c["slots"],
                                       [bytes.fromhex(x) for x in c["stack"]], c["outputs"])
                 if "unknown" in c["next"]:
                     self.assertIn("unknown", got)
+                    if UNIT_PART in c["next"]["unknown"]:
+                        self.assertIn(UNIT_PART, got["unknown"])
                 else:
                     self.assertEqual(got, c["next"])
+
+UNIT_PART = "the reading needs a value from a part that is unit in the spend"
 
 
 def one_key():

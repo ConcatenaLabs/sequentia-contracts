@@ -331,15 +331,23 @@ test('version 3: types and values', () => {
 test('version 3: programs', () => {
   const ps = vectors3('programs.json').programs;
   for (const p of ps) {
-    const nodes = S.decode(Uint8Array.from(Buffer.from(p.program, 'base64')));
+    const raw = Uint8Array.from(Buffer.from(p.program, 'base64'));
+    if (p.refused !== undefined) {
+      assert.throws(() => S.costProgram(S.decode(raw)), (e) => e.message.includes(p.refused), p.name);
+      continue;
+    }
+    const nodes = S.decode(raw);
     assert.equal(S.root(nodes), p.cmr, p.name);
     assert.deepEqual(S.witnessNodes(nodes).map((n) => S.structureText(n.target)), p.witness_nodes.map((w) => w.structure));
-    assert.equal(S.costMilli(nodes), p.cost_milli);
+    assert.equal(S.costMilli(S.costProgram(nodes)), p.cost_milli, p.name);
     assert.equal(Math.ceil(p.cost_milli / 1000), p.max_cost_wu);
+    if (p.fail_at_zero_milli !== undefined) assert.equal(S.costMilli(nodes), p.fail_at_zero_milli, p.name);
   }
   assert.equal(ps[0].program, ps[1].program);
   assert.notDeepEqual(ps[0].witness_nodes, ps[1].witness_nodes);
 });
+
+const fixtureDescriptors = (v) => Object.fromEntries(v.descriptors.map((e) => [e.descriptor.template.name, e.descriptor]));
 
 test('version 3: stacks and annexes', () => {
   for (const c of vectors3('stacks.json').cases) {
@@ -357,25 +365,30 @@ test('version 3: stacks and annexes', () => {
 
 test('version 3: the walk', () => {
   const v = vectors3('walk.json');
-  const ds = Object.fromEntries(v.descriptors.map((d) => [d.template.name, d]));
+  const ds = fixtureDescriptors(v);
   for (const d of Object.values(ds)) checkDescriptor(d);
   for (const c of v.cases) {
     const st = c.stack.map(bytes);
     if (c.reads.fails !== undefined) {
-      assert.throws(() => walkStack(ds[c.descriptor], v.params, v.slots, st), undefined, c.name);
+      assert.throws(() => walkStack(ds[c.descriptor], c.params, c.slots, st), undefined, c.name);
     } else {
-      const [leaf, values] = walkStack(ds[c.descriptor], v.params, v.slots, st);
+      const [leaf, values] = walkStack(ds[c.descriptor], c.params, c.slots, st);
       assert.deepEqual({ leaf, values }, c.reads, c.name);
     }
   }
 });
 
+const UNIT_PART = 'the reading needs a value from a part that is unit in the spend';
+
 test('version 3: continues', () => {
   const v = vectors3('continues.json');
-  checkDescriptor(v.descriptor);
+  const ds = fixtureDescriptors(v);
   for (const c of v.cases) {
-    const got = followStack(v.descriptor, v.params, v.slots, c.stack.map(bytes), c.outputs);
-    if (c.next.unknown !== undefined) assert.ok(got.unknown !== undefined, c.name);
+    const got = followStack(ds[c.descriptor], c.params, c.slots, c.stack.map(bytes), c.outputs);
+    if (c.next.unknown !== undefined) {
+      assert.ok(got.unknown !== undefined, c.name);
+      if (c.next.unknown.includes(UNIT_PART)) assert.ok(got.unknown.includes(UNIT_PART), c.name);
+    }
     else assert.deepEqual(got, c.next, c.name);
   }
 });
