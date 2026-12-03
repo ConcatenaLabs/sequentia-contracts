@@ -1,0 +1,237 @@
+//! Sealing a version 3 descriptor: compiling each Simplicity leaf's source
+//! with the pinned compiler and writing what a reader checks, so that a reader
+//! needs none of it. This is the repository's own sealer (`seqc descriptor
+//! seal`); `docs/outside-builders.md` lists what any sealer computes, in order.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use simplicityhl::ast::ElementsJetHinter;
+use simplicityhl::parse::ParseFromStrWithErrors;
+use simplicityhl::simplicity::dag::DagLike;
+use simplicityhl::simplicity::jet::Elements;
+use simplicityhl::simplicity::node::Inner;
+use simplicityhl::simplicity::{BitIter, BitWriter, CommitNode};
+use simplicityhl::{Arguments, UnstableFeatures};
+
+use crate::descriptor::{parse_json, template_hash};
+use crate::descriptor3::{base64_encode, milli_to_wu, read_program};
+use crate::{hex, COMPILER_VERSION};
+
+/// A program compiled for a version 3 leaf.
+#[derive(Debug, Clone)]
+pub struct Compiled3 {
+    pub program: Vec<u8>,
+    pub cmr: String,
+    /// The witness nodes' names, in the order the encoding lists the nodes.
+    pub witness_nodes: Vec<String>,
+    pub max_cost_wu: u64,
+    /// SHA-256 of the text compiled.
+    pub source_sha256: String,
+}
+
+/// Compiles a source whose helper includes are resolved, and names each
+/// witness node of its encoding.
+///
+/// The names come from walking the compiler's named program beside the
+/// program decoded from its own encoding, by position from the root: the
+/// decoded program has one node per encoded node, so each witness node of
+/// the encoding is reached and named.
+///
+/// # Errors
+/// When the source does not compile, or one encoded witness node would take
+/// two names.
+pub fn compile3(text: &str) -> Result<Compiled3, String> {
+    crate::refuse_includes(text)?;
+    let mut diagnostics = simplicityhl::error::DiagnosticManager::default();
+    let parsed = simplicityhl::parse::Program::parse_from_str_with_errors(
+        0,
+        text,
+        &UnstableFeatures::none(),
+        &mut diagnostics,
+    )
+    .ok_or_else(|| diagnostics.to_string())?;
+    let ast = simplicityhl::ast::Program::analyze(&parsed, Box::new(ElementsJetHinter::new()))
+        .map_err(|d| d.to_string())?;
+    let named = ast
+        .compile(Arguments::default(), false, Box::new(ElementsJetHinter::new()))
+        .map_err(|d| d.to_string())?;
+
+    let mut program = Vec::new();
+    {
+        let sink: &mut dyn std::io::Write = &mut program;
+        let mut w = BitWriter::new(sink);
+        simplicityhl::simplicity::encode::encode_program(named.as_ref(), &mut w)
+            .map_err(|e| e.to_string())?;
+        w.flush_all().map_err(|e| e.to_string())?;
+    }
+    // The same encoding the compiler's own interface gives.
+    let compiled = crate::compile_expanded(text, Arguments::default())?;
+    if compiled.commit().to_vec_without_witness() != program {
+        return Err("the named program encodes differently from the compiled one".into());
+    }
+
+    let decoded = CommitNode::decode::<_, Elements>(BitIter::from(program.as_slice()))
+        .map_err(|e| format!("the compiled program does not decode: {e}"))?;
+    let mut order: HashMap<*const CommitNode, usize> = HashMap::new();
+    for item in decoded.as_ref().post_order_iter::<simplicityhl::simplicity::dag::InternalSharing>() {
+        if let Inner::Witness(..) = item.node.inner() {
+            let k = order.len();
+            order.insert(item.node as *const CommitNode, k);
+        }
+    }
+    let mut names: Vec<Option<String>> = vec![None; order.len()];
+    let mut stack: Vec<(&simplicityhl::named::CommitNode, &CommitNode)> =
+        vec![(named.as_ref(), decoded.as_ref())];
+    let mut seen = std::collections::HashSet::new();
+    while let Some((n, d)) = stack.pop() {
+        if !seen.insert((n as *const _ as usize, d as *const _ as usize)) {
+            continue;
+        }
+        match (n.inner(), d.inner()) {
+            (Inner::Witness(name), Inner::Witness(..)) => {
+                let k = order[&(d as *const CommitNode)];
+                let name: &str = name.as_ref();
+                match &names[k] {
+                    Some(prev) if prev != name => {
+                        return Err(format!(
+                            "witness node {k} would be named both {prev} and {name}"
+                        ))
+                    }
+                    _ => names[k] = Some(name.to_string()),
+                }
+            }
+            (Inner::InjL(a), Inner::InjL(b))
+            | (Inner::InjR(a), Inner::InjR(b))
+            | (Inner::Take(a), Inner::Take(b))
+            | (Inner::Drop(a), Inner::Drop(b)) => stack.push((a, b)),
+            (Inner::Comp(a, b), Inner::Comp(c, d2))
+            | (Inner::Case(a, b), Inner::Case(c, d2))
+            | (Inner::Pair(a, b), Inner::Pair(c, d2)) => {
+                stack.push((a, c));
+                stack.push((b, d2));
+            }
+            (Inner::AssertL(a, _), Inner::AssertL(c, _)) => stack.push((a, c)),
+            (Inner::AssertR(_, b), Inner::AssertR(_, d2)) => stack.push((b, d2)),
+            (Inner::Iden, Inner::Iden)
+            | (Inner::Unit, Inner::Unit)
+            | (Inner::Fail(_), Inner::Fail(_))
+            | (Inner::Jet(_), Inner::Jet(_))
+            | (Inner::Word(_), Inner::Word(_)) => {}
+            _ => return Err("the decoded program differs from the compiled one".into()),
+        }
+    }
+    let witness_nodes = names
+        .into_iter()
+        .enumerate()
+        .map(|(k, n)| n.ok_or_else(|| format!("witness node {k} was not reached")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let facts = read_program(&program)?;
+    Ok(Compiled3 {
+        cmr: facts.cmr,
+        max_cost_wu: milli_to_wu(facts.cost_milli),
+        program,
+        witness_nodes,
+        source_sha256: hex(
+            simplicityhl::elements::hashes::sha256::Hash::hash(text.as_bytes()).as_ref(),
+        ),
+    })
+}
+
+use simplicityhl::elements::hashes::Hash as _;
+
+/// Fills in a version 3 descriptor's computed fields: for each Simplicity leaf
+/// that names a source, its program, root, witness node names, cost bound,
+/// source hash and compiler; then the template hash. `read` gives a source's
+/// text with its helper includes resolved.
+///
+/// # Errors
+/// When a source cannot be read or compiled.
+pub fn seal_value(
+    d: &mut Value,
+    read: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<(), String> {
+    fn walk(
+        node: &mut Value,
+        read: &mut dyn FnMut(&str) -> Result<String, String>,
+    ) -> Result<(), String> {
+        if let Some(children) = node.get_mut("branch").and_then(Value::as_array_mut) {
+            for c in children {
+                walk(c, read)?;
+            }
+            return Ok(());
+        }
+        let name = node.get("leaf").and_then(Value::as_str).unwrap_or("").to_string();
+        if let Some(s) = node.get_mut("simplicity") {
+            let Some(source) = s.get("source").and_then(Value::as_str).map(str::to_string) else {
+                return Ok(());
+            };
+            let text = read(&source)?;
+            let c = compile3(&text).map_err(|e| format!("leaf {name}: {e}"))?;
+            s["program"] = base64_encode(&c.program).into();
+            s["cmr"] = c.cmr.into();
+            s["witness_nodes"] = c.witness_nodes.into();
+            s["max_cost_wu"] = c.max_cost_wu.into();
+            s["source_sha256"] = c.source_sha256.into();
+            s["compiler"] = serde_json::json!({"name": "simplicityhl", "version": COMPILER_VERSION});
+        }
+        Ok(())
+    }
+    walk(&mut d["template"]["tree"], read)?;
+    let hash = template_hash(&d["template"]);
+    d["template_hash"] = hash.into();
+    Ok(())
+}
+
+/// Seals the version 3 descriptor at `path`, reading sources beside it.
+///
+/// # Errors
+/// When the file or a source cannot be read, or a source does not compile.
+pub fn seal_file(path: &Path) -> Result<String, String> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut d = parse_json(&text)?;
+    seal_value(&mut d, &mut |source| {
+        let p = dir.join(source);
+        let raw = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        crate::expand(&raw)
+    })?;
+    Ok(pretty(&d))
+}
+
+/// Checks that each Simplicity leaf naming a source carries what that source
+/// compiles to with the pinned compiler. This is the repository's check of
+/// its own templates; a reader takes the program as given.
+///
+/// # Errors
+/// When one does not.
+pub fn check_sources(d: &Value, dir: &Path) -> Result<(), String> {
+    let mut sealed = d.clone();
+    seal_value(&mut sealed, &mut |source| {
+        let p = dir.join(source);
+        let raw = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        crate::expand(&raw)
+    })?;
+    if &sealed != d {
+        return Err("a leaf's program, root, witness nodes or cost differ from what its source compiles to (seqc descriptor seal)".into());
+    }
+    Ok(())
+}
+
+/// A descriptor written as the repository writes its files: two-space indent,
+/// keys in their order, and a final newline.
+#[must_use]
+pub fn pretty(v: &Value) -> String {
+    let mut s = serde_json::to_string_pretty(v).expect("JSON");
+    s.push('\n');
+    s
+}
+
+/// Values used by the vector builder.
+pub type Values = BTreeMap<String, String>;
+
+/// An `Arc` of a compiled program, for callers that keep several.
+pub type Shared = Arc<Compiled3>;

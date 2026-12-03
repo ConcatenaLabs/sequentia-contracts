@@ -123,14 +123,29 @@ fn edit(doc: &mut Value, op: &Value) {
         let k = last.as_str().unwrap();
         let s = format!("{}{}", target[k].as_str().unwrap(), v.as_str().unwrap());
         target[k] = s.into();
+    } else if let Some(v) = o.get("repeat") {
+        let s = v.as_str().unwrap().repeat(o["times"].as_u64().unwrap() as usize);
+        match last {
+            Value::String(k) => target[k.as_str()] = s.into(),
+            _ => target[last.as_u64().unwrap() as usize] = s.into(),
+        }
     } else {
         panic!("unknown edit {op}");
     }
 }
 
-fn refusal_text(case: &Value) -> String {
+/// A case's base: a template directory's `descriptor.json`, or the file named.
+fn base_path(case: &Value) -> PathBuf {
     let base = root().join(case["base"].as_str().unwrap());
-    let mut text = std::fs::read_to_string(base.join("descriptor.json")).unwrap();
+    if base.extension().is_some_and(|e| e == "json") {
+        base
+    } else {
+        base.join("descriptor.json")
+    }
+}
+
+fn refusal_text(case: &Value) -> String {
+    let mut text = std::fs::read_to_string(base_path(case)).unwrap();
     if let Some(replacements) = case.get("text") {
         for r in replacements.as_array().unwrap() {
             let (from, to) = (r[0].as_str().unwrap(), r[1].as_str().unwrap());
@@ -164,32 +179,50 @@ fn every_refusal_is_made_for_its_reason() {
     let doc = sequentia_contracts::descriptor::parse_json(&text).unwrap();
     let cases = doc["cases"].as_array().unwrap();
     assert!(cases.len() > 50);
+    let mut wrong = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap();
-        let base = root().join(case["base"].as_str().unwrap());
+        let base = base_path(case).parent().unwrap().to_path_buf();
         let text = refusal_text(case);
-        let read = Descriptor::parse(&text).and_then(|d| d.validate(&base).map(|()| d));
+        // A version 3 file is read by its own reader; any other by this one.
+        let read = if sequentia_contracts::descriptor::parse_json(&text)
+            .ok()
+            .and_then(|v| v["descriptor"].as_u64())
+            == Some(3)
+        {
+            sequentia_contracts::descriptor3::Descriptor3::parse(&text).map(|d| d.model())
+        } else {
+            Descriptor::parse(&text)
+                .and_then(|d| d.validate(&base).map(|()| d))
+                .and_then(|d| d.model())
+        };
         if case.get("accept").and_then(Value::as_bool) == Some(true) {
-            read.unwrap_or_else(|e| panic!("{name}: refused: {e}"));
+            if let Err(e) = read {
+                wrong.push(format!("{name}: refused: {e}"));
+            }
             continue;
         }
         let err = match (read, case.get("derive")) {
-            (Ok(d), Some(v)) => d
-                .model()
-                .unwrap()
+            (Ok(m), Some(v)) => m
                 .derive(&strings(&v["params"]), &strings(&v["slots"]))
                 .map(|_| ())
                 .expect_err(name),
-            (Ok(_), None) => panic!("{name}: ACCEPTED"),
-            (Err(e), Some(_)) => panic!("{name}: the descriptor is refused: {e}"),
+            (Ok(_), None) => {
+                wrong.push(format!("{name}: ACCEPTED"));
+                continue;
+            }
+            (Err(e), Some(_)) => {
+                wrong.push(format!("{name}: the descriptor is refused: {e}"));
+                continue;
+            }
             (Err(e), None) => e,
         };
         let expect = case["expect"].as_str().unwrap();
-        assert!(
-            err.contains(expect),
-            "{name}: refused, but not for {expect:?}: {err}"
-        );
+        if !err.contains(expect) {
+            wrong.push(format!("{name}: refused, but not for {expect:?}: {err}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

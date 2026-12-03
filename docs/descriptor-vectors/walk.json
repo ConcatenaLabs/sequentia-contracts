@@ -1,0 +1,411 @@
+{
+  "about": "Reading a spent state's witness values (docs/descriptor.md). descriptors are the fixture contracts; each case names one, and spends its instance params and slots. A reader checks the spend's leaf, decodes the pruned program with its witness data, walks it beside the template's program from the root, and reports each reached witness's value, or that the walk fails (the reason is for people; a reader matches the values, or a failure).",
+  "cases": [
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "bool selector, the false case (top_up)",
+      "reads": {
+        "leaf": "main",
+        "values": {
+          "COUNT": "00000029",
+          "NEW_COUNT": "0000002a",
+          "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+          "PATH": false
+        }
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f000000290000001500",
+        "e4bba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1d0283f101c726c800000004102c1a5c4108141f8b4c37179c2acdb88200e149141f9120806d038499bf7d492bcf1aa8f2d20c8e5f28cc946fe3184ebd1f5c59fcd2c5698e9cc02e84300e1e171180d00e3903908072400e4a0",
+        "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "bool selector, the true case (withdraw)",
+      "reads": {
+        "leaf": "main",
+        "values": {
+          "COUNT": "00000029",
+          "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+          "PATH": true,
+          "SIG": "6595e2a4ed46ab1515bd167e32f5993bff27849341ca327b362525a43011baf2cf6a37a8347d49254228c7479489b57702bbbbee9b65c35995a219cf4b69a570"
+        }
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f00000029b2caf15276a3558a8ade8b3f197acc9dff93c249a0e5193d9b1292d21808dd7967b51bd41a3ea492a11463a3ca44dabb815dddf74db2e1accad10ce7a5b4d2b800",
+        "e44ba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1affb90282637454e7d8a5190e0f289aaccf800f4876b492c17c94c17df0d69bb0fc5071c9e020581c51b18081341f8f8101de07010b8280c41c56071b01c820390c0",
+        "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-either",
+      "name": "Either<(),Signature> selector, the left case (top_up)",
+      "reads": {
+        "fails": "witness PATH is of type w1 in the spend, not the structure of Either<(),Signature>"
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f000000290000001500",
+        "e4bba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1d0283f101c726c800000004102c1a5c4108141f8b4c37179c2acdb88200e149141f9120806d03849a4b0c9c0dfa6c1d4b7bc189f5ac51d6b51ca53aeeb87690e99c4d30856e078070300e1e171180d00e3903908072400e4a0",
+        "02488ca37716e629ed8d2bbf11f4c7f5607941cdb9b63ffd1f8047d50796a859",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-either",
+      "name": "Either<(),Signature> selector, the right case (withdraw)",
+      "reads": {
+        "leaf": "main",
+        "values": {
+          "COUNT": "00000029",
+          "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+          "PATH": {
+            "right": "7e49f1a8f2afe993db1a5dfa3b9efb829f8d08629190ad2654b1eb7cde2f13409a704017ced5927de29eff564c78d2a5e046f2b105d1f8b544ce13c1b83c9092"
+          }
+        }
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f00000029bf24f8d47957f4c9ed8d2efd1dcf7dc14fc6843148c856932a58f5be6f1789a04d38200be76ac93ef14f7fab263c6952f023795882e8fc5aa26709e0dc1e484900",
+        "e453a050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1affb90282637454e7d8a5190e0f289aaccf800f4876b492c17c94c17df0d69bb0fc5071c9e020581060ab630102693f1f8203c000e041706018838b00e37039060721c",
+        "02488ca37716e629ed8d2bbf11f4c7f5607941cdb9b63ffd1f8047d50796a859",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "a pruned program cut one byte short",
+      "reads": {
+        "fails": "the pruned program does not decode: bitstream ended early"
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f000000290000001500",
+        "e4bba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1d0283f101c726c800000004102c1a5c4108141f8b4c37179c2acdb88200e149141f9120806d038499bf7d492bcf1aa8f2d20c8e5f28cc946fe3184ebd1f5c59fcd2c5698e9cc02e84300e1e171180d00e3903908072400e4",
+        "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "the pruned program of another program",
+      "reads": {
+        "fails": "the pruned program's root is 02488ca37716e629ed8d2bbf11f4c7f5607941cdb9b63ffd1f8047d50796a859, not the leaf's cmr 5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d"
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f000000290000001500",
+        "e4bba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1d0283f101c726c800000004102c1a5c4108141f8b4c37179c2acdb88200e149141f9120806d03849a4b0c9c0dfa6c1d4b7bc189f5ac51d6b51ca53aeeb87690e99c4d30856e078070300e1e171180d00e3903908072400e4a0",
+        "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "a root that is not the leaf's",
+      "reads": {
+        "fails": "the spend's leaf is not a Simplicity leaf of the instance"
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f000000290000001500",
+        "e4bba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1d0283f101c726c800000004102c1a5c4108141f8b4c37179c2acdb88200e149141f9120806d038499bf7d492bcf1aa8f2d20c8e5f28cc946fe3184ebd1f5c59fcd2c5698e9cc02e84300e1e171180d00e3903908072400e4a0",
+        "02488ca37716e629ed8d2bbf11f4c7f5607941cdb9b63ffd1f8047d50796a859",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "a control block that reveals no leaf of the instance",
+      "reads": {
+        "fails": "the spend's leaf is not a Simplicity leaf of the instance"
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f000000290000001500",
+        "e4bba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1d0283f101c726c800000004102c1a5c4108141f8b4c37179c2acdb88200e149141f9120806d038499bf7d492bcf1aa8f2d20c8e5f28cc946fe3184ebd1f5c59fcd2c5698e9cc02e84300e1e171180d00e3903908072400e4a0",
+        "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ec"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "witness data with a byte left over",
+      "reads": {
+        "fails": "the pruned program does not decode: bitstream had trailing bytes 0x00..."
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f00000029000000150000",
+        "e4bba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1d0283f101c726c800000004102c1a5c4108141f8b4c37179c2acdb88200e149141f9120806d038499bf7d492bcf1aa8f2d20c8e5f28cc946fe3184ebd1f5c59fcd2c5698e9cc02e84300e1e171180d00e3903908072400e4a0",
+        "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    }
+  ],
+  "descriptors": [
+    {
+      "chains": [
+        {
+          "bech32_hrp": "ert",
+          "genesis": null,
+          "name": "elementsregtest"
+        }
+      ],
+      "descriptor": 3,
+      "template": {
+        "budget": {
+          "max": 4000050,
+          "offset": 50,
+          "per_witness_byte": 4
+        },
+        "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+        "name": "vectors/counter-bool",
+        "params": [
+          {
+            "label": "Owner",
+            "name": "OWNER",
+            "role": "pubkey",
+            "type": "Pubkey"
+          }
+        ],
+        "paths": [
+          {
+            "continues": {
+              "slots": {
+                "COUNT": "witness:NEW_COUNT"
+              }
+            },
+            "effect": "Moves the counter on by one.",
+            "leaf": "main",
+            "name": "top_up",
+            "select": {
+              "branch": [
+                "false"
+              ],
+              "witness": "PATH"
+            },
+            "who": "anyone"
+          },
+          {
+            "continues": {
+              "slots": {
+                "COUNT": "witness:NEW_COUNT"
+              }
+            },
+            "effect": "Closes the counter.",
+            "leaf": "main",
+            "name": "withdraw",
+            "select": {
+              "branch": [
+                "true"
+              ],
+              "witness": "PATH"
+            },
+            "signer": "SIG",
+            "who": "the owner"
+          }
+        ],
+        "slots": [
+          {
+            "label": "Count",
+            "name": "COUNT",
+            "role": "number",
+            "type": "u32"
+          }
+        ],
+        "summary": "A counter: anyone moves it on by one; its owner closes it.",
+        "tree": {
+          "branch": [
+            {
+              "leaf": "main",
+              "simplicity": {
+                "cmr": "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+                "compiler": {
+                  "name": "simplicityhl",
+                  "version": "0.7.2"
+                },
+                "max_cost_wu": 79,
+                "program": "5RugUOgUJ2dBCDDhYNVyBCBQgxBhwsGq0EIFBtWrEEJsAAEfDi8EISKGdEM5yFnn/2+NM/mvpzc04ckIaE/u3IxNCmES0782ExcLhoKBmFtZt0AjAIdAodAoPxAccmyAAAAAQQLBpcQQgUH4tMNxecKs24ggDhSRQfkSCAbQOEj8gzjk8BAsDijYwECaAOAB3AcVhcXgOCA5CgckAOTgHKAA",
+                "source_sha256": "2dbd01fa0b72d3c0e6d73a99ade2d2ad66a01fa331ecca386df4f40533802d15",
+                "witness": [
+                  {
+                    "name": "OWNER",
+                    "source": "param:OWNER",
+                    "type": "Pubkey"
+                  },
+                  {
+                    "name": "COUNT",
+                    "source": "slot:COUNT",
+                    "type": "u32"
+                  },
+                  {
+                    "name": "PATH",
+                    "source": "spender",
+                    "type": "bool"
+                  },
+                  {
+                    "label": "The next count",
+                    "name": "NEW_COUNT",
+                    "source": "spender",
+                    "type": "u32"
+                  },
+                  {
+                    "name": "SIG",
+                    "source": "signature:sig_all_hash:OWNER",
+                    "type": "Signature"
+                  }
+                ],
+                "witness_nodes": [
+                  "OWNER",
+                  "COUNT",
+                  "PATH",
+                  "NEW_COUNT",
+                  "SIG"
+                ]
+              }
+            },
+            {
+              "data": [
+                "OWNER",
+                "COUNT"
+              ],
+              "leaf": "state"
+            }
+          ]
+        },
+        "version": 1
+      },
+      "template_hash": "6ce2d69ce60a32e0c03cbce524767d7762ffb5cddd0f355f06f54d3a5c795468"
+    },
+    {
+      "chains": [
+        {
+          "bech32_hrp": "ert",
+          "genesis": null,
+          "name": "elementsregtest"
+        }
+      ],
+      "descriptor": 3,
+      "template": {
+        "budget": {
+          "max": 4000050,
+          "offset": 50,
+          "per_witness_byte": 4
+        },
+        "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+        "name": "vectors/counter-either",
+        "params": [
+          {
+            "label": "Owner",
+            "name": "OWNER",
+            "role": "pubkey",
+            "type": "Pubkey"
+          }
+        ],
+        "paths": [
+          {
+            "continues": {
+              "slots": {
+                "COUNT": "witness:NEW_COUNT"
+              }
+            },
+            "effect": "Moves the counter on by one.",
+            "leaf": "main",
+            "name": "top_up",
+            "select": {
+              "branch": [
+                "left"
+              ],
+              "witness": "PATH"
+            },
+            "who": "anyone"
+          },
+          {
+            "continues": {
+              "slots": {
+                "COUNT": "witness:NEW_COUNT"
+              }
+            },
+            "effect": "Closes the counter.",
+            "leaf": "main",
+            "name": "withdraw",
+            "select": {
+              "branch": [
+                "right"
+              ],
+              "witness": "PATH"
+            },
+            "who": "the owner"
+          }
+        ],
+        "slots": [
+          {
+            "label": "Count",
+            "name": "COUNT",
+            "role": "number",
+            "type": "u32"
+          }
+        ],
+        "summary": "A counter: anyone moves it on by one; its owner closes it.",
+        "tree": {
+          "branch": [
+            {
+              "leaf": "main",
+              "simplicity": {
+                "cmr": "02488ca37716e629ed8d2bbf11f4c7f5607941cdb9b63ffd1f8047d50796a859",
+                "compiler": {
+                  "name": "simplicityhl",
+                  "version": "0.7.2"
+                },
+                "max_cost_wu": 80,
+                "program": "5SOgUOgUJ2dBCDDhYNVyBCBQgxBhwsGq0EIFBtWrEEJsAAEfDi8EISKGdEM5yFnn/2+NM/mvpzc04ckIaE/u3IxNCmES0782ExcLhoKBmFtZt0AjAIdAodAoPxAccmyAAAAAQQLBpcQQgUH4tMNxecKs24ggDhSRQfkSCAbQOEj8gzjk8BAsCDBVsYCBNIHAQ7wOLAuMAHBQchgOSIHJ0DlC",
+                "source_sha256": "630e76e1891874a05c7fdd4164b4cea78fa157117b86f678c786c9813cb2b759",
+                "witness": [
+                  {
+                    "name": "OWNER",
+                    "source": "param:OWNER",
+                    "type": "Pubkey"
+                  },
+                  {
+                    "name": "COUNT",
+                    "source": "slot:COUNT",
+                    "type": "u32"
+                  },
+                  {
+                    "name": "PATH",
+                    "source": "spender",
+                    "type": "Either<(),Signature>"
+                  },
+                  {
+                    "label": "The next count",
+                    "name": "NEW_COUNT",
+                    "source": "spender",
+                    "type": "u32"
+                  }
+                ],
+                "witness_nodes": [
+                  "OWNER",
+                  "COUNT",
+                  "PATH",
+                  "NEW_COUNT"
+                ]
+              }
+            },
+            {
+              "data": [
+                "OWNER",
+                "COUNT"
+              ],
+              "leaf": "state"
+            }
+          ]
+        },
+        "version": 1
+      },
+      "template_hash": "7434528ff5158feaca29a726a47173aa33624f71e72fe232961a60a834b24fb7"
+    }
+  ],
+  "params": {
+    "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+  },
+  "slots": {
+    "COUNT": "00000029"
+  },
+  "vectors": "walk"
+}

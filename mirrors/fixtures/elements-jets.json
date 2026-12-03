@@ -1,0 +1,6858 @@
+{
+ "about": "The Elements jets of the node's Simplicity library, extracted by parity/jet_table.py. Do not edit.",
+ "jets": [
+  {
+   "cmr": "343e6dc16b3f52e83e3b4ccc99b8c6f96a074fe399327af364bc285e299745a2",
+   "code": [
+    0,
+    1,
+    1
+   ],
+   "cost": 57,
+   "name": "verify",
+   "source": "ty_b",
+   "target": "ty_u"
+  },
+  {
+   "cmr": "f27b69bb091609f59e0033050d01a5bc77ff07d942707a79cf5ee410a998a043",
+   "code": [
+    0,
+    1,
+    2,
+    1
+   ],
+   "cost": 38,
+   "name": "low_1",
+   "source": "ty_u",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "217b5643956b4833aa5622f00f0688ba860d4adbf940cbdcd2b59f26d61593b1",
+   "code": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "cost": 47,
+   "name": "low_8",
+   "source": "ty_u",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "977cbd1e7ffc05e716d9c1b49f7d517f853dbf3e98a4c748046eacf417f89c2f",
+   "code": [
+    0,
+    1,
+    2,
+    4
+   ],
+   "cost": 69,
+   "name": "low_16",
+   "source": "ty_u",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "be4169828f076778b60d5456f7886ed7f30b101d6ccbd9ea0c4db142eac66b12",
+   "code": [
+    0,
+    1,
+    2,
+    5
+   ],
+   "cost": 62,
+   "name": "low_32",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "019a66bfba1751688be71389ed7bf371b3014dfb329562ac3b3e9dfe9206a5bc",
+   "code": [
+    0,
+    1,
+    2,
+    6
+   ],
+   "cost": 47,
+   "name": "low_64",
+   "source": "ty_u",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "c32d877e670d6c037cb33533289e19a724c368aa7551daa6d2dacccd8c95f4d0",
+   "code": [
+    0,
+    1,
+    3,
+    1
+   ],
+   "cost": 57,
+   "name": "high_1",
+   "source": "ty_u",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "cbd78d50af7799855adc4903dbbefc1345d51484f03d3c755caaa5caa97d4a14",
+   "code": [
+    0,
+    1,
+    3,
+    3
+   ],
+   "cost": 59,
+   "name": "high_8",
+   "source": "ty_u",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "4164ab6e2ff8eef63c06c080f1dec6970b4c5c31c02305abccd8ed2c5e1c45ce",
+   "code": [
+    0,
+    1,
+    3,
+    4
+   ],
+   "cost": 66,
+   "name": "high_16",
+   "source": "ty_u",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "d3a7ce9cd5d5fb679a98ef57b86322770cb66fb6f0616e1634cfa84c8f6809c6",
+   "code": [
+    0,
+    1,
+    3,
+    5
+   ],
+   "cost": 58,
+   "name": "high_32",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "4af91faf8e39f4da7c28a8796594a9228213d7323eea2ca630752ce4c57f16e1",
+   "code": [
+    0,
+    1,
+    3,
+    6
+   ],
+   "cost": 68,
+   "name": "high_64",
+   "source": "ty_u",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "ed74eeb83a00c713cc14f33efe553383cd0411cc3020fd89279316675d910e66",
+   "code": [
+    0,
+    1,
+    4,
+    1
+   ],
+   "cost": 79,
+   "name": "complement_1",
+   "source": "ty_b",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "6916b28fb574d9c908a3f33f74bf06f7ed937254247f9efc2603d7171dd497be",
+   "code": [
+    0,
+    1,
+    4,
+    3
+   ],
+   "cost": 80,
+   "name": "complement_8",
+   "source": "ty_w8",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "61fdd904a4aeb7eb7684af618e25aae907cd1db0f62d9703c5b854e1663cac9f",
+   "code": [
+    0,
+    1,
+    4,
+    4
+   ],
+   "cost": 75,
+   "name": "complement_16",
+   "source": "ty_w16",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "feb02cc36e195b462ae504a912dadfe66ad47f23a0cb3baea21d31aaa0ce101d",
+   "code": [
+    0,
+    1,
+    4,
+    5
+   ],
+   "cost": 93,
+   "name": "complement_32",
+   "source": "ty_w32",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "45072d5aa0e5c37c9e521dcc92e8f39a5f75e7d928670acab79cd8c8b5b59e1a",
+   "code": [
+    0,
+    1,
+    4,
+    6
+   ],
+   "cost": 88,
+   "name": "complement_64",
+   "source": "ty_w64",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "b773cefa418957fea7dfb49c6c43b3dbfa35fa3d80de8cfd4d70c08d945f5fba",
+   "code": [
+    0,
+    1,
+    5,
+    1
+   ],
+   "cost": 79,
+   "name": "and_1",
+   "source": "ty_w2",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "ac828b724c5f5340b51e76e7b6e8b23aeab7533fd8c091ae2a515530ae7ab200",
+   "code": [
+    0,
+    1,
+    5,
+    3
+   ],
+   "cost": 91,
+   "name": "and_8",
+   "source": "ty_w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "57dd730b1c8ddff13cae2769562be0abc6ca3bc802da0abbb7fc138ca463da59",
+   "code": [
+    0,
+    1,
+    5,
+    4
+   ],
+   "cost": 88,
+   "name": "and_16",
+   "source": "ty_w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "753e332ddfa096f08399ffaa7ec4da4035bcbaa142e6e38d4cb607ce1f0b051d",
+   "code": [
+    0,
+    1,
+    5,
+    5
+   ],
+   "cost": 94,
+   "name": "and_32",
+   "source": "ty_w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "f1ad5e6c63ee5c890b0f2e711561b905316487ac4044dd230cf6a736f81bd4f3",
+   "code": [
+    0,
+    1,
+    5,
+    6
+   ],
+   "cost": 93,
+   "name": "and_64",
+   "source": "ty_w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "9bf59174410a809d3da2b58c7e0d05c55cec38bdaa5fcac382a311770ee0eb38",
+   "code": [
+    0,
+    1,
+    6,
+    1
+   ],
+   "cost": 77,
+   "name": "or_1",
+   "source": "ty_w2",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "84b53689f21d4e697d0fe8988ce736ab72c9c86f847589daa9ae6a784630e620",
+   "code": [
+    0,
+    1,
+    6,
+    3
+   ],
+   "cost": 93,
+   "name": "or_8",
+   "source": "ty_w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "dd9a3193d619d959fa0b6d8b47af7854f7e0467ba35901ce43d800fcaf730ff9",
+   "code": [
+    0,
+    1,
+    6,
+    4
+   ],
+   "cost": 94,
+   "name": "or_16",
+   "source": "ty_w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "9a019f07df4996b33e647f4de7e56c1d8f03269cbfa3c7582cfe808e909870b7",
+   "code": [
+    0,
+    1,
+    6,
+    5
+   ],
+   "cost": 105,
+   "name": "or_32",
+   "source": "ty_w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "c24f358005f803772b1c3e439cf1b709bd9f4d42527591303a36f6b1c3cf29cc",
+   "code": [
+    0,
+    1,
+    6,
+    6
+   ],
+   "cost": 99,
+   "name": "or_64",
+   "source": "ty_w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "9dc9fe42f7eb34649f1c72d2e5dd167db21be5321372d5ca7f6a184f93e05ee3",
+   "code": [
+    0,
+    1,
+    7,
+    1
+   ],
+   "cost": 67,
+   "name": "xor_1",
+   "source": "ty_w2",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "d8335f4890c1d8ed766c7135902e01a0094e3a9816f70c847cc3d7c000406efe",
+   "code": [
+    0,
+    1,
+    7,
+    3
+   ],
+   "cost": 85,
+   "name": "xor_8",
+   "source": "ty_w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "1fcaf40bdedd72e797b09fe78753b0ab27872c0bd12b034955fbfac23812ef26",
+   "code": [
+    0,
+    1,
+    7,
+    4
+   ],
+   "cost": 83,
+   "name": "xor_16",
+   "source": "ty_w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "1d49fc94f22b5d31b7f9efb5378e5f8a42626aed4e92799348d6b788dfe86b1c",
+   "code": [
+    0,
+    1,
+    7,
+    5
+   ],
+   "cost": 92,
+   "name": "xor_32",
+   "source": "ty_w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "7a3f3f55204783653344311d1dc509d35b6639c0d8b967a207806cd87d31d6e6",
+   "code": [
+    0,
+    1,
+    7,
+    6
+   ],
+   "cost": 95,
+   "name": "xor_64",
+   "source": "ty_w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "cb2d986d7f00107a3c25f6b2f14891d02e20ae16f0a1252c92d9b58ae73388aa",
+   "code": [
+    0,
+    1,
+    8,
+    1
+   ],
+   "cost": 62,
+   "name": "maj_1",
+   "source": "ty_pbw2",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "8930d1d0991b0a581d0b1d85ad72147d6649a35993283fc97214431f0b6a7aa8",
+   "code": [
+    0,
+    1,
+    8,
+    3
+   ],
+   "cost": 94,
+   "name": "maj_8",
+   "source": "ty_pw8w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "0af6d0c171fe33a2159bf98800f0412c2597e99784d074fdfa33d7fde597ddfd",
+   "code": [
+    0,
+    1,
+    8,
+    4
+   ],
+   "cost": 80,
+   "name": "maj_16",
+   "source": "ty_pw16w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "3060838d48456f3392d5d69b5eec089276cd58bb67a12c642ec73aeb9adacbdd",
+   "code": [
+    0,
+    1,
+    8,
+    5
+   ],
+   "cost": 96,
+   "name": "maj_32",
+   "source": "ty_pw32w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "8ebcc17457ea2b14231b0e901ea7b1d47b9b78986372a4416fe73f6763feb24b",
+   "code": [
+    0,
+    1,
+    8,
+    6
+   ],
+   "cost": 93,
+   "name": "maj_64",
+   "source": "ty_pw64w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "1e107b05ff941d31d7578b437328ba52f3ff20a068c0d2bdef08768093cc7c63",
+   "code": [
+    0,
+    1,
+    9,
+    1
+   ],
+   "cost": 72,
+   "name": "xor_xor_1",
+   "source": "ty_pbw2",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "c2da6e9ca64d8a73c1772667b3d7a0938bcb8a6c43fd0473eec71b77494aad94",
+   "code": [
+    0,
+    1,
+    9,
+    3
+   ],
+   "cost": 98,
+   "name": "xor_xor_8",
+   "source": "ty_pw8w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "b776989da5095c4be94b1aef759466e11f639c1939471fa18e36e7e490c38961",
+   "code": [
+    0,
+    1,
+    9,
+    4
+   ],
+   "cost": 79,
+   "name": "xor_xor_16",
+   "source": "ty_pw16w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "d168fac1ac7fc48357be1b653375ec5e3f05823aae6ac985e9403eeab12bb9f8",
+   "code": [
+    0,
+    1,
+    9,
+    5
+   ],
+   "cost": 96,
+   "name": "xor_xor_32",
+   "source": "ty_pw32w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "361c57930ef97d49cbc679faef1e3bcffb787995b961e5537d2b1eebc9c9a6e8",
+   "code": [
+    0,
+    1,
+    9,
+    6
+   ],
+   "cost": 93,
+   "name": "xor_xor_64",
+   "source": "ty_pw64w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "b841b857a4aa50eaca27a26f7442fcbfe954677ae6d455f605654989e35aeb13",
+   "code": [
+    0,
+    1,
+    10,
+    1
+   ],
+   "cost": 78,
+   "name": "ch_1",
+   "source": "ty_pbw2",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "353f63b0f8cb54f5ae6575af8ca2242ceee9f27a84186eb80e620d5e2e8548ec",
+   "code": [
+    0,
+    1,
+    10,
+    3
+   ],
+   "cost": 77,
+   "name": "ch_8",
+   "source": "ty_pw8w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "9cff11a09b6041e5f2639ae4c065a18fc675db2fbd985408e28f027a99110e11",
+   "code": [
+    0,
+    1,
+    10,
+    4
+   ],
+   "cost": 94,
+   "name": "ch_16",
+   "source": "ty_pw16w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "071cef8039c79f7131cd6a5fe493dc268f9db58f7b20a85555e297bdd216cf40",
+   "code": [
+    0,
+    1,
+    10,
+    5
+   ],
+   "cost": 91,
+   "name": "ch_32",
+   "source": "ty_pw32w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "d555d21963b0192fc97214b63dc1c3af758b291158f0e1a3bcfdea679c666da6",
+   "code": [
+    0,
+    1,
+    10,
+    6
+   ],
+   "cost": 91,
+   "name": "ch_64",
+   "source": "ty_pw64w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "fbdad6b022a0c78ff35604aafacd27cc10f51ee0698c41f1ada90397618d526f",
+   "code": [
+    0,
+    1,
+    11,
+    1
+   ],
+   "cost": 70,
+   "name": "some_1",
+   "source": "ty_b",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "2d8c8f71ee5e7582f0ed65f526c02605dcb93c0bddb9433aff3f25c228acda8a",
+   "code": [
+    0,
+    1,
+    11,
+    3
+   ],
+   "cost": 75,
+   "name": "some_8",
+   "source": "ty_w8",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "7e2ccdbfc24dd8d8a904b017dd4f57e7c87496348aca7d0458c9d16b68bcda1c",
+   "code": [
+    0,
+    1,
+    11,
+    4
+   ],
+   "cost": 63,
+   "name": "some_16",
+   "source": "ty_w16",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "4536aeb121c4273ffc2a48fed9eed0312ebd972dec5681f47ead0f62d954452a",
+   "code": [
+    0,
+    1,
+    11,
+    5
+   ],
+   "cost": 64,
+   "name": "some_32",
+   "source": "ty_w32",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "7f0bbd9d6631c1309f901c2f0d7a0d284a34416cf750db1fe2b9f3d6ed709409",
+   "code": [
+    0,
+    1,
+    11,
+    6
+   ],
+   "cost": 93,
+   "name": "some_64",
+   "source": "ty_w64",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "1d3ec7fb6a07847c92b8a998e1f6b478319d050a387642f4032d2f7d2e027fcd",
+   "code": [
+    0,
+    1,
+    12,
+    3
+   ],
+   "cost": 76,
+   "name": "all_8",
+   "source": "ty_w8",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "16f0c9307eb8f4c1fdd1bafaef2879242958498e8f5b2e0d29f06553dc06a0bd",
+   "code": [
+    0,
+    1,
+    12,
+    4
+   ],
+   "cost": 62,
+   "name": "all_16",
+   "source": "ty_w16",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "0eb8b40d29021747eec451d4e663586a436c2db0932675daf2166123bfe452a6",
+   "code": [
+    0,
+    1,
+    12,
+    5
+   ],
+   "cost": 65,
+   "name": "all_32",
+   "source": "ty_w32",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "a65c82d53d382ee29aa88b7718a97fbbce6475ec32c4b4cd6908fde45d81b624",
+   "code": [
+    0,
+    1,
+    12,
+    6
+   ],
+   "cost": 79,
+   "name": "all_64",
+   "source": "ty_w64",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "607f6b8f5d25b80e05a2bf79d62e870799522cc3e39ce96257455293f9b2b2ed",
+   "code": [
+    0,
+    1,
+    13,
+    1
+   ],
+   "cost": 74,
+   "name": "eq_1",
+   "source": "ty_w2",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "99787ba2672dd0eb4d7d2ea99449de8f798e7cb181a5e166e1a53f9802b62064",
+   "code": [
+    0,
+    1,
+    13,
+    3
+   ],
+   "cost": 95,
+   "name": "eq_8",
+   "source": "ty_w16",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "c996e42b979abc530cc271636671e92054876a1ecaed1433fd619a25fe6d03ad",
+   "code": [
+    0,
+    1,
+    13,
+    4
+   ],
+   "cost": 84,
+   "name": "eq_16",
+   "source": "ty_w32",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "66d38903e73b1a1320c68a4a3970d71f94ba9e2b1516839943fb15e44ebf57fb",
+   "code": [
+    0,
+    1,
+    13,
+    5
+   ],
+   "cost": 88,
+   "name": "eq_32",
+   "source": "ty_w64",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "d6a666b4e0f9f575508dbf3b31ceea68393c7db2e98bc592fdd26fae837a0b87",
+   "code": [
+    0,
+    1,
+    13,
+    6
+   ],
+   "cost": 100,
+   "name": "eq_64",
+   "source": "ty_w128",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "778d1506c735d2776b950facefc159b678dec03828cf0273eeea64a9da98c12c",
+   "code": [
+    0,
+    1,
+    13,
+    8
+   ],
+   "cost": 225,
+   "name": "eq_256",
+   "source": "ty_w512",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "733fed0847a2ffac9aabf50a2feb50598984f16d8b732468b3d315c01ea4299b",
+   "code": [
+    0,
+    1,
+    14,
+    1,
+    3
+   ],
+   "cost": 96,
+   "name": "full_left_shift_8_1",
+   "source": "ty_pw8b",
+   "target": "ty_pbw8"
+  },
+  {
+   "cmr": "14dcc3466fa828a3f0740451b8037d7ad603eadc80aaeadc664434ac2ad7fd9c",
+   "code": [
+    0,
+    1,
+    14,
+    1,
+    4
+   ],
+   "cost": 83,
+   "name": "full_left_shift_16_1",
+   "source": "ty_pw16b",
+   "target": "ty_pbw16"
+  },
+  {
+   "cmr": "ce33b5d0c58d2d0b9b5a9944d3dabda023cd44647be67cf4082830bb205f8fbb",
+   "code": [
+    0,
+    1,
+    14,
+    1,
+    5
+   ],
+   "cost": 84,
+   "name": "full_left_shift_32_1",
+   "source": "ty_pw32b",
+   "target": "ty_pbw32"
+  },
+  {
+   "cmr": "d463ccdc7fd14e5e894162b2ae714128a10dc92000b54c843b649ccb775626e5",
+   "code": [
+    0,
+    1,
+    14,
+    1,
+    6
+   ],
+   "cost": 99,
+   "name": "full_left_shift_64_1",
+   "source": "ty_pw64b",
+   "target": "ty_pbw64"
+  },
+  {
+   "cmr": "b4474d0ba1cf4fa2d64cd4fe67bdc92cb89efa70cb99af7791bf7ef6e909d2c7",
+   "code": [
+    0,
+    1,
+    14,
+    2,
+    2
+   ],
+   "cost": 96,
+   "name": "full_left_shift_8_2",
+   "source": "ty_pw8w2",
+   "target": "ty_pw2w8"
+  },
+  {
+   "cmr": "afb7e928b052c2287921662cd8ab122fe074efd251a5c9cfbcaa369d06337392",
+   "code": [
+    0,
+    1,
+    14,
+    2,
+    3
+   ],
+   "cost": 83,
+   "name": "full_left_shift_16_2",
+   "source": "ty_pw16w2",
+   "target": "ty_pw2w16"
+  },
+  {
+   "cmr": "3faea9b573fc069d8f430faca897b6871ea09573c715094b1f1be0818488a716",
+   "code": [
+    0,
+    1,
+    14,
+    2,
+    4
+   ],
+   "cost": 67,
+   "name": "full_left_shift_32_2",
+   "source": "ty_pw32w2",
+   "target": "ty_pw2w32"
+  },
+  {
+   "cmr": "48c89b191a51b6ab034c80eaff348238d93fb31c1e92e7f2ae49317e0e33f82d",
+   "code": [
+    0,
+    1,
+    14,
+    2,
+    5
+   ],
+   "cost": 94,
+   "name": "full_left_shift_64_2",
+   "source": "ty_pw64w2",
+   "target": "ty_pw2w64"
+  },
+  {
+   "cmr": "8eb522b9970474adbb7ab0de37c4e7a056a1cb212e4103e4a8cbbbb63d975606",
+   "code": [
+    0,
+    1,
+    14,
+    3,
+    1
+   ],
+   "cost": 85,
+   "name": "full_left_shift_8_4",
+   "source": "ty_pw8w4",
+   "target": "ty_pw4w8"
+  },
+  {
+   "cmr": "166f348c59e26f89a83a991f67e5dbf710cfae3d6d96938282bb44c1afa7109b",
+   "code": [
+    0,
+    1,
+    14,
+    3,
+    2
+   ],
+   "cost": 89,
+   "name": "full_left_shift_16_4",
+   "source": "ty_pw16w4",
+   "target": "ty_pw4w16"
+  },
+  {
+   "cmr": "cdbb0d23310590113c934fe66004d2a11da9cbf8873d00dee7f02296ff0a2f12",
+   "code": [
+    0,
+    1,
+    14,
+    3,
+    3
+   ],
+   "cost": 84,
+   "name": "full_left_shift_32_4",
+   "source": "ty_pw32w4",
+   "target": "ty_pw4w32"
+  },
+  {
+   "cmr": "293132eb15ddf41774b0005a3b5c50959fa8982b759e832827c74fa82850666c",
+   "code": [
+    0,
+    1,
+    14,
+    3,
+    4
+   ],
+   "cost": 94,
+   "name": "full_left_shift_64_4",
+   "source": "ty_pw64w4",
+   "target": "ty_pw4w64"
+  },
+  {
+   "cmr": "c0cd015de8ac4fccd8db89f4e5142fde279755b542a24f57a2a3c7c1f50d1db5",
+   "code": [
+    0,
+    1,
+    14,
+    4,
+    1
+   ],
+   "cost": 65,
+   "name": "full_left_shift_16_8",
+   "source": "ty_pw16w8",
+   "target": "ty_pw8w16"
+  },
+  {
+   "cmr": "ccd924e1a61849420ff62ed8b245a3aa18c98c41f9c5a3c0b885863c449b7d14",
+   "code": [
+    0,
+    1,
+    14,
+    4,
+    2
+   ],
+   "cost": 91,
+   "name": "full_left_shift_32_8",
+   "source": "ty_pw32w8",
+   "target": "ty_pw8w32"
+  },
+  {
+   "cmr": "e6abded8be585eb0b6d46e0c5eb28a745f4e5c56fd6521f8f396cb21a758f74c",
+   "code": [
+    0,
+    1,
+    14,
+    4,
+    3
+   ],
+   "cost": 86,
+   "name": "full_left_shift_64_8",
+   "source": "ty_pw64w8",
+   "target": "ty_pw8w64"
+  },
+  {
+   "cmr": "1cb36e6f99308515d4b711909c574b2124c1ff422d8d7d9482e25d8788b3b957",
+   "code": [
+    0,
+    1,
+    14,
+    5,
+    1
+   ],
+   "cost": 81,
+   "name": "full_left_shift_32_16",
+   "source": "ty_pw32w16",
+   "target": "ty_pw16w32"
+  },
+  {
+   "cmr": "882dce212a0e61f8f94cb5e32e00a5287cf64f20c21fca84f1e3df7f4a6291cd",
+   "code": [
+    0,
+    1,
+    14,
+    5,
+    2
+   ],
+   "cost": 90,
+   "name": "full_left_shift_64_16",
+   "source": "ty_pw64w16",
+   "target": "ty_pw16w64"
+  },
+  {
+   "cmr": "3975907333e127306255b7f88939e2857f42ae1bf0c66240a8224c8da38bb1be",
+   "code": [
+    0,
+    1,
+    14,
+    6,
+    1
+   ],
+   "cost": 86,
+   "name": "full_left_shift_64_32",
+   "source": "ty_pw64w32",
+   "target": "ty_pw32w64"
+  },
+  {
+   "cmr": "d9d4b16d37e4eb5cc5150426e3e86cf60abbdfa1d0ecb41582965e8000cbd291",
+   "code": [
+    0,
+    1,
+    15,
+    1,
+    3
+   ],
+   "cost": 88,
+   "name": "full_right_shift_8_1",
+   "source": "ty_pbw8",
+   "target": "ty_pw8b"
+  },
+  {
+   "cmr": "b379e296e9a98fb3b5662b8ba04e3cc1a43c74429e931233fdd7fc8fe6b7a2e0",
+   "code": [
+    0,
+    1,
+    15,
+    1,
+    4
+   ],
+   "cost": 80,
+   "name": "full_right_shift_16_1",
+   "source": "ty_pbw16",
+   "target": "ty_pw16b"
+  },
+  {
+   "cmr": "ad0d5c75ea68437191770d7fdf804bbc9d573d5f10199823d809c9c46cd275ad",
+   "code": [
+    0,
+    1,
+    15,
+    1,
+    5
+   ],
+   "cost": 74,
+   "name": "full_right_shift_32_1",
+   "source": "ty_pbw32",
+   "target": "ty_pw32b"
+  },
+  {
+   "cmr": "03afb547c30913f16f3e370d7f9ca0290b615b4285051bb93c3c1a9b72ee8de4",
+   "code": [
+    0,
+    1,
+    15,
+    1,
+    6
+   ],
+   "cost": 99,
+   "name": "full_right_shift_64_1",
+   "source": "ty_pbw64",
+   "target": "ty_pw64b"
+  },
+  {
+   "cmr": "079aa16617198ad5df2c98a63af76c1b3e120fd2106b225f63fd06ac571d04a4",
+   "code": [
+    0,
+    1,
+    15,
+    2,
+    2
+   ],
+   "cost": 86,
+   "name": "full_right_shift_8_2",
+   "source": "ty_pw2w8",
+   "target": "ty_pw8w2"
+  },
+  {
+   "cmr": "aeb8c60806a479207758e39083b4a9a7a14da4ee9bc1097fc5cb4b75540d7578",
+   "code": [
+    0,
+    1,
+    15,
+    2,
+    3
+   ],
+   "cost": 79,
+   "name": "full_right_shift_16_2",
+   "source": "ty_pw2w16",
+   "target": "ty_pw16w2"
+  },
+  {
+   "cmr": "44384b1506d443d2f8a2882b4563d7931a7ebce64acf0d02ee59ec69d3065239",
+   "code": [
+    0,
+    1,
+    15,
+    2,
+    4
+   ],
+   "cost": 63,
+   "name": "full_right_shift_32_2",
+   "source": "ty_pw2w32",
+   "target": "ty_pw32w2"
+  },
+  {
+   "cmr": "0673bff21e375e5dbcaf3804664825dd674844d2fdb784a4fefbc925cf6b27ad",
+   "code": [
+    0,
+    1,
+    15,
+    2,
+    5
+   ],
+   "cost": 86,
+   "name": "full_right_shift_64_2",
+   "source": "ty_pw2w64",
+   "target": "ty_pw64w2"
+  },
+  {
+   "cmr": "9d9d3f638a846386a21e715f394616864a2ef7984a88cd95505566297be7e06c",
+   "code": [
+    0,
+    1,
+    15,
+    3,
+    1
+   ],
+   "cost": 89,
+   "name": "full_right_shift_8_4",
+   "source": "ty_pw4w8",
+   "target": "ty_pw8w4"
+  },
+  {
+   "cmr": "60b7f08475cc0cce64dca12d9f6a919c30618110eda14065929c004e7fc1b0fb",
+   "code": [
+    0,
+    1,
+    15,
+    3,
+    2
+   ],
+   "cost": 88,
+   "name": "full_right_shift_16_4",
+   "source": "ty_pw4w16",
+   "target": "ty_pw16w4"
+  },
+  {
+   "cmr": "2e9a8ab5a1817bd0b8a46626994917a0de1a745e99520ce6ebcc67d4636551b7",
+   "code": [
+    0,
+    1,
+    15,
+    3,
+    3
+   ],
+   "cost": 71,
+   "name": "full_right_shift_32_4",
+   "source": "ty_pw4w32",
+   "target": "ty_pw32w4"
+  },
+  {
+   "cmr": "4c25f6011fd3d1ac18e11eb43061fad69f3ce39f7a99cede50cc85bf88bfba82",
+   "code": [
+    0,
+    1,
+    15,
+    3,
+    4
+   ],
+   "cost": 93,
+   "name": "full_right_shift_64_4",
+   "source": "ty_pw4w64",
+   "target": "ty_pw64w4"
+  },
+  {
+   "cmr": "f79dba3e0af3d6a559a9e9dffea710af623fe6e6644b897995d71b8a4167ddb0",
+   "code": [
+    0,
+    1,
+    15,
+    4,
+    1
+   ],
+   "cost": 57,
+   "name": "full_right_shift_16_8",
+   "source": "ty_pw8w16",
+   "target": "ty_pw16w8"
+  },
+  {
+   "cmr": "af47d4f96e7d8026d44e6eca1b807f73344ce2eaf700b2c82b4bb00261a86f94",
+   "code": [
+    0,
+    1,
+    15,
+    4,
+    2
+   ],
+   "cost": 84,
+   "name": "full_right_shift_32_8",
+   "source": "ty_pw8w32",
+   "target": "ty_pw32w8"
+  },
+  {
+   "cmr": "a51df9448602fa81001aa1b5b13be88d4b2f4d0f60740801cef991002fe37d6d",
+   "code": [
+    0,
+    1,
+    15,
+    4,
+    3
+   ],
+   "cost": 99,
+   "name": "full_right_shift_64_8",
+   "source": "ty_pw8w64",
+   "target": "ty_pw64w8"
+  },
+  {
+   "cmr": "455299fd6f42ab49dbb709e65a3b5366250bdc545d6229e8e236056ddd1977fd",
+   "code": [
+    0,
+    1,
+    15,
+    5,
+    1
+   ],
+   "cost": 64,
+   "name": "full_right_shift_32_16",
+   "source": "ty_pw16w32",
+   "target": "ty_pw32w16"
+  },
+  {
+   "cmr": "1fb056fcb690cee3cff72c7decda806d2146c492ae731a6b94b8bb4f1599b0cc",
+   "code": [
+    0,
+    1,
+    15,
+    5,
+    2
+   ],
+   "cost": 86,
+   "name": "full_right_shift_64_16",
+   "source": "ty_pw16w64",
+   "target": "ty_pw64w16"
+  },
+  {
+   "cmr": "356f7dd46ba33f84b06672fde9a2972e80f3ea965ae8bc0bff67aa2f69f10b56",
+   "code": [
+    0,
+    1,
+    15,
+    6,
+    1
+   ],
+   "cost": 73,
+   "name": "full_right_shift_64_32",
+   "source": "ty_pw32w64",
+   "target": "ty_pw64w32"
+  },
+  {
+   "cmr": "5a730b58e3abcb2f4de22159803023102cd66421911920ca21a2a05c9b211ce8",
+   "code": [
+    0,
+    1,
+    16,
+    1,
+    3
+   ],
+   "cost": 90,
+   "name": "leftmost_8_1",
+   "source": "ty_w8",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "de6a4c98337e680d6e6ee2bf36d3a0817d2a9a98325f87e5eceb8a6f1168f5ca",
+   "code": [
+    0,
+    1,
+    16,
+    1,
+    4
+   ],
+   "cost": 93,
+   "name": "leftmost_16_1",
+   "source": "ty_w16",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "5fb8e6342ab74ee2c9225b872fa0c912046a69dbb719bcd6c8d79b7660c4ebca",
+   "code": [
+    0,
+    1,
+    16,
+    1,
+    5
+   ],
+   "cost": 77,
+   "name": "leftmost_32_1",
+   "source": "ty_w32",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "b924d33b5efefc8e2042081925917cff239b31c8bdbdf4acae6bb8d9cd217b4f",
+   "code": [
+    0,
+    1,
+    16,
+    1,
+    6
+   ],
+   "cost": 78,
+   "name": "leftmost_64_1",
+   "source": "ty_w64",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "25790856103dce6c7bbb3dd718b169109cae853799d12456c85d8349ec18dc53",
+   "code": [
+    0,
+    1,
+    16,
+    2,
+    2
+   ],
+   "cost": 90,
+   "name": "leftmost_8_2",
+   "source": "ty_w8",
+   "target": "ty_w2"
+  },
+  {
+   "cmr": "005809b8051a2a502833b22c2c17981eaf9dd1d3dbc8f8c894516c1d5f31146c",
+   "code": [
+    0,
+    1,
+    16,
+    2,
+    3
+   ],
+   "cost": 90,
+   "name": "leftmost_16_2",
+   "source": "ty_w16",
+   "target": "ty_w2"
+  },
+  {
+   "cmr": "123068554595427e3c1de243bab66f3348368aaa44617d6a02479fb704bcfd1e",
+   "code": [
+    0,
+    1,
+    16,
+    2,
+    4
+   ],
+   "cost": 66,
+   "name": "leftmost_32_2",
+   "source": "ty_w32",
+   "target": "ty_w2"
+  },
+  {
+   "cmr": "bcec97f43ba55cd40d85a1e76cbade7b0b1e9f139747793dcb3480bee1f751ca",
+   "code": [
+    0,
+    1,
+    16,
+    2,
+    5
+   ],
+   "cost": 71,
+   "name": "leftmost_64_2",
+   "source": "ty_w64",
+   "target": "ty_w2"
+  },
+  {
+   "cmr": "73d9f018157a14784ee70b219ceb4042fa621d0ee6d545a0fdbab9444346e331",
+   "code": [
+    0,
+    1,
+    16,
+    3,
+    1
+   ],
+   "cost": 87,
+   "name": "leftmost_8_4",
+   "source": "ty_w8",
+   "target": "ty_w4"
+  },
+  {
+   "cmr": "9c50ee2284d857c47c0544471354105e98dfe02754d2e42de11d3234ed10b642",
+   "code": [
+    0,
+    1,
+    16,
+    3,
+    2
+   ],
+   "cost": 75,
+   "name": "leftmost_16_4",
+   "source": "ty_w16",
+   "target": "ty_w4"
+  },
+  {
+   "cmr": "55a87b66c339e363e03d4daac62290eba93c1a3a7382cbf61f20b34a505124ad",
+   "code": [
+    0,
+    1,
+    16,
+    3,
+    3
+   ],
+   "cost": 52,
+   "name": "leftmost_32_4",
+   "source": "ty_w32",
+   "target": "ty_w4"
+  },
+  {
+   "cmr": "d2d6452092d6566f89a1f64e736596f9000e5e6f63e40017d0cb80f3f7adfd18",
+   "code": [
+    0,
+    1,
+    16,
+    3,
+    4
+   ],
+   "cost": 79,
+   "name": "leftmost_64_4",
+   "source": "ty_w64",
+   "target": "ty_w4"
+  },
+  {
+   "cmr": "5a1a72914e149c22b464c8f6a3d9cf41b07192bef0d8a1cc7cbe5704a9e8ea70",
+   "code": [
+    0,
+    1,
+    16,
+    4,
+    1
+   ],
+   "cost": 71,
+   "name": "leftmost_16_8",
+   "source": "ty_w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "9f345bee0b162d42a035718f8ca1adc8ac2f710dc40052a82566e6d807bef8b8",
+   "code": [
+    0,
+    1,
+    16,
+    4,
+    2
+   ],
+   "cost": 103,
+   "name": "leftmost_32_8",
+   "source": "ty_w32",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "f77b62bb01b90511b6d06ebf2e36c06565acb5aad1efc77c36a10a261de921da",
+   "code": [
+    0,
+    1,
+    16,
+    4,
+    3
+   ],
+   "cost": 86,
+   "name": "leftmost_64_8",
+   "source": "ty_w64",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "54ae50b46b5b2e68f536c01c39617b0cee42e1c49a2cd1d26af8ea8715ac4d11",
+   "code": [
+    0,
+    1,
+    16,
+    5,
+    1
+   ],
+   "cost": 102,
+   "name": "leftmost_32_16",
+   "source": "ty_w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "12aa85e05c1e9622279c4c2ddcf897c95ddcc0113997283b6b3e0949bc8113cb",
+   "code": [
+    0,
+    1,
+    16,
+    5,
+    2
+   ],
+   "cost": 88,
+   "name": "leftmost_64_16",
+   "source": "ty_w64",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "9c89693986e55733ab962a300b0579503d83de8ac19b179b417e1ca25385b38f",
+   "code": [
+    0,
+    1,
+    16,
+    6,
+    1
+   ],
+   "cost": 90,
+   "name": "leftmost_64_32",
+   "source": "ty_w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "999b686e60b3d1ecd6c6d77fbca82cb2abbd4182c8211267475fa0c1901d89f9",
+   "code": [
+    0,
+    1,
+    17,
+    1,
+    3
+   ],
+   "cost": 79,
+   "name": "rightmost_8_1",
+   "source": "ty_w8",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "3f3c4346871742265e87f001b46de7d198751b34faa18018de60c8468d9b98a4",
+   "code": [
+    0,
+    1,
+    17,
+    1,
+    4
+   ],
+   "cost": 70,
+   "name": "rightmost_16_1",
+   "source": "ty_w16",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "cb0db569a36186a25605a9d2e4e10a20c111d50c34f17246520bc454d8682836",
+   "code": [
+    0,
+    1,
+    17,
+    1,
+    5
+   ],
+   "cost": 90,
+   "name": "rightmost_32_1",
+   "source": "ty_w32",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "5e8fb49face034481dc653618e2a8b65eaf0993f28844cc9b130cacce45e82de",
+   "code": [
+    0,
+    1,
+    17,
+    1,
+    6
+   ],
+   "cost": 77,
+   "name": "rightmost_64_1",
+   "source": "ty_w64",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "5307ffbf516cd0eef3ff4387b9052c144a4dfa2329237c6b274992b2c8047b60",
+   "code": [
+    0,
+    1,
+    17,
+    2,
+    2
+   ],
+   "cost": 98,
+   "name": "rightmost_8_2",
+   "source": "ty_w8",
+   "target": "ty_w2"
+  },
+  {
+   "cmr": "78f171476a3b0ed1e3a5455a5fbbcc901981b3230fea1264204dacd081f94080",
+   "code": [
+    0,
+    1,
+    17,
+    2,
+    3
+   ],
+   "cost": 82,
+   "name": "rightmost_16_2",
+   "source": "ty_w16",
+   "target": "ty_w2"
+  },
+  {
+   "cmr": "00b8815ad7423dd58cb98be82cad26675c3bf54a0bedbade3464b4fe5a4e8ce6",
+   "code": [
+    0,
+    1,
+    17,
+    2,
+    4
+   ],
+   "cost": 74,
+   "name": "rightmost_32_2",
+   "source": "ty_w32",
+   "target": "ty_w2"
+  },
+  {
+   "cmr": "83d2da6f3420d779bcb8f60d0b696eed74c31db08addbebd1235a5df8f59c42f",
+   "code": [
+    0,
+    1,
+    17,
+    2,
+    5
+   ],
+   "cost": 74,
+   "name": "rightmost_64_2",
+   "source": "ty_w64",
+   "target": "ty_w2"
+  },
+  {
+   "cmr": "7f52e645bbbbd79269c43ef02db982f8c63633c179e4069173933604cc635bca",
+   "code": [
+    0,
+    1,
+    17,
+    3,
+    1
+   ],
+   "cost": 98,
+   "name": "rightmost_8_4",
+   "source": "ty_w8",
+   "target": "ty_w4"
+  },
+  {
+   "cmr": "75a1dfb6ae2c066b2d0e2093048adbc50d4650656fb2d3578b57d9de4c61c8b5",
+   "code": [
+    0,
+    1,
+    17,
+    3,
+    2
+   ],
+   "cost": 76,
+   "name": "rightmost_16_4",
+   "source": "ty_w16",
+   "target": "ty_w4"
+  },
+  {
+   "cmr": "3dfa7a20198e42d6a7948c8ed8e0d47ec7c0007b3d6866ca15e3da045b8563c7",
+   "code": [
+    0,
+    1,
+    17,
+    3,
+    3
+   ],
+   "cost": 92,
+   "name": "rightmost_32_4",
+   "source": "ty_w32",
+   "target": "ty_w4"
+  },
+  {
+   "cmr": "841bbd652742ddd3adeae43cfed6329f2fd62e6fecd0fd58e3c3fb8b5a0e4dd5",
+   "code": [
+    0,
+    1,
+    17,
+    3,
+    4
+   ],
+   "cost": 70,
+   "name": "rightmost_64_4",
+   "source": "ty_w64",
+   "target": "ty_w4"
+  },
+  {
+   "cmr": "ee769c1cc8a3fdd1838fc9f0490ce70393fd91ba3cbd4abd08649fb9c44311bd",
+   "code": [
+    0,
+    1,
+    17,
+    4,
+    1
+   ],
+   "cost": 69,
+   "name": "rightmost_16_8",
+   "source": "ty_w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "17b58d6e304b1c7e5dbf0c4df6fcc803c008944c7995555b94e1289b2549be99",
+   "code": [
+    0,
+    1,
+    17,
+    4,
+    2
+   ],
+   "cost": 78,
+   "name": "rightmost_32_8",
+   "source": "ty_w32",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "a0a61c7658a18623bf1d011a9792d518fbd024142a904400ecdeea92457a0a81",
+   "code": [
+    0,
+    1,
+    17,
+    4,
+    3
+   ],
+   "cost": 69,
+   "name": "rightmost_64_8",
+   "source": "ty_w64",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "06faa3be678cd6fdd7f3112ebf2c48627afa7875f7068d26a9cc045b2c8f11bc",
+   "code": [
+    0,
+    1,
+    17,
+    5,
+    1
+   ],
+   "cost": 64,
+   "name": "rightmost_32_16",
+   "source": "ty_w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "c64ca9965536f237bc4d166e4aeca56eac2662e63accb98b6e542560f9e538da",
+   "code": [
+    0,
+    1,
+    17,
+    5,
+    2
+   ],
+   "cost": 86,
+   "name": "rightmost_64_16",
+   "source": "ty_w64",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "7d2dff6e3dd504bb0e5703a033586d27d96644c048ab34a45bf535129d501167",
+   "code": [
+    0,
+    1,
+    17,
+    6,
+    1
+   ],
+   "cost": 76,
+   "name": "rightmost_64_32",
+   "source": "ty_w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "dc5a47f8d77765c994cbe86aae44a9c5ff2ebc3810d79cd83bd2c4098c762bf5",
+   "code": [
+    0,
+    1,
+    18,
+    1,
+    3
+   ],
+   "cost": 56,
+   "name": "left_pad_low_1_8",
+   "source": "ty_b",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "4aa40520faed72e6e9be3be6930f1e32b0b182c4327ada94a71f006d149015f9",
+   "code": [
+    0,
+    1,
+    18,
+    1,
+    4
+   ],
+   "cost": 65,
+   "name": "left_pad_low_1_16",
+   "source": "ty_b",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "cfb4753bb9ba3621ba0937825fade643098e385ed68efb16ff58ecf365d7e5e2",
+   "code": [
+    0,
+    1,
+    18,
+    1,
+    5
+   ],
+   "cost": 63,
+   "name": "left_pad_low_1_32",
+   "source": "ty_b",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "e6f1c09b5fe126d0ea86e7bfc0b28e849f8f7efd31064ea4fd1cca071b45db93",
+   "code": [
+    0,
+    1,
+    18,
+    1,
+    6
+   ],
+   "cost": 61,
+   "name": "left_pad_low_1_64",
+   "source": "ty_b",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "ac1a4c9783e4dbed2700eb2952e3062a5a72712f82159861b08e67ef4a71f5f2",
+   "code": [
+    0,
+    1,
+    18,
+    4,
+    1
+   ],
+   "cost": 66,
+   "name": "left_pad_low_8_16",
+   "source": "ty_w8",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "3da5f1a8c97819ae7e10b9364ff84996d0d73e698a49da691f69a273254201cd",
+   "code": [
+    0,
+    1,
+    18,
+    4,
+    2
+   ],
+   "cost": 61,
+   "name": "left_pad_low_8_32",
+   "source": "ty_w8",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "25bc18d49f934072277d3f613bf16c118df197bc92872d2affe417adeaaf1a85",
+   "code": [
+    0,
+    1,
+    18,
+    4,
+    3
+   ],
+   "cost": 112,
+   "name": "left_pad_low_8_64",
+   "source": "ty_w8",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "21537f7d8f97f2203cccb035ef1d46289ee8aa50f0236077d0d0b210700440a1",
+   "code": [
+    0,
+    1,
+    18,
+    5,
+    1
+   ],
+   "cost": 69,
+   "name": "left_pad_low_16_32",
+   "source": "ty_w16",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "6b2ea9630c5dde037aab2bf733219b99c7edc2ecedb9a03adfd169430b08bb9c",
+   "code": [
+    0,
+    1,
+    18,
+    5,
+    2
+   ],
+   "cost": 106,
+   "name": "left_pad_low_16_64",
+   "source": "ty_w16",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "2d88e4d01e0108c0d6880f3ce8482bb0951f2b3fc5df4b1adb184a1bfd1f6465",
+   "code": [
+    0,
+    1,
+    18,
+    6,
+    1
+   ],
+   "cost": 91,
+   "name": "left_pad_low_32_64",
+   "source": "ty_w32",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "6c277c4cd053dd3502dbe0bbc14eb0b36a201abef3b174b0ebfe052018b67e67",
+   "code": [
+    0,
+    1,
+    19,
+    1,
+    3
+   ],
+   "cost": 99,
+   "name": "left_pad_high_1_8",
+   "source": "ty_b",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "93aed6f68750774b2dbf8314cadebe5a415243fbdf7c2eea8b223df3261e3bdb",
+   "code": [
+    0,
+    1,
+    19,
+    1,
+    4
+   ],
+   "cost": 141,
+   "name": "left_pad_high_1_16",
+   "source": "ty_b",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "008298f82fb6cf37e9dc703ea4f949565c2965a7c7f4fa22f55456423408a3ab",
+   "code": [
+    0,
+    1,
+    19,
+    1,
+    5
+   ],
+   "cost": 263,
+   "name": "left_pad_high_1_32",
+   "source": "ty_b",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "2b454ebd791ec7dacedcb86c69d026794a5dc3725261e7dc1650cc888117fc4f",
+   "code": [
+    0,
+    1,
+    19,
+    1,
+    6
+   ],
+   "cost": 422,
+   "name": "left_pad_high_1_64",
+   "source": "ty_b",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "2178dc76c04c79d91815d38c967f34213ffcc6c5f243c9562973f090ca5caefa",
+   "code": [
+    0,
+    1,
+    19,
+    4,
+    1
+   ],
+   "cost": 88,
+   "name": "left_pad_high_8_16",
+   "source": "ty_w8",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "a4e86b53e5d00faf0b3e9d53202af7738dcb8887a18dfee5be34c497698ca6b7",
+   "code": [
+    0,
+    1,
+    19,
+    4,
+    2
+   ],
+   "cost": 103,
+   "name": "left_pad_high_8_32",
+   "source": "ty_w8",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "c843a72c41170f403433c436a39b05cf193c27d8be3530f9b94e42d763003d54",
+   "code": [
+    0,
+    1,
+    19,
+    4,
+    3
+   ],
+   "cost": 136,
+   "name": "left_pad_high_8_64",
+   "source": "ty_w8",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "888c7e0ab0031475c514f9b37c81f45a47314984e5027508ddc5eb8d8d10beb9",
+   "code": [
+    0,
+    1,
+    19,
+    5,
+    1
+   ],
+   "cost": 91,
+   "name": "left_pad_high_16_32",
+   "source": "ty_w16",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "526b3505450136d681a50b4bde4fa612da9d69bd08170ea32d0a2651115072eb",
+   "code": [
+    0,
+    1,
+    19,
+    5,
+    2
+   ],
+   "cost": 110,
+   "name": "left_pad_high_16_64",
+   "source": "ty_w16",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "5d41221cf6158297b06c1957112c0d12f3eb917a2f509a539d5c9b7910219b65",
+   "code": [
+    0,
+    1,
+    19,
+    6,
+    1
+   ],
+   "cost": 93,
+   "name": "left_pad_high_32_64",
+   "source": "ty_w32",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "5a831ca99621517a2b354e5cac38bc3a30c4001f20d25d7797addcac5da86106",
+   "code": [
+    0,
+    1,
+    20,
+    1,
+    3
+   ],
+   "cost": 65,
+   "name": "left_extend_1_8",
+   "source": "ty_b",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "9a48a4778e7c3c285ab65329d1ccc4999d2d194e005bd7946949533d8cba806c",
+   "code": [
+    0,
+    1,
+    20,
+    1,
+    4
+   ],
+   "cost": 67,
+   "name": "left_extend_1_16",
+   "source": "ty_b",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "dab6a533cbcbe8362cf1d5a16ea37cbc7edc7fc8a9428571e171ec6ee44d0800",
+   "code": [
+    0,
+    1,
+    20,
+    1,
+    5
+   ],
+   "cost": 60,
+   "name": "left_extend_1_32",
+   "source": "ty_b",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "110e5c1ef0b469a7638570da944d232e0f28c46151a225357de3e90457a88ea2",
+   "code": [
+    0,
+    1,
+    20,
+    1,
+    6
+   ],
+   "cost": 76,
+   "name": "left_extend_1_64",
+   "source": "ty_b",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "fea1f25a82fdf6f8669cc40fbb8e54a92658bfab94eb082f717ba265b5d844b4",
+   "code": [
+    0,
+    1,
+    20,
+    4,
+    1
+   ],
+   "cost": 88,
+   "name": "left_extend_8_16",
+   "source": "ty_w8",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "09d703ca46f75d051a93d0e8a2af0501a38e848683ef109c1fb4b5be20e6315d",
+   "code": [
+    0,
+    1,
+    20,
+    4,
+    2
+   ],
+   "cost": 90,
+   "name": "left_extend_8_32",
+   "source": "ty_w8",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "d3dafcbdab69a2bb320f8d230cefd09c27a154c51e7e5cd5334eafed19e20df4",
+   "code": [
+    0,
+    1,
+    20,
+    4,
+    3
+   ],
+   "cost": 107,
+   "name": "left_extend_8_64",
+   "source": "ty_w8",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "dcf42b6542f6d41cb7b50e7c772f3c7f6e432232f2ba2079b386a05d7b466add",
+   "code": [
+    0,
+    1,
+    20,
+    5,
+    1
+   ],
+   "cost": 86,
+   "name": "left_extend_16_32",
+   "source": "ty_w16",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "2eee48a92237947c1a517df995f44f1dfef20ddb4e9b530b22d18a0a7fd628aa",
+   "code": [
+    0,
+    1,
+    20,
+    5,
+    2
+   ],
+   "cost": 89,
+   "name": "left_extend_16_64",
+   "source": "ty_w16",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "84fcc69ba1db50dbd5363cf2777957601de2568adf07af4161debb1e5e37310a",
+   "code": [
+    0,
+    1,
+    20,
+    6,
+    1
+   ],
+   "cost": 63,
+   "name": "left_extend_32_64",
+   "source": "ty_w32",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "59d72270ef0e8f770c8d11f31773f9b6e90a4aeceb5bfb3dfe968c4e9dac5fe8",
+   "code": [
+    0,
+    1,
+    21,
+    1,
+    3
+   ],
+   "cost": 68,
+   "name": "right_pad_low_1_8",
+   "source": "ty_b",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "7914c8f22247c2c34b9c84e92d1444aec2e17a0ef586bab2788ee6ef68840d98",
+   "code": [
+    0,
+    1,
+    21,
+    1,
+    4
+   ],
+   "cost": 81,
+   "name": "right_pad_low_1_16",
+   "source": "ty_b",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "31b6ce26e559f76cf366f4806985ecc299550f15d4c3a6729e29d70e39895652",
+   "code": [
+    0,
+    1,
+    21,
+    1,
+    5
+   ],
+   "cost": 75,
+   "name": "right_pad_low_1_32",
+   "source": "ty_b",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "c5524ae6548acd63082d94893e18f9edbb9231e76bb4e11bbff6a7bd16f4b029",
+   "code": [
+    0,
+    1,
+    21,
+    1,
+    6
+   ],
+   "cost": 73,
+   "name": "right_pad_low_1_64",
+   "source": "ty_b",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "aba47a536e1227e122baacf19cfd2823b9b78d79cc06d34c348b14a1a15abd64",
+   "code": [
+    0,
+    1,
+    21,
+    4,
+    1
+   ],
+   "cost": 75,
+   "name": "right_pad_low_8_16",
+   "source": "ty_w8",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "8f80a6c274716b6722041134ea1c68aabf0213298f4e18f8f492dc53808a3174",
+   "code": [
+    0,
+    1,
+    21,
+    4,
+    2
+   ],
+   "cost": 77,
+   "name": "right_pad_low_8_32",
+   "source": "ty_w8",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "d69c85e7b2d7e949436cb1295e4aa70557d75e7cbdec02cca85fbfb13308b210",
+   "code": [
+    0,
+    1,
+    21,
+    4,
+    3
+   ],
+   "cost": 82,
+   "name": "right_pad_low_8_64",
+   "source": "ty_w8",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "7731d560d37592d1a31f7362967ab2e47592aca6e92ab858823792dae5d2db52",
+   "code": [
+    0,
+    1,
+    21,
+    5,
+    1
+   ],
+   "cost": 71,
+   "name": "right_pad_low_16_32",
+   "source": "ty_w16",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "0fe1c0db9d4a2d63e2ba4a33117aadba64514a2b87a7a4e793faacfe6b363447",
+   "code": [
+    0,
+    1,
+    21,
+    5,
+    2
+   ],
+   "cost": 96,
+   "name": "right_pad_low_16_64",
+   "source": "ty_w16",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "d4227d066f18b911d6f5d9bfb9d9f46e9aeadbbefa34d474432a1e789e4886ff",
+   "code": [
+    0,
+    1,
+    21,
+    6,
+    1
+   ],
+   "cost": 80,
+   "name": "right_pad_low_32_64",
+   "source": "ty_w32",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "7103c0fe00f522a2216c4a6be5f7e0eb4d703ca78f9c598f6b3dfde437d80c84",
+   "code": [
+    0,
+    1,
+    22,
+    1,
+    3
+   ],
+   "cost": 107,
+   "name": "right_pad_high_1_8",
+   "source": "ty_b",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "ff1297d878e26e1959bcc7e8aef97ac0b65adc39923ec6505e50f98305733b6c",
+   "code": [
+    0,
+    1,
+    22,
+    1,
+    4
+   ],
+   "cost": 143,
+   "name": "right_pad_high_1_16",
+   "source": "ty_b",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "283f8afb41382d2be18f8a77c314ba1776cb80c8ec36ca12aa67b32bb64ed843",
+   "code": [
+    0,
+    1,
+    22,
+    1,
+    5
+   ],
+   "cost": 223,
+   "name": "right_pad_high_1_32",
+   "source": "ty_b",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "a342352860a3350d79c3e9fc7a4ab3789b8b0297856fd169ca4d7de25f7d7cc4",
+   "code": [
+    0,
+    1,
+    22,
+    1,
+    6
+   ],
+   "cost": 476,
+   "name": "right_pad_high_1_64",
+   "source": "ty_b",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "c0e2fd46f7883b1285a6f1a1db96d93c2548040fcd3f5c23fbb20b5e83037c96",
+   "code": [
+    0,
+    1,
+    22,
+    4,
+    1
+   ],
+   "cost": 89,
+   "name": "right_pad_high_8_16",
+   "source": "ty_w8",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "291e627708520c2ca6aece32a877b77849c4a7a213cb89e1bda7c5c5fe755f73",
+   "code": [
+    0,
+    1,
+    22,
+    4,
+    2
+   ],
+   "cost": 110,
+   "name": "right_pad_high_8_32",
+   "source": "ty_w8",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "6b6fa2372ed25e4a34d4ae172342adbb259be8987600db192ecb8da434b9d88f",
+   "code": [
+    0,
+    1,
+    22,
+    4,
+    3
+   ],
+   "cost": 107,
+   "name": "right_pad_high_8_64",
+   "source": "ty_w8",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "3e4e5e9e71e137a2686343e05ac56316acfc58991cb38db1b3234413f730a142",
+   "code": [
+    0,
+    1,
+    22,
+    5,
+    1
+   ],
+   "cost": 70,
+   "name": "right_pad_high_16_32",
+   "source": "ty_w16",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "de09df9d43ddad2d691204986cf0819d6b8045bca414d80af2162892a9257ead",
+   "code": [
+    0,
+    1,
+    22,
+    5,
+    2
+   ],
+   "cost": 88,
+   "name": "right_pad_high_16_64",
+   "source": "ty_w16",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "5dc9107d4534958ce4422767563a031a380f60d3837148ab3c8cc9c4c7d996a2",
+   "code": [
+    0,
+    1,
+    22,
+    6,
+    1
+   ],
+   "cost": 94,
+   "name": "right_pad_high_32_64",
+   "source": "ty_w32",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "bcb2683a8cb8b8c235faa896a9c069e1b55bb0558e739e70e28914211e3275c8",
+   "code": [
+    0,
+    1,
+    23,
+    4,
+    1
+   ],
+   "cost": 76,
+   "name": "right_extend_8_16",
+   "source": "ty_w8",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "6ddb5548fd583cd2d3586e6b8bf995246b61934f4976446777dd5740b319e462",
+   "code": [
+    0,
+    1,
+    23,
+    4,
+    2
+   ],
+   "cost": 106,
+   "name": "right_extend_8_32",
+   "source": "ty_w8",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "da4f9c21455126820758a2e4b53fceb4523e6e7a2923a1a161fc37892ac8da2a",
+   "code": [
+    0,
+    1,
+    23,
+    4,
+    3
+   ],
+   "cost": 124,
+   "name": "right_extend_8_64",
+   "source": "ty_w8",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "780716d3e8291a51e45ada50558efe411c475c085eec5a28ad9791c312fee2bc",
+   "code": [
+    0,
+    1,
+    23,
+    5,
+    1
+   ],
+   "cost": 74,
+   "name": "right_extend_16_32",
+   "source": "ty_w16",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "c770497e452308ebf52e51b0585e9151e0ffc35086ab772d7241532a1be15e07",
+   "code": [
+    0,
+    1,
+    23,
+    5,
+    2
+   ],
+   "cost": 82,
+   "name": "right_extend_16_64",
+   "source": "ty_w16",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "42b43adc74b5266c91d73df491dcae59738804eb440b23da327530487486b7e8",
+   "code": [
+    0,
+    1,
+    23,
+    6,
+    1
+   ],
+   "cost": 94,
+   "name": "right_extend_32_64",
+   "source": "ty_w32",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "dd9cc1cea74909481ff58f876ff66e0f5d52bf89b0258fa95b320002c32a7915",
+   "code": [
+    0,
+    1,
+    24,
+    3
+   ],
+   "cost": 107,
+   "name": "left_shift_with_8",
+   "source": "ty_pbpw4w8",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "e29107885550450eb727d0cf14e104ae12f83a24e2e2aca3cce433de2f35d7b3",
+   "code": [
+    0,
+    1,
+    24,
+    4
+   ],
+   "cost": 83,
+   "name": "left_shift_with_16",
+   "source": "ty_pbpw4w16",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "f39250c45a1310cc638c788deec5c365b4d176d10efbf4c601cf5eebe0a573e9",
+   "code": [
+    0,
+    1,
+    24,
+    5
+   ],
+   "cost": 95,
+   "name": "left_shift_with_32",
+   "source": "ty_pbpw8w32",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "ad8794cfaef2b7f774fa68d309bbc98dfee58c40400b2eb578a212f438bd07ab",
+   "code": [
+    0,
+    1,
+    24,
+    6
+   ],
+   "cost": 103,
+   "name": "left_shift_with_64",
+   "source": "ty_pbpw8w64",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "fcb5be6507f0ca44be2be1cc3c3cfe3994404b8083bd7602b2102cb1fcfa2c61",
+   "code": [
+    0,
+    1,
+    25,
+    3
+   ],
+   "cost": 103,
+   "name": "right_shift_with_8",
+   "source": "ty_pbpw4w8",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "fd977030e3a25a32e775b8d5e87174a7a9e8731ec36cf1326420ad91502e6e98",
+   "code": [
+    0,
+    1,
+    25,
+    4
+   ],
+   "cost": 105,
+   "name": "right_shift_with_16",
+   "source": "ty_pbpw4w16",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "2829ba021f54077affb66ac6b6dfd3fef38bc41491845a41ce9dd370586c2d04",
+   "code": [
+    0,
+    1,
+    25,
+    5
+   ],
+   "cost": 92,
+   "name": "right_shift_with_32",
+   "source": "ty_pbpw8w32",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "006fa3c54579754786fc64dc32e19a225cc152c94deeb3c6ab2967ddbfc64653",
+   "code": [
+    0,
+    1,
+    25,
+    6
+   ],
+   "cost": 97,
+   "name": "right_shift_with_64",
+   "source": "ty_pbpw8w64",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "ab9d3e9ac39038ad88b103f072254c0ec6e27475e275c245e88cce0d072e6446",
+   "code": [
+    0,
+    1,
+    26,
+    3
+   ],
+   "cost": 91,
+   "name": "left_shift_8",
+   "source": "ty_pw4w8",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "b05360184d0602b581405e32960b31c05219358de89efdf49464723dd625617a",
+   "code": [
+    0,
+    1,
+    26,
+    4
+   ],
+   "cost": 72,
+   "name": "left_shift_16",
+   "source": "ty_pw4w16",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "34bf54f594c2621007f8c78b30fad39672009bb366aace1e5e41ee4d9cc541a8",
+   "code": [
+    0,
+    1,
+    26,
+    5
+   ],
+   "cost": 78,
+   "name": "left_shift_32",
+   "source": "ty_pw8w32",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "5de953f04deaed9047567647a1eb7abe665feccbe7ed10cb7dbe691273c094b0",
+   "code": [
+    0,
+    1,
+    26,
+    6
+   ],
+   "cost": 82,
+   "name": "left_shift_64",
+   "source": "ty_pw8w64",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "a4c3546ff27e56d64e918ab2fa6d00fc2704585b25bde0049d6d8f48d8cf1cd0",
+   "code": [
+    0,
+    1,
+    27,
+    3
+   ],
+   "cost": 88,
+   "name": "right_shift_8",
+   "source": "ty_pw4w8",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "8b5e0feb958130f0508332159e54c2df98af83521acab3084fd4f7c3a2ccea77",
+   "code": [
+    0,
+    1,
+    27,
+    4
+   ],
+   "cost": 84,
+   "name": "right_shift_16",
+   "source": "ty_pw4w16",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "4b1f2580e0850d38e2a1157338052f1c379f9d8157f62d33890af24fd9a7f73e",
+   "code": [
+    0,
+    1,
+    27,
+    5
+   ],
+   "cost": 88,
+   "name": "right_shift_32",
+   "source": "ty_pw8w32",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "91a297d7b58a393bf59025947747c86dd487659cc56fb5a6f6439955129a9563",
+   "code": [
+    0,
+    1,
+    27,
+    6
+   ],
+   "cost": 91,
+   "name": "right_shift_64",
+   "source": "ty_pw8w64",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "9e966e880c6b0c483c90beeed7c5737ca5f3facf85aab3d531ad34bd7b1a9b68",
+   "code": [
+    0,
+    1,
+    28,
+    3
+   ],
+   "cost": 88,
+   "name": "left_rotate_8",
+   "source": "ty_pw4w8",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "88c12337cd754f8380986d86fe3a89e262746653e1badd9cc9b47645fe57195a",
+   "code": [
+    0,
+    1,
+    28,
+    4
+   ],
+   "cost": 77,
+   "name": "left_rotate_16",
+   "source": "ty_pw4w16",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "39816ccd9e9cf1191f065d2eb7a7fb83828d91ec7d9977a1fc70be9b31a468b9",
+   "code": [
+    0,
+    1,
+    28,
+    5
+   ],
+   "cost": 106,
+   "name": "left_rotate_32",
+   "source": "ty_pw8w32",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "8b2355c31e3b614bd4b41c3ecf277424d026766b37bc6c105621f4f6a16f9bdf",
+   "code": [
+    0,
+    1,
+    28,
+    6
+   ],
+   "cost": 98,
+   "name": "left_rotate_64",
+   "source": "ty_pw8w64",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "00c7c26d95a50b5af9349ffe47e1d43f3d761f17a7453c984791e87dc6a311c8",
+   "code": [
+    0,
+    1,
+    29,
+    3
+   ],
+   "cost": 75,
+   "name": "right_rotate_8",
+   "source": "ty_pw4w8",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "e510708247f91b4f0a8a22a446b8137d0d42bee74c8c1edd6d446edb2013b598",
+   "code": [
+    0,
+    1,
+    29,
+    4
+   ],
+   "cost": 99,
+   "name": "right_rotate_16",
+   "source": "ty_pw4w16",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "98915731412922dbc516a7373afc4de64809f83b264bcfca6ae74883dbe104d6",
+   "code": [
+    0,
+    1,
+    29,
+    5
+   ],
+   "cost": 92,
+   "name": "right_rotate_32",
+   "source": "ty_pw8w32",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "9e2fb98adf1029339dbe45a22a54a390ca0986edcea32eacb82ebcc894a2711a",
+   "code": [
+    0,
+    1,
+    29,
+    6
+   ],
+   "cost": 93,
+   "name": "right_rotate_64",
+   "source": "ty_pw8w64",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "ff594e22bfd75813c056e0a234ed12fa8287d1d5316f23902bf079dbcc4f4ea8",
+   "code": [
+    0,
+    2,
+    1,
+    3
+   ],
+   "cost": 62,
+   "name": "one_8",
+   "source": "ty_u",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "3f9f8dd14c46ee02471557929ac2bb6c1aca00521d8afaf0dcd9f2ca7f31e604",
+   "code": [
+    0,
+    2,
+    1,
+    4
+   ],
+   "cost": 60,
+   "name": "one_16",
+   "source": "ty_u",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "478dc39dc3995e2edb7ec674656cae798f52e572926174a668cc97bca448d1cc",
+   "code": [
+    0,
+    2,
+    1,
+    5
+   ],
+   "cost": 59,
+   "name": "one_32",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "a392cefc0da53c65aee612f5c6816ca892fc156d43714876b3a00568e1ba3eba",
+   "code": [
+    0,
+    2,
+    1,
+    6
+   ],
+   "cost": 59,
+   "name": "one_64",
+   "source": "ty_u",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "ed3ba5b79ea45b187a2d43e8ed802de1ed4426596cbe32e757c8511915ffa5cf",
+   "code": [
+    0,
+    2,
+    2,
+    3
+   ],
+   "cost": 127,
+   "name": "full_add_8",
+   "source": "ty_pbw16",
+   "target": "ty_pbw8"
+  },
+  {
+   "cmr": "fc9e5df83bfdb9028c87d139f8583903cb2a07042a73e53481deb52ff1f1f884",
+   "code": [
+    0,
+    2,
+    2,
+    4
+   ],
+   "cost": 121,
+   "name": "full_add_16",
+   "source": "ty_pbw32",
+   "target": "ty_pbw16"
+  },
+  {
+   "cmr": "a7d98d50d045cb906b195e6511879495c851095949a9c01e6039a84b2a5ec909",
+   "code": [
+    0,
+    2,
+    2,
+    5
+   ],
+   "cost": 119,
+   "name": "full_add_32",
+   "source": "ty_pbw64",
+   "target": "ty_pbw32"
+  },
+  {
+   "cmr": "7aecc8c9053bb2fb170c1c972fd4002564e152a06d9f458075e38c7a0698a7f4",
+   "code": [
+    0,
+    2,
+    2,
+    6
+   ],
+   "cost": 121,
+   "name": "full_add_64",
+   "source": "ty_pbw128",
+   "target": "ty_pbw64"
+  },
+  {
+   "cmr": "d7328c0914ee999efa0a6cb26eb40912c215c062e58a981ae6b2e4a80474a1da",
+   "code": [
+    0,
+    2,
+    3,
+    3
+   ],
+   "cost": 112,
+   "name": "add_8",
+   "source": "ty_w16",
+   "target": "ty_pbw8"
+  },
+  {
+   "cmr": "26ae0994ce8b771af7ad2851b83b49a5950536589f67bd855947046029751c0d",
+   "code": [
+    0,
+    2,
+    3,
+    4
+   ],
+   "cost": 108,
+   "name": "add_16",
+   "source": "ty_w32",
+   "target": "ty_pbw16"
+  },
+  {
+   "cmr": "3d7674466ed69e1dbedcd48057a9e6288c222532fbc5048049928cfb77f829d9",
+   "code": [
+    0,
+    2,
+    3,
+    5
+   ],
+   "cost": 117,
+   "name": "add_32",
+   "source": "ty_w64",
+   "target": "ty_pbw32"
+  },
+  {
+   "cmr": "9b56e61eefe2805ca87396bdfb03f5e1b1385f7ac4bff7684026a07cf97fb6f6",
+   "code": [
+    0,
+    2,
+    3,
+    6
+   ],
+   "cost": 109,
+   "name": "add_64",
+   "source": "ty_w128",
+   "target": "ty_pbw64"
+  },
+  {
+   "cmr": "d304ea28a95d496d14b4f2fb5c860372ecf247befde3ea3b2ad67bce99039dbc",
+   "code": [
+    0,
+    2,
+    4,
+    3
+   ],
+   "cost": 72,
+   "name": "full_increment_8",
+   "source": "ty_pbw8",
+   "target": "ty_pbw8"
+  },
+  {
+   "cmr": "81380adaa3a547f1bc4bbb646bda9d9fb7bd4dc1b3a9f3dd220b56a47c2798fb",
+   "code": [
+    0,
+    2,
+    4,
+    4
+   ],
+   "cost": 89,
+   "name": "full_increment_16",
+   "source": "ty_pbw16",
+   "target": "ty_pbw16"
+  },
+  {
+   "cmr": "a760a8449a2ab5dedb4ee51bf5c25a8f06af0666df7fc419b498b90976d698cb",
+   "code": [
+    0,
+    2,
+    4,
+    5
+   ],
+   "cost": 104,
+   "name": "full_increment_32",
+   "source": "ty_pbw32",
+   "target": "ty_pbw32"
+  },
+  {
+   "cmr": "c6af30dd286d6e21c38860ed1e2f212a21b2fd1edeadb5e0fce2e3fd75b7f3c2",
+   "code": [
+    0,
+    2,
+    4,
+    6
+   ],
+   "cost": 99,
+   "name": "full_increment_64",
+   "source": "ty_pbw64",
+   "target": "ty_pbw64"
+  },
+  {
+   "cmr": "0c717e84df67823f5741b3d55dbeb4729c2bd62f5d1def3cabccdd6cb8dcb56c",
+   "code": [
+    0,
+    2,
+    5,
+    3
+   ],
+   "cost": 85,
+   "name": "increment_8",
+   "source": "ty_w8",
+   "target": "ty_pbw8"
+  },
+  {
+   "cmr": "df274888ce4cebdd5708b38dc3dbb19cc2f0364b2463e99cf5aab4f8a23ea58a",
+   "code": [
+    0,
+    2,
+    5,
+    4
+   ],
+   "cost": 69,
+   "name": "increment_16",
+   "source": "ty_w16",
+   "target": "ty_pbw16"
+  },
+  {
+   "cmr": "54f757aea76bc7a39fc43d19b8dd563a6807df0277a56fcb501089ce7d06774c",
+   "code": [
+    0,
+    2,
+    5,
+    5
+   ],
+   "cost": 92,
+   "name": "increment_32",
+   "source": "ty_w32",
+   "target": "ty_pbw32"
+  },
+  {
+   "cmr": "79ed5f7799fb09da510429a20128bed091d8587647071285cdec3a0c95709e5b",
+   "code": [
+    0,
+    2,
+    5,
+    6
+   ],
+   "cost": 87,
+   "name": "increment_64",
+   "source": "ty_w64",
+   "target": "ty_pbw64"
+  },
+  {
+   "cmr": "6885e141ae234c1e2a7e4f235298939036969c950f2cefd459b498ac3dd89220",
+   "code": [
+    0,
+    2,
+    7,
+    3
+   ],
+   "cost": 126,
+   "name": "full_subtract_8",
+   "source": "ty_pbw16",
+   "target": "ty_pbw8"
+  },
+  {
+   "cmr": "1fc88e2329f4aaf12b30513f7a21cf5d8de24b600a19a21741281b4d61aac633",
+   "code": [
+    0,
+    2,
+    7,
+    4
+   ],
+   "cost": 121,
+   "name": "full_subtract_16",
+   "source": "ty_pbw32",
+   "target": "ty_pbw16"
+  },
+  {
+   "cmr": "782705fb42e36a7ef831200c617738d31e13b1d0e7ceed693f13338835b30acb",
+   "code": [
+    0,
+    2,
+    7,
+    5
+   ],
+   "cost": 116,
+   "name": "full_subtract_32",
+   "source": "ty_pbw64",
+   "target": "ty_pbw32"
+  },
+  {
+   "cmr": "b2856a9180231bee3cb89230f75c292af3e75239dbeb396548441e6b5a27e813",
+   "code": [
+    0,
+    2,
+    7,
+    6
+   ],
+   "cost": 98,
+   "name": "full_subtract_64",
+   "source": "ty_pbw128",
+   "target": "ty_pbw64"
+  },
+  {
+   "cmr": "40950b86f6f1f99355dee11f77daf279a0cb6c6d156ae44b7d5d257164b267c5",
+   "code": [
+    0,
+    2,
+    8,
+    3
+   ],
+   "cost": 109,
+   "name": "subtract_8",
+   "source": "ty_w16",
+   "target": "ty_pbw8"
+  },
+  {
+   "cmr": "569e6c6b39e7d812659b67aac08ad15099eead798fd1d42da17ee3f0d4d4492a",
+   "code": [
+    0,
+    2,
+    8,
+    4
+   ],
+   "cost": 113,
+   "name": "subtract_16",
+   "source": "ty_w32",
+   "target": "ty_pbw16"
+  },
+  {
+   "cmr": "19d35e0af1e16514a6dfc29a914187133964c480f660e7eb924ee16dbaa249cb",
+   "code": [
+    0,
+    2,
+    8,
+    5
+   ],
+   "cost": 118,
+   "name": "subtract_32",
+   "source": "ty_w64",
+   "target": "ty_pbw32"
+  },
+  {
+   "cmr": "523e118628bf3ac1a6be5a72bdb1141b89e0e001e402adda8258790003f88ad8",
+   "code": [
+    0,
+    2,
+    8,
+    6
+   ],
+   "cost": 115,
+   "name": "subtract_64",
+   "source": "ty_w128",
+   "target": "ty_pbw64"
+  },
+  {
+   "cmr": "d871c542473f4dd902d31fe3fc9ac0f3319e42e80cae2181ffc85e6c60fb0988",
+   "code": [
+    0,
+    2,
+    9,
+    3
+   ],
+   "cost": 91,
+   "name": "negate_8",
+   "source": "ty_w8",
+   "target": "ty_pbw8"
+  },
+  {
+   "cmr": "f642173b85ef21969d8d9048807e3d4facf3f5f9e59aa5cf0c60f87422ed7c8f",
+   "code": [
+    0,
+    2,
+    9,
+    4
+   ],
+   "cost": 70,
+   "name": "negate_16",
+   "source": "ty_w16",
+   "target": "ty_pbw16"
+  },
+  {
+   "cmr": "549b65ce97c6b334b8ae9456960e365bb284d76d4005e921f489bc3626171b06",
+   "code": [
+    0,
+    2,
+    9,
+    5
+   ],
+   "cost": 85,
+   "name": "negate_32",
+   "source": "ty_w32",
+   "target": "ty_pbw32"
+  },
+  {
+   "cmr": "35acca27ce658579ef1c55ad1abea0050d9366d12209ad13052549c3436491d0",
+   "code": [
+    0,
+    2,
+    9,
+    6
+   ],
+   "cost": 94,
+   "name": "negate_64",
+   "source": "ty_w64",
+   "target": "ty_pbw64"
+  },
+  {
+   "cmr": "7c5e94a9980281821737b1ce73bfda4c79ef649b3d05cc1c00c4a8b64b949bbe",
+   "code": [
+    0,
+    2,
+    10,
+    3
+   ],
+   "cost": 91,
+   "name": "full_decrement_8",
+   "source": "ty_pbw8",
+   "target": "ty_pbw8"
+  },
+  {
+   "cmr": "d4c2edda872c05506f792cf546a89d4d7cffcb1e17f5da6103100e7e73a7737d",
+   "code": [
+    0,
+    2,
+    10,
+    4
+   ],
+   "cost": 92,
+   "name": "full_decrement_16",
+   "source": "ty_pbw16",
+   "target": "ty_pbw16"
+  },
+  {
+   "cmr": "7cc2304d174312102e9b736345c77f771d1f6a9c9e1d1cd8db8cb4613980c8c2",
+   "code": [
+    0,
+    2,
+    10,
+    5
+   ],
+   "cost": 107,
+   "name": "full_decrement_32",
+   "source": "ty_pbw32",
+   "target": "ty_pbw32"
+  },
+  {
+   "cmr": "15c163454bcd754430da5579bbcaad26e57e95c772224b7b83c705f7deb64aa6",
+   "code": [
+    0,
+    2,
+    10,
+    6
+   ],
+   "cost": 81,
+   "name": "full_decrement_64",
+   "source": "ty_pbw64",
+   "target": "ty_pbw64"
+  },
+  {
+   "cmr": "2892ceb3b6ec5325d0c1b9f520425e4b05c2e1f437e0b3f581f41b9d0f7dff4d",
+   "code": [
+    0,
+    2,
+    11,
+    3
+   ],
+   "cost": 79,
+   "name": "decrement_8",
+   "source": "ty_w8",
+   "target": "ty_pbw8"
+  },
+  {
+   "cmr": "e34db11879272b327a3bd034c0f61ef60a2be96fdfe0b2d57ffe39ce714c78fb",
+   "code": [
+    0,
+    2,
+    11,
+    4
+   ],
+   "cost": 85,
+   "name": "decrement_16",
+   "source": "ty_w16",
+   "target": "ty_pbw16"
+  },
+  {
+   "cmr": "019ead5a7305606dc950fb55476d09c17d66f570dab510b90d2a27e2266599cf",
+   "code": [
+    0,
+    2,
+    11,
+    5
+   ],
+   "cost": 91,
+   "name": "decrement_32",
+   "source": "ty_w32",
+   "target": "ty_pbw32"
+  },
+  {
+   "cmr": "34752cf4e1d0a431f017a68bebfab741bbc88affb57cc0b3025ccfdd67622f35",
+   "code": [
+    0,
+    2,
+    11,
+    6
+   ],
+   "cost": 89,
+   "name": "decrement_64",
+   "source": "ty_w64",
+   "target": "ty_pbw64"
+  },
+  {
+   "cmr": "d3d24554c466dd603754524736a71eb235def9b506965e32d56826e19fbad6c1",
+   "code": [
+    0,
+    2,
+    12,
+    3
+   ],
+   "cost": 109,
+   "name": "full_multiply_8",
+   "source": "ty_w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "88470cbf9b4dec37ea05d7b630f2f112547567d34f33d96e5f611bd9da97abb5",
+   "code": [
+    0,
+    2,
+    12,
+    4
+   ],
+   "cost": 112,
+   "name": "full_multiply_16",
+   "source": "ty_w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "28040600a66e1a0c52258520488b94c820c6cf86ca27ae39034dddcab904d1d5",
+   "code": [
+    0,
+    2,
+    12,
+    5
+   ],
+   "cost": 96,
+   "name": "full_multiply_32",
+   "source": "ty_w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "53014f35a8df2091af3ef9b8d16b38b9bc9661bfdbc957333fba2a948c1e8c25",
+   "code": [
+    0,
+    2,
+    12,
+    6
+   ],
+   "cost": 127,
+   "name": "full_multiply_64",
+   "source": "ty_w256",
+   "target": "ty_w128"
+  },
+  {
+   "cmr": "29da13374f7cb308405fe230f899485c500e6e9520c15e8a76e53a92e7ac64d6",
+   "code": [
+    0,
+    2,
+    13,
+    3
+   ],
+   "cost": 93,
+   "name": "multiply_8",
+   "source": "ty_w16",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "46e62abf8e30a7746de0e929f7beeddbde8b269bab08f76e9547108b1c360174",
+   "code": [
+    0,
+    2,
+    13,
+    4
+   ],
+   "cost": 90,
+   "name": "multiply_16",
+   "source": "ty_w32",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "2decdc5b0c6ff63d11f53852e0deed114481355bb6c6ce1546ae9f815bee7750",
+   "code": [
+    0,
+    2,
+    13,
+    5
+   ],
+   "cost": 90,
+   "name": "multiply_32",
+   "source": "ty_w64",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "bfa8626dbf10001de390d997f2ee7b190c24a78cfecb91f5d7c10c3f9ddbb1e6",
+   "code": [
+    0,
+    2,
+    13,
+    6
+   ],
+   "cost": 85,
+   "name": "multiply_64",
+   "source": "ty_w128",
+   "target": "ty_w128"
+  },
+  {
+   "cmr": "b4baa50938108426740d82cf1211e0ed126de3b76b8d259c50ad4b8fcab10ab6",
+   "code": [
+    0,
+    2,
+    14,
+    3
+   ],
+   "cost": 77,
+   "name": "is_zero_8",
+   "source": "ty_w8",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "a25abd9cd2a4070c742ef8deb068292246032b96a517223b128cfc12d215c5ba",
+   "code": [
+    0,
+    2,
+    14,
+    4
+   ],
+   "cost": 75,
+   "name": "is_zero_16",
+   "source": "ty_w16",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "612a480ced6a79da6119546e056b8df9fa95d1124b96d601e1d3ea918cc56069",
+   "code": [
+    0,
+    2,
+    14,
+    5
+   ],
+   "cost": 85,
+   "name": "is_zero_32",
+   "source": "ty_w32",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "18e8e1776ba080ccd3e1d60cb753414536bf70df185f72c9e070796f4c63cc71",
+   "code": [
+    0,
+    2,
+    14,
+    6
+   ],
+   "cost": 80,
+   "name": "is_zero_64",
+   "source": "ty_w64",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "0aba9e576e64d2804c8ac4682bbba5390ebc31a6e3e2650f9219235df4a6ecbb",
+   "code": [
+    0,
+    2,
+    15,
+    3
+   ],
+   "cost": 91,
+   "name": "is_one_8",
+   "source": "ty_w8",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "8435879ccb8644198dcb9a0cd73546d701fdd5a4c44323f563971599c37d16fb",
+   "code": [
+    0,
+    2,
+    15,
+    4
+   ],
+   "cost": 82,
+   "name": "is_one_16",
+   "source": "ty_w16",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "ddfbd9f0a2e67c07dedb89e896b6c4f7d45c5147eed0614e4ce7d08769aff82d",
+   "code": [
+    0,
+    2,
+    15,
+    5
+   ],
+   "cost": 65,
+   "name": "is_one_32",
+   "source": "ty_w32",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "35c525548e48eea0f77b3bf97ab67a1ffe8fb094ede3325e4064b1659c6d0765",
+   "code": [
+    0,
+    2,
+    15,
+    6
+   ],
+   "cost": 83,
+   "name": "is_one_64",
+   "source": "ty_w64",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "0fb72d9f8ee2370aba55663a4899162e40ca5514713efb25e4a89e2a104b34db",
+   "code": [
+    0,
+    2,
+    16,
+    3
+   ],
+   "cost": 109,
+   "name": "le_8",
+   "source": "ty_w16",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "63da727ccb4c6a9d4e000964e763bff934eaafd044287e1268d07ecdfde207e1",
+   "code": [
+    0,
+    2,
+    16,
+    4
+   ],
+   "cost": 112,
+   "name": "le_16",
+   "source": "ty_w32",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "dee29a91656d7ae73df4956fd8a2c6b627aab51c1129f9fe7f6ed3e34792c762",
+   "code": [
+    0,
+    2,
+    16,
+    5
+   ],
+   "cost": 93,
+   "name": "le_32",
+   "source": "ty_w64",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "01c55df7d4465966659ddfc94b36d033242c2ec593cee1212244077566ed015f",
+   "code": [
+    0,
+    2,
+    16,
+    6
+   ],
+   "cost": 93,
+   "name": "le_64",
+   "source": "ty_w128",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "73d0044655c0df45c271a1713ff9b9a43dde56e674d1754e76edb16f949c4fab",
+   "code": [
+    0,
+    2,
+    17,
+    3
+   ],
+   "cost": 107,
+   "name": "lt_8",
+   "source": "ty_w16",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "56a20d55edb44388180544c3ed404145a3b66fd2c4113842f64eaeafbad4bb06",
+   "code": [
+    0,
+    2,
+    17,
+    4
+   ],
+   "cost": 123,
+   "name": "lt_16",
+   "source": "ty_w32",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "cab0dc5b0ecbf6d24816fc2010fc31193663c306968d9cee3b004c0bc184b478",
+   "code": [
+    0,
+    2,
+    17,
+    5
+   ],
+   "cost": 107,
+   "name": "lt_32",
+   "source": "ty_w64",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "47d67e52b27ba78edd075aa270ded007a7a9a68499344f2862f5069049a0cefe",
+   "code": [
+    0,
+    2,
+    17,
+    6
+   ],
+   "cost": 76,
+   "name": "lt_64",
+   "source": "ty_w128",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "6b012ca3185dc005e8942cfbc9f238dcedaf0c0043526447e3ec31cefa6e4064",
+   "code": [
+    0,
+    2,
+    18,
+    3
+   ],
+   "cost": 99,
+   "name": "min_8",
+   "source": "ty_w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "f158f40a860993b4107fb271fb4c8f955ba4542ad1821cd2f13c880ca4bee2e2",
+   "code": [
+    0,
+    2,
+    18,
+    4
+   ],
+   "cost": 97,
+   "name": "min_16",
+   "source": "ty_w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "e5e413dc5de5e22d66f32d8dbf50053ed278e175c0d4b344ebd461beb108e55e",
+   "code": [
+    0,
+    2,
+    18,
+    5
+   ],
+   "cost": 113,
+   "name": "min_32",
+   "source": "ty_w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "43d82f6c6128aa01a997bb17e5e7f501e7be7db9589e566de97a32eae7e7b339",
+   "code": [
+    0,
+    2,
+    18,
+    6
+   ],
+   "cost": 102,
+   "name": "min_64",
+   "source": "ty_w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "6bc10370f3e7a7b92acb1423bbdf0b3d7e3cd0d2dbc705a34d8dc99c910422fb",
+   "code": [
+    0,
+    2,
+    19,
+    3
+   ],
+   "cost": 96,
+   "name": "max_8",
+   "source": "ty_w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "e0114717691ac1a739288fc6ffa1c6507c43e6f1d4c18770ffa166ae839dd533",
+   "code": [
+    0,
+    2,
+    19,
+    4
+   ],
+   "cost": 114,
+   "name": "max_16",
+   "source": "ty_w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "1d723cb389942219ec103485317fa5d87ee15c24b2080f5046650d80308b189d",
+   "code": [
+    0,
+    2,
+    19,
+    5
+   ],
+   "cost": 92,
+   "name": "max_32",
+   "source": "ty_w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "0073ac3c6ea939dcc7eee4ea63dcfd752037355b484f6e7016b300e2d28c07c3",
+   "code": [
+    0,
+    2,
+    19,
+    6
+   ],
+   "cost": 104,
+   "name": "max_64",
+   "source": "ty_w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "a4a0b6310ff0ed4a4c3e03ebc7a91306ef660424bc95a0d3f2fdb71fb6afd8b7",
+   "code": [
+    0,
+    2,
+    20,
+    3
+   ],
+   "cost": 122,
+   "name": "median_8",
+   "source": "ty_pw8w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "2414e3c439659d8aa9d087e1ade77266673d1c8bd4e7501b22ac46a3ff39975d",
+   "code": [
+    0,
+    2,
+    20,
+    4
+   ],
+   "cost": 123,
+   "name": "median_16",
+   "source": "ty_pw16w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "0792356b610b57d0ec199e98535ea9bccce843a5df5dd2408c414886dfd6bd1e",
+   "code": [
+    0,
+    2,
+    20,
+    5
+   ],
+   "cost": 101,
+   "name": "median_32",
+   "source": "ty_pw32w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "0766d89b430ffdf038691b18439cd6fc4929172ea884fdaf166936b38b15fd0c",
+   "code": [
+    0,
+    2,
+    20,
+    6
+   ],
+   "cost": 109,
+   "name": "median_64",
+   "source": "ty_pw64w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "2296b70f600e8a214ad070b2194a677d3051bc1c490183975f2a1d3e0cade378",
+   "code": [
+    0,
+    2,
+    21,
+    6
+   ],
+   "cost": 208,
+   "name": "div_mod_128_64",
+   "source": "ty_pw128w64",
+   "target": "ty_w128"
+  },
+  {
+   "cmr": "48cd501bb2aa2acae014fe208bb9941d07a9bffe1ad6cd3d36fc6b0860f6eba7",
+   "code": [
+    0,
+    2,
+    22,
+    3
+   ],
+   "cost": 128,
+   "name": "div_mod_8",
+   "source": "ty_w16",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "648fab864374846abf4f9d9defe275614d33f4829c36a47ecb53d7bfb605485f",
+   "code": [
+    0,
+    2,
+    22,
+    4
+   ],
+   "cost": 118,
+   "name": "div_mod_16",
+   "source": "ty_w32",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "bd3d4d552d7b347bd8a44e3ee224c846be230ff6e2044ddb97f48e27d20c4225",
+   "code": [
+    0,
+    2,
+    22,
+    5
+   ],
+   "cost": 115,
+   "name": "div_mod_32",
+   "source": "ty_w64",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "fa6bad6a95e2aba4305bfe91cc47acc3d99b92e675e69d3b37bb09133d390d0f",
+   "code": [
+    0,
+    2,
+    22,
+    6
+   ],
+   "cost": 86,
+   "name": "div_mod_64",
+   "source": "ty_w128",
+   "target": "ty_w128"
+  },
+  {
+   "cmr": "2ccfbc7c02bf4d530493bb22867a951d8ae913126687597284e9bbb3e1e7e349",
+   "code": [
+    0,
+    2,
+    23,
+    3
+   ],
+   "cost": 108,
+   "name": "divide_8",
+   "source": "ty_w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "470b01a57c4f9d8f997fcde006191611dda4c98ba2a5f1da134ae4c22d52e920",
+   "code": [
+    0,
+    2,
+    23,
+    4
+   ],
+   "cost": 98,
+   "name": "divide_16",
+   "source": "ty_w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "ab03acd893610c3c6582e7f7fbe5e7562574a7b26646f1c2fdc6e76e445a77a1",
+   "code": [
+    0,
+    2,
+    23,
+    5
+   ],
+   "cost": 100,
+   "name": "divide_32",
+   "source": "ty_w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "ebfc56fbb8a47e73ffabb7ea228ac78437be820eddfa47814ccebd261bd8cfff",
+   "code": [
+    0,
+    2,
+    23,
+    6
+   ],
+   "cost": 101,
+   "name": "divide_64",
+   "source": "ty_w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "5c63c77a1608e2f6a3748c110fbb9a1c569fb4d540f3dd2e4f80e90dd5ea9982",
+   "code": [
+    0,
+    2,
+    24,
+    3
+   ],
+   "cost": 102,
+   "name": "modulo_8",
+   "source": "ty_w16",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "62c179ac84c5750b425f9a1b8f81edaa7f5cf22c19d86b0dcf96dea6bad99b3b",
+   "code": [
+    0,
+    2,
+    24,
+    4
+   ],
+   "cost": 103,
+   "name": "modulo_16",
+   "source": "ty_w32",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "a1f01c106fc36a764e99b23398e21e7c267f889fccebd1487d3de1cc67c32bd9",
+   "code": [
+    0,
+    2,
+    24,
+    5
+   ],
+   "cost": 102,
+   "name": "modulo_32",
+   "source": "ty_w64",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "50c82fd03109c98b7237e91674041964381e6c2ebbe25bf3e0d37a9f060f1502",
+   "code": [
+    0,
+    2,
+    24,
+    6
+   ],
+   "cost": 85,
+   "name": "modulo_64",
+   "source": "ty_w128",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "0b5502ac4f21f230a09ccfaffaac77a7c41b2bf30b1468481e4dfb98b6187a0d",
+   "code": [
+    0,
+    2,
+    25,
+    3
+   ],
+   "cost": 98,
+   "name": "divides_8",
+   "source": "ty_w16",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "5fc3ac384d5f45404156971a768d93bc064bc17c15a37c27019ddeef17046dd4",
+   "code": [
+    0,
+    2,
+    25,
+    4
+   ],
+   "cost": 93,
+   "name": "divides_16",
+   "source": "ty_w32",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "cc45b405246438f765740b4fb0a34dc81b34780198863b0fb186446adfbb09de",
+   "code": [
+    0,
+    2,
+    25,
+    5
+   ],
+   "cost": 87,
+   "name": "divides_32",
+   "source": "ty_w64",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "dc473bfdec30ab98d48cd08884ef4fffef3d4b16ad5c37112a2035b99bb77458",
+   "code": [
+    0,
+    2,
+    25,
+    6
+   ],
+   "cost": 91,
+   "name": "divides_64",
+   "source": "ty_w128",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "0c97a008ade87bb1e0ac06b7d0313023362858ef90ec14ec9cb95f0da964e008",
+   "code": [
+    0,
+    3,
+    1,
+    1
+   ],
+   "cost": 771,
+   "name": "sha_256_block",
+   "source": "ty_pw256w512",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "7389f0025305dce828d4a1fe83743046a367c923f18abf365e391e5b04af1a47",
+   "code": [
+    0,
+    3,
+    1,
+    2
+   ],
+   "cost": 93,
+   "name": "sha_256_iv",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "37066c67ad95249d4ba6e18144ca0a415d9c832aa6b60628e97c967eb1793383",
+   "code": [
+    0,
+    3,
+    1,
+    3,
+    1
+   ],
+   "cost": 642,
+   "name": "sha_256_ctx_8_add_1",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w8",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "8bae3e7e1ed4dcba6e645aa14341bbae0dbb3ae21bb63dc030ca0e447a857ec2",
+   "code": [
+    0,
+    3,
+    1,
+    3,
+    2
+   ],
+   "cost": 661,
+   "name": "sha_256_ctx_8_add_2",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w16",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "d7d745614b37a7e07dce22f64e7b1edfe23beda851f1e76f1a6b028fcc5e9fc0",
+   "code": [
+    0,
+    3,
+    1,
+    3,
+    3
+   ],
+   "cost": 645,
+   "name": "sha_256_ctx_8_add_4",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w32",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "9c988330799a680bfe73d7caa3689fe4e483da4ee6d818587927c7f43392def7",
+   "code": [
+    0,
+    3,
+    1,
+    3,
+    4
+   ],
+   "cost": 674,
+   "name": "sha_256_ctx_8_add_8",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w64",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "8299252040cb39e326a248d5c788f9516d15a2ff4145bb64ad6577ae1a3ef727",
+   "code": [
+    0,
+    3,
+    1,
+    3,
+    5
+   ],
+   "cost": 747,
+   "name": "sha_256_ctx_8_add_16",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w128",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "39239a43a84bac6f2969bfa95bfe6a04fcba8092895939f12a1ce0e26321ec10",
+   "code": [
+    0,
+    3,
+    1,
+    3,
+    6
+   ],
+   "cost": 896,
+   "name": "sha_256_ctx_8_add_32",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w256",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "fdc434ce83dbdce0782aa36d418def7f99af8293afb29e839fe4948f6234f77f",
+   "code": [
+    0,
+    3,
+    1,
+    3,
+    7
+   ],
+   "cost": 1187,
+   "name": "sha_256_ctx_8_add_64",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w512",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "2dcf484c257f67940ca375ba98e83ce0e2a71e16da5051d1bb19fb5f346f154f",
+   "code": [
+    0,
+    3,
+    1,
+    3,
+    8
+   ],
+   "cost": 1779,
+   "name": "sha_256_ctx_8_add_128",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w1Ki",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "44b717e1970999b66b693d8c9d1d3b0605c2b7a6213e6ba56c69af8d7fae1686",
+   "code": [
+    0,
+    3,
+    1,
+    3,
+    9
+   ],
+   "cost": 2912,
+   "name": "sha_256_ctx_8_add_256",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w2Ki",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "be368032d86ebcf213ca45ba6ecab54cb1f2661d403da05906300bc51137aab5",
+   "code": [
+    0,
+    3,
+    1,
+    3,
+    10
+   ],
+   "cost": 5299,
+   "name": "sha_256_ctx_8_add_512",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w4Ki",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "c027e1062996ae94ac3971a2c4fae54997ebf09b9f7da575639be617167f02e3",
+   "code": [
+    0,
+    3,
+    1,
+    4
+   ],
+   "cost": 5060,
+   "name": "sha_256_ctx_8_add_buffer_511",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256pmw2Kipmw1Kipmw512pmw256pmw128pmw64pmw32pmw16mw8",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "cbba1f1d8a97ab4d1fa9686e7aeef066fb5bf290716eae10e70b619996c59594",
+   "code": [
+    0,
+    3,
+    1,
+    5
+   ],
+   "cost": 835,
+   "name": "sha_256_ctx_8_finalize",
+   "source": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "a53c7679e3ae0347d4d79126a7c7e49ac0dec90cdf935799cddb58da8f4496e4",
+   "code": [
+    0,
+    3,
+    1,
+    6
+   ],
+   "cost": 118,
+   "name": "sha_256_ctx_8_init",
+   "source": "ty_u",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "90a3d669b00da795efb2bed8c370c9e3ea0f19c41c7cf23e492e33171a47f5ff",
+   "code": [
+    0,
+    4,
+    1,
+    1
+   ],
+   "cost": 41494,
+   "name": "point_verify_1",
+   "source": "ty_pppw256pbw256w256pbw256",
+   "target": "ty_u"
+  },
+  {
+   "cmr": "13973317d587418ef3063631a6edb0acfa1cbe4983d7574b1b305f9661c048cb",
+   "code": [
+    0,
+    4,
+    2
+   ],
+   "cost": 10861,
+   "name": "decompress",
+   "source": "ty_pbw256",
+   "target": "ty_mw512"
+  },
+  {
+   "cmr": "278313d7ce4ad58911de24ee540d19ecebb62f4ab4a71e2aadd4512b2e4bc2e2",
+   "code": [
+    0,
+    4,
+    3,
+    1
+   ],
+   "cost": 43364,
+   "name": "linear_verify_1",
+   "source": "ty_pppw256w512w256w512",
+   "target": "ty_u"
+  },
+  {
+   "cmr": "6d9f4a870fbf740c220efff307b5ed91a58c5e51a8adfc3b159030f512d39941",
+   "code": [
+    0,
+    4,
+    4,
+    1
+   ],
+   "cost": 84674,
+   "name": "linear_combination_1",
+   "source": "ty_ppw256pw512w256w256",
+   "target": "ty_pw512w256"
+  },
+  {
+   "cmr": "c04543dc85ef11374a930f4a948eb735a6500a1a7158d573123f07217175f318",
+   "code": [
+    0,
+    4,
+    5
+   ],
+   "cost": 72675,
+   "name": "scale",
+   "source": "ty_pw256pw512w256",
+   "target": "ty_pw512w256"
+  },
+  {
+   "cmr": "df44e17d2a559dd0a7034954ab33377778b151f1cd1e4f9fd31b361d34a8d973",
+   "code": [
+    0,
+    4,
+    6
+   ],
+   "cost": 50071,
+   "name": "generate",
+   "source": "ty_w256",
+   "target": "ty_pw512w256"
+  },
+  {
+   "cmr": "88a952db3816e94259a67537fa8fca1a35a907a86f51ede451fd32ec253d9c62",
+   "code": [
+    0,
+    4,
+    7
+   ],
+   "cost": 716,
+   "name": "gej_infinity",
+   "source": "ty_u",
+   "target": "ty_pw512w256"
+  },
+  {
+   "cmr": "5de0976ae7f38b36f0022814966db2baed5c476714944d741a8979c4bcf8be25",
+   "code": [
+    0,
+    4,
+    8
+   ],
+   "cost": 4099,
+   "name": "gej_normalize",
+   "source": "ty_pw512w256",
+   "target": "ty_mw512"
+  },
+  {
+   "cmr": "b32c74cab2c7500b73f8ec0560fe23fc4c21aa66596d7f2acf4967886b76d856",
+   "code": [
+    0,
+    4,
+    9
+   ],
+   "cost": 1381,
+   "name": "gej_negate",
+   "source": "ty_pw512w256",
+   "target": "ty_pw512w256"
+  },
+  {
+   "cmr": "1ed0ced8dd2558e3485f6fc32d69a2405ecaee312dc4dc65e0fd347773f5983d",
+   "code": [
+    0,
+    4,
+    10
+   ],
+   "cost": 945,
+   "name": "ge_negate",
+   "source": "ty_w512",
+   "target": "ty_w512"
+  },
+  {
+   "cmr": "1edd0582e2fcad99b12d506d29b50a63017f676928be511369006e07cb80d982",
+   "code": [
+    0,
+    4,
+    11
+   ],
+   "cost": 1764,
+   "name": "gej_double",
+   "source": "ty_pw512w256",
+   "target": "ty_pw512w256"
+  },
+  {
+   "cmr": "5a1c310349e8ff5c5a61ac3e10123f74e87faba14c78bc83f9e3413687ecf28b",
+   "code": [
+    0,
+    4,
+    12
+   ],
+   "cost": 2897,
+   "name": "gej_add",
+   "source": "ty_ppw512w256pw512w256",
+   "target": "ty_pw512w256"
+  },
+  {
+   "cmr": "78f0871b8173abde718711263b3ac1d922337ed5ed138d294962d65ce559bd92",
+   "code": [
+    0,
+    4,
+    13
+   ],
+   "cost": 2719,
+   "name": "gej_ge_add_ex",
+   "source": "ty_ppw512w256w512",
+   "target": "ty_pw256pw512w256"
+  },
+  {
+   "cmr": "1ea710d56eafee325d2607ddb45ff0170adec2e0ee9bcc68e4b93e1de6ad3568",
+   "code": [
+    0,
+    4,
+    14
+   ],
+   "cost": 2477,
+   "name": "gej_ge_add",
+   "source": "ty_ppw512w256w512",
+   "target": "ty_pw512w256"
+  },
+  {
+   "cmr": "dcfc72a768d5be770f8db278aeafd18e27704c64f8b40fa6fe54ca94727a076e",
+   "code": [
+    0,
+    4,
+    15
+   ],
+   "cost": 1908,
+   "name": "gej_rescale",
+   "source": "ty_ppw512w256w256",
+   "target": "ty_pw512w256"
+  },
+  {
+   "cmr": "2980a735414e4321afeffefa8837edb0a3309a337d59b7bdea921c13056b0428",
+   "code": [
+    0,
+    4,
+    16
+   ],
+   "cost": 666,
+   "name": "gej_is_infinity",
+   "source": "ty_pw512w256",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "027471059487a12ca207f0940594d6cd87fc930a8b5b31434a16a2d67f1d8dd4",
+   "code": [
+    0,
+    4,
+    17
+   ],
+   "cost": 2220,
+   "name": "gej_equiv",
+   "source": "ty_ppw512w256pw512w256",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "ba899a006216d1c93bd5ecbe0080d9078a500a729bbd396a004af51d4ff7d93a",
+   "code": [
+    0,
+    4,
+    18
+   ],
+   "cost": 1765,
+   "name": "gej_ge_equiv",
+   "source": "ty_ppw512w256w512",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "52cc214709c0d9fca9db1d09cc807c75cf5a6313ca540a772d4ea9921f37e624",
+   "code": [
+    0,
+    4,
+    19
+   ],
+   "cost": 1047,
+   "name": "gej_x_equiv",
+   "source": "ty_pw256pw512w256",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "fe0106afb9d9e24fd4dbe54511fe272f4dcb307a0ea56d591ceb93ab4bf88745",
+   "code": [
+    0,
+    4,
+    20
+   ],
+   "cost": 3651,
+   "name": "gej_y_is_odd",
+   "source": "ty_pw512w256",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "0187e1e5ef7634a5f016124d4feb5a93dde6aa78176cda48b165a9aa8e0449f2",
+   "code": [
+    0,
+    4,
+    21
+   ],
+   "cost": 1016,
+   "name": "gej_is_on_curve",
+   "source": "ty_pw512w256",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "69f0e7a0c5fff87084ed6925f8db762e419e057b96834dce9699b0b009423059",
+   "code": [
+    0,
+    4,
+    22
+   ],
+   "cost": 642,
+   "name": "ge_is_on_curve",
+   "source": "ty_w512",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "a061e19d75c325a26d565aad7e3f9ae26b222f25e802174f6bacd511277aeaa5",
+   "code": [
+    0,
+    4,
+    23
+   ],
+   "cost": 472,
+   "name": "scalar_normalize",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "0705acdfb86640000e3d3bad509a14a78c171f61edc08423b042b94748439cf8",
+   "code": [
+    0,
+    4,
+    24
+   ],
+   "cost": 490,
+   "name": "scalar_negate",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "34baa40b2e0aa8cb7e97c73e3ed3b365a15b7c3f7661fb19715ec605c1149d11",
+   "code": [
+    0,
+    4,
+    25
+   ],
+   "cost": 739,
+   "name": "scalar_add",
+   "source": "ty_w512",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "49f734a2659ca0ab7c9e67fcfc3c0d72af0f917c9edcb9929d177a0f0de89d59",
+   "code": [
+    0,
+    4,
+    26
+   ],
+   "cost": 575,
+   "name": "scalar_square",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "b2bcc390d637b9e03fbfc42fff71d22e7200f69329cef7169e68a8c71a7f0a4b",
+   "code": [
+    0,
+    4,
+    27
+   ],
+   "cost": 774,
+   "name": "scalar_multiply",
+   "source": "ty_w512",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "89d5855c5f85c0035d27b0c09e20330b001c684b5986abced8360cd39b08c4e1",
+   "code": [
+    0,
+    4,
+    28
+   ],
+   "cost": 557,
+   "name": "scalar_multiply_lambda",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "6231bdab73ca34ea7e837daad692ede5babfae09b5756d2ab36c5a36475a6589",
+   "code": [
+    0,
+    4,
+    29
+   ],
+   "cost": 3193,
+   "name": "scalar_invert",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "f75eda06ce6af09fae37db4e6225e6a8ac86a23637627d626409190ff3b39d90",
+   "code": [
+    0,
+    4,
+    30
+   ],
+   "cost": 271,
+   "name": "scalar_is_zero",
+   "source": "ty_w256",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "c51beffa215e9cde8e933bb94680bae012c4daab3d04b6cbf0733fd735733538",
+   "code": [
+    0,
+    4,
+    35
+   ],
+   "cost": 521,
+   "name": "fe_normalize",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "3b0d7b5c2e6c3aeb5e00085b9d30585aff054e325a998361113bfd2328c008f6",
+   "code": [
+    0,
+    4,
+    36
+   ],
+   "cost": 531,
+   "name": "fe_negate",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "b0593e187ee7333c47a05467df66d5820a6f5bef914a4b76e5d163314b5ef20e",
+   "code": [
+    0,
+    4,
+    37
+   ],
+   "cost": 755,
+   "name": "fe_add",
+   "source": "ty_w512",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "5a6e7b2eac73f4e44dfa28fb86bb117b65606f2874d565c9799c63e0fe692b1a",
+   "code": [
+    0,
+    4,
+    38
+   ],
+   "cost": 556,
+   "name": "fe_square",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "5669929b5f31fa3d02c5839dd06354cd171635f3a0727f322abfc994ba6290de",
+   "code": [
+    0,
+    4,
+    39
+   ],
+   "cost": 808,
+   "name": "fe_multiply",
+   "source": "ty_w512",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "7a7813450d82e935690f433e65df707a4dd17534a00ddd40dd85e3e3f78402c3",
+   "code": [
+    0,
+    4,
+    40
+   ],
+   "cost": 579,
+   "name": "fe_multiply_beta",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "343e9c90f128506056b548d2ed5e223c81f5b06a1ed86b7cd9354057aa595102",
+   "code": [
+    0,
+    4,
+    41
+   ],
+   "cost": 3175,
+   "name": "fe_invert",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "e00142ea03094a304ac82bc1e2d2dc71fb064ed082856735b14ff2c7faf036f0",
+   "code": [
+    0,
+    4,
+    42
+   ],
+   "cost": 10275,
+   "name": "fe_square_root",
+   "source": "ty_w256",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "28ff41699a881aafb7a976c0c576353f7fe54463b6aa754cf2c6329af2650e3b",
+   "code": [
+    0,
+    4,
+    43
+   ],
+   "cost": 268,
+   "name": "fe_is_zero",
+   "source": "ty_w256",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "dcf0375d20818a99f723f8123cbd051a3878a42824b3740f6821a5fa123f14c7",
+   "code": [
+    0,
+    4,
+    44
+   ],
+   "cost": 290,
+   "name": "fe_is_odd",
+   "source": "ty_w256",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "76f7ca1db944ee315ed362fee0673c5894f8853b446070901b857901f9499d9b",
+   "code": [
+    0,
+    4,
+    46
+   ],
+   "cost": 68094,
+   "name": "hash_to_curve",
+   "source": "ty_w256",
+   "target": "ty_w512"
+  },
+  {
+   "cmr": "abf70be00b30f577f987cb50488996ba3596dbf9c1e844a8b1b8b710853b65eb",
+   "code": [
+    0,
+    4,
+    47
+   ],
+   "cost": 32120,
+   "name": "swu",
+   "source": "ty_w256",
+   "target": "ty_w512"
+  },
+  {
+   "cmr": "b58015546d2852665dd21bf11266267020fa5e275001dd4618fa415625952e68",
+   "code": [
+    0,
+    5,
+    1
+   ],
+   "cost": 50000,
+   "name": "check_sig_verify",
+   "source": "ty_ppw256w512w512",
+   "target": "ty_u"
+  },
+  {
+   "cmr": "c9c45a8aec8659143bfe2af6ead48d4e0542453acae84b9bbb97656b670bdfdd",
+   "code": [
+    0,
+    5,
+    2
+   ],
+   "cost": 49087,
+   "name": "bip_0340_verify",
+   "source": "ty_w1Ki",
+   "target": "ty_u"
+  },
+  {
+   "cmr": "3d3836fd3085c1fbac6cd5fa0dbf4a3fb255459317a266d6d6f7382bb05f07ad",
+   "code": [
+    0,
+    7,
+    1
+   ],
+   "cost": 97,
+   "name": "parse_lock",
+   "source": "ty_w32",
+   "target": "ty_sw32w32"
+  },
+  {
+   "cmr": "74f35c019ef514b70ab008bf2a126de7e00f6e3ccd285d51dbd3ac71bea9c88d",
+   "code": [
+    0,
+    7,
+    2
+   ],
+   "cost": 116,
+   "name": "parse_sequence",
+   "source": "ty_w32",
+   "target": "ty_msw16w16"
+  },
+  {
+   "cmr": "6c67e5c10735305ee7deb59a6c6ac2effcab4ff7bb479ea70081606e60484ca7",
+   "code": [
+    0,
+    7,
+    3
+   ],
+   "cost": 1178,
+   "name": "tapdata_init",
+   "source": "ty_u",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "6ac53d3f93b8caf3ea8534ae612abd32325d2b0fec17de36af0f71aa978f7cde",
+   "code": [
+    1,
+    1,
+    1
+   ],
+   "cost": 133,
+   "name": "sig_all_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "c36102aeda8bcf62a85e714b18e4c50cd417ffbf86d73734e02cbfcb5313fccf",
+   "code": [
+    1,
+    1,
+    2
+   ],
+   "cost": 143,
+   "name": "tx_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "7227077193ec17418ebf7877afdc7097bd5eed57e826df6605c648691d003403",
+   "code": [
+    1,
+    1,
+    3
+   ],
+   "cost": 162,
+   "name": "tap_env_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "95b3511aea00d043a4e028b25a171c742ec2ff7ad3a7df2f1f6edad08bad2b69",
+   "code": [
+    1,
+    1,
+    4
+   ],
+   "cost": 135,
+   "name": "outputs_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "523cd71c5789882f8375a5a54560def8463d1c51e56b7e112693e77b844f4740",
+   "code": [
+    1,
+    1,
+    5
+   ],
+   "cost": 154,
+   "name": "inputs_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "58659f3f7e0130c4fc916f49bc32eaa0883acb9022fcad5e7805839a99e50cf9",
+   "code": [
+    1,
+    1,
+    6
+   ],
+   "cost": 141,
+   "name": "issuances_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "9c48ab31c050ed065aed516866c16c1b96c195ea8e18b024bfc0b8175849f04e",
+   "code": [
+    1,
+    1,
+    7
+   ],
+   "cost": 140,
+   "name": "input_utxos_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "7cb17f8fc7a1ae4efce30a1454e52f8585213cd0f367a127ac27bb9766ea9eee",
+   "code": [
+    1,
+    1,
+    8
+   ],
+   "cost": 2849,
+   "name": "output_hash",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "40236963e10ef8ad9cb6e0a7c79ac8660d2fc1a57feff88515a7852791b186cb",
+   "code": [
+    1,
+    1,
+    9
+   ],
+   "cost": 140,
+   "name": "output_amounts_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "21333ac958a4ebfd5eab7956db73ed03269426af8d7d2498de57eef68704fb0a",
+   "code": [
+    1,
+    1,
+    10
+   ],
+   "cost": 142,
+   "name": "output_scripts_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "50f18766de9828db0a8c41d7beb840f77bc6e121ff123d5496f1ea0d6a78b83a",
+   "code": [
+    1,
+    1,
+    11
+   ],
+   "cost": 151,
+   "name": "output_nonces_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "0d7d8ac97af9539abba64d8104d17e970854677c27461d25df21a7f6b662081e",
+   "code": [
+    1,
+    1,
+    12
+   ],
+   "cost": 136,
+   "name": "output_range_proofs_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "3630b5208302641bf19c4bf5ca047ac3eb7af54d5d3f5bf8f1d41312499d6384",
+   "code": [
+    1,
+    1,
+    13
+   ],
+   "cost": 138,
+   "name": "output_surjection_proofs_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "3309bb46b3158d23124f8cedaaa1ed3b09a8aefe81212e11335523b6b207c544",
+   "code": [
+    1,
+    1,
+    14
+   ],
+   "cost": 965,
+   "name": "input_hash",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "140a2baead083baac806128ab649e52bbd3c6456700cbcfc6dbb2959173a4df2",
+   "code": [
+    1,
+    1,
+    15
+   ],
+   "cost": 142,
+   "name": "input_outpoints_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "c888c873302b92b00f206852c9eaef000b40109a53dd686a53f11db5074d9937",
+   "code": [
+    1,
+    1,
+    16
+   ],
+   "cost": 142,
+   "name": "input_sequences_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "ded1522efa5a2b376173e440de227ad0c92be2edce7c23b51480e50a77fc564b",
+   "code": [
+    1,
+    1,
+    17
+   ],
+   "cost": 155,
+   "name": "input_annexes_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "6c7481420124b6645d32ff9b454a1c92c67186410e23cf609915df9072120fc6",
+   "code": [
+    1,
+    1,
+    18
+   ],
+   "cost": 138,
+   "name": "input_script_sigs_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "6e9f8ae8c45bfb7e4e0cf2d00f66832b479de7582cdbc851d0b3230fdfbbb78d",
+   "code": [
+    1,
+    1,
+    19
+   ],
+   "cost": 3738,
+   "name": "issuance_hash",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "70f11c3b3b5d1657d3b7c7eeec850c30a32ea96aa36426fa30ebf5499851a880",
+   "code": [
+    1,
+    1,
+    20
+   ],
+   "cost": 139,
+   "name": "issuance_asset_amounts_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "94b5a4595b674dbfc49c4e8ea1a9abc93ed2f7707c4212a32b5b86ac1318c9de",
+   "code": [
+    1,
+    1,
+    21
+   ],
+   "cost": 138,
+   "name": "issuance_token_amounts_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "7e97f519534831c77acf73a20fd53cb31d1d156c9acbbf873d1492d60d1367d8",
+   "code": [
+    1,
+    1,
+    22
+   ],
+   "cost": 129,
+   "name": "issuance_range_proofs_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "bfb6a93444e2a0b3fb7c13d1589a787b66e84b69b6274cea20ad9999eb8ca67c",
+   "code": [
+    1,
+    1,
+    23
+   ],
+   "cost": 129,
+   "name": "issuance_blinding_entropy_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "8503d0526ba95a8fba8ca1351c7991c2a386b72fa81431eadbab62cc1f5dc518",
+   "code": [
+    1,
+    1,
+    24
+   ],
+   "cost": 1996,
+   "name": "input_utxo_hash",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "2b4df47e758ffe88e9cd5d396df3d7f9ec2fbd5a5395a6d8c1ab704400c64f70",
+   "code": [
+    1,
+    1,
+    25
+   ],
+   "cost": 140,
+   "name": "input_amounts_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "dc13519e753e58753c70988541ad8a0bb5888d0846e35e4d4273f65685322ae9",
+   "code": [
+    1,
+    1,
+    26
+   ],
+   "cost": 137,
+   "name": "input_scripts_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "d45a661fc9100e2ea9df789ca2346da842717ef6a8c824184f2da8c7fb016203",
+   "code": [
+    1,
+    1,
+    27
+   ],
+   "cost": 136,
+   "name": "tapleaf_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "9da906e3ec086065be144136b51620b66ddf4d713857354eba3b97c77585f443",
+   "code": [
+    1,
+    1,
+    28
+   ],
+   "cost": 143,
+   "name": "tappath_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "8d2a5aa06e98c41b30fd0703e5e54c86b42bee33bc89cb6093cdb09405a72d9d",
+   "code": [
+    1,
+    1,
+    29
+   ],
+   "cost": 319,
+   "name": "outpoint_hash",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256pmw256pw256w32",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "a864d1f1f83950b63196fe88baec2e4228953230be45c88c4e0b99178b338f07",
+   "code": [
+    1,
+    1,
+    30
+   ],
+   "cost": 308,
+   "name": "asset_amount_hash",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256pspbw256w256spbw256w64",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "fb1e0344dcdaf9db91b987e8f96610679f05deb206b401057502a484aa87f8bf",
+   "code": [
+    1,
+    1,
+    31
+   ],
+   "cost": 317,
+   "name": "nonce_hash",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256mspbw256w256",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "eba1b7fb2ea8d57af3b6273e5182fb99db1708b2d0afb9c6ad0358cc3f647dc8",
+   "code": [
+    1,
+    1,
+    32
+   ],
+   "cost": 241,
+   "name": "annex_hash",
+   "source": "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256mw256",
+   "target": "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256"
+  },
+  {
+   "cmr": "736e9fcefb5b873e09f2681e74e49f5a1056f90af52ab3ec5b197727d39834be",
+   "code": [
+    1,
+    1,
+    33
+   ],
+   "cost": 1843,
+   "name": "build_tapleaf_simplicity",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "cbecf9bce172c50f585951dff0e0523db109e57025ec37de2c3a74d4a673f225",
+   "code": [
+    1,
+    1,
+    34
+   ],
+   "cost": 2563,
+   "name": "build_tapbranch",
+   "source": "ty_w512",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "38741f80a2bf10f8f8723077c6741cbeae2dcac857901b813725806f21898ee3",
+   "code": [
+    1,
+    1,
+    35
+   ],
+   "cost": 92813,
+   "name": "build_taptweak",
+   "source": "ty_w512",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "9e7898d037627134d2bd70c7fca9cba45eaf267d4d09ad50a9ef717a8f2749db",
+   "code": [
+    1,
+    2,
+    1
+   ],
+   "cost": 77,
+   "name": "check_lock_height",
+   "source": "ty_w32",
+   "target": "ty_u"
+  },
+  {
+   "cmr": "68673d12e2732faa1d39e2136b1406afa098a84c96e8d60502a2dd61c59570bb",
+   "code": [
+    1,
+    2,
+    2
+   ],
+   "cost": 93,
+   "name": "check_lock_time",
+   "source": "ty_w32",
+   "target": "ty_u"
+  },
+  {
+   "cmr": "7f78c7a77a25ada223267d239a5922f764b8ac0c2fcef68eb93c0d92da4af515",
+   "code": [
+    1,
+    2,
+    3
+   ],
+   "cost": 105,
+   "name": "broken_do_not_use_check_lock_distance",
+   "source": "ty_w16",
+   "target": "ty_u"
+  },
+  {
+   "cmr": "73dac8e25d87eaf382c2a77206ad38b9384361e7d0dc87c0fa7af7ea524597b7",
+   "code": [
+    1,
+    2,
+    4
+   ],
+   "cost": 102,
+   "name": "broken_do_not_use_check_lock_duration",
+   "source": "ty_w16",
+   "target": "ty_u"
+  },
+  {
+   "cmr": "c20257f8e76ecd0ae7ad634f5dfa68ae9a5eded0e2eebe4ee52cb47acfb0264c",
+   "code": [
+    1,
+    2,
+    5
+   ],
+   "cost": 80,
+   "name": "tx_lock_height",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "3ee1900542d01efd4e9a01d4efb1f9dd992ced35b7a752f83da593381538dea4",
+   "code": [
+    1,
+    2,
+    6
+   ],
+   "cost": 80,
+   "name": "tx_lock_time",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "4c7773b818cb7ee5f54f925aad015677a043a72f316a187cc28c696cfcb90807",
+   "code": [
+    1,
+    2,
+    7
+   ],
+   "cost": 91,
+   "name": "broken_do_not_use_tx_lock_distance",
+   "source": "ty_u",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "cc9c64c8b6eb4bf09694af5a35d957a405e66c1b35224ed675878918452440b2",
+   "code": [
+    1,
+    2,
+    8
+   ],
+   "cost": 84,
+   "name": "broken_do_not_use_tx_lock_duration",
+   "source": "ty_u",
+   "target": "ty_w16"
+  },
+  {
+   "cmr": "8b3145722470a07de90a28ba89f3f8864261009654ce866cd8eaf76c5d8626eb",
+   "code": [
+    1,
+    2,
+    9
+   ],
+   "cost": 71,
+   "name": "tx_is_final",
+   "source": "ty_u",
+   "target": "ty_b"
+  },
+  {
+   "cmr": "5c646312c169c68027979e1bc326c5dc95e5c5168d00d98e9d504a7cde21d768",
+   "code": [
+    1,
+    3,
+    1
+   ],
+   "cost": 91,
+   "name": "issuance",
+   "source": "ty_w32",
+   "target": "ty_mmb"
+  },
+  {
+   "cmr": "690bf918e1527756cfbbf51c831362143756d52d04e1294f1264950c6267e5c9",
+   "code": [
+    1,
+    3,
+    2
+   ],
+   "cost": 151,
+   "name": "issuance_asset",
+   "source": "ty_w32",
+   "target": "ty_mmw256"
+  },
+  {
+   "cmr": "bc2cb7e964b2a2aed79b75c5f4408fe84a6dc9b9e8cd2c694d57c5f9b61205b9",
+   "code": [
+    1,
+    3,
+    3
+   ],
+   "cost": 149,
+   "name": "issuance_token",
+   "source": "ty_w32",
+   "target": "ty_mmw256"
+  },
+  {
+   "cmr": "6ddf99f28c70198d65417a836074f1b9b610f21f5119fd550f60b6f8e995bbf3",
+   "code": [
+    1,
+    3,
+    4
+   ],
+   "cost": 153,
+   "name": "issuance_entropy",
+   "source": "ty_w32",
+   "target": "ty_mmw256"
+  },
+  {
+   "cmr": "a6e7c434aee5a7330c1fc246f71dcf051ce54bdee7b8e63957be18c2d751c653",
+   "code": [
+    1,
+    3,
+    5
+   ],
+   "cost": 2095,
+   "name": "calculate_issuance_entropy",
+   "source": "ty_ppw256w32w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "676f988e547251e7a09eede1920a9c5d35e75759e6d8d49b580ceb3e146bcf7e",
+   "code": [
+    1,
+    3,
+    6
+   ],
+   "cost": 807,
+   "name": "calculate_asset",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "875228020b456c998aad3ac5c4836f719445dcbe6bd274e8ca145d82797e1b92",
+   "code": [
+    1,
+    3,
+    7
+   ],
+   "cost": 771,
+   "name": "calculate_explicit_token",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "8e4029056074339840c0e7009b66f382bb98d7dde719dd2c9f2fd3acd9325ac6",
+   "code": [
+    1,
+    3,
+    8
+   ],
+   "cost": 707,
+   "name": "calculate_confidential_token",
+   "source": "ty_w256",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "2af7f73ae3fbbfa2d23a8774e6e3ca093254da2fd2a9f397a6ae0a30bb48f0d7",
+   "code": [
+    1,
+    3,
+    9
+   ],
+   "cost": 145,
+   "name": "lbtc_asset",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "ec15f59c524d941469811954654f635830ecd7de517662b25ca4e8d05c2cce89",
+   "code": [
+    1,
+    4,
+    1
+   ],
+   "cost": 136,
+   "name": "script_cmr",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "9b742e471b0e591a972b0d4421f9c9659397f5daba2c14dac62c4a339cc3e7ec",
+   "code": [
+    1,
+    4,
+    2
+   ],
+   "cost": 152,
+   "name": "internal_key",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "15e1051ff23f851c19131f0de6edc4882376a25790dbd9102824aa22a889ae84",
+   "code": [
+    1,
+    4,
+    3
+   ],
+   "cost": 88,
+   "name": "current_index",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "b2288ebaadcbcfce1c631964c86b127d6f91dc657c59a7fb453e9111d87481f5",
+   "code": [
+    1,
+    4,
+    4
+   ],
+   "cost": 86,
+   "name": "num_inputs",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "267d41654493903e0257751ae6d42d9ce1bb92246d0ef767c337b0c32b1972fd",
+   "code": [
+    1,
+    4,
+    5
+   ],
+   "cost": 79,
+   "name": "num_outputs",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "a16897c5db4927c6cb07b165bd2cc38b36a602686c74a19034aa3787ac582a0b",
+   "code": [
+    1,
+    4,
+    6
+   ],
+   "cost": 85,
+   "name": "lock_time",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "575a49bab21ffee8e5bd00edce32406104a05ddef5fc31a1a645b129548c8f3e",
+   "code": [
+    1,
+    4,
+    7
+   ],
+   "cost": 170,
+   "name": "output_asset",
+   "source": "ty_w32",
+   "target": "ty_mspbw256w256"
+  },
+  {
+   "cmr": "55e413992169408e338e11a8d7be602b3ec9511e7eb691df32d9797a6395a1a1",
+   "code": [
+    1,
+    4,
+    8
+   ],
+   "cost": 298,
+   "name": "output_amount",
+   "source": "ty_w32",
+   "target": "ty_mpspbw256w256spbw256w64"
+  },
+  {
+   "cmr": "7175fd99a2baa1c3afaaf7fabdaa67c2c827483bc8a0b97650cb7942ea295a18",
+   "code": [
+    1,
+    4,
+    9
+   ],
+   "cost": 196,
+   "name": "output_nonce",
+   "source": "ty_w32",
+   "target": "ty_mmspbw256w256"
+  },
+  {
+   "cmr": "2f5139266f143a33e1668e594f43e8d1394407e3a9b8b802b39a5e1edc54e851",
+   "code": [
+    1,
+    4,
+    10
+   ],
+   "cost": 151,
+   "name": "output_script_hash",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "38a5a7e861b3b36cce683a772db0c8628b7fd3b4cf8e7bce70758fa6f6f147bf",
+   "code": [
+    1,
+    4,
+    11
+   ],
+   "cost": 87,
+   "name": "output_null_datum",
+   "source": "ty_w64",
+   "target": "ty_mmspw2w256sbw4"
+  },
+  {
+   "cmr": "9fbbe8aebdedd577ae466280a99b67b7343287ef340692534a00980315e51772",
+   "code": [
+    1,
+    4,
+    12
+   ],
+   "cost": 92,
+   "name": "output_is_fee",
+   "source": "ty_w32",
+   "target": "ty_mb"
+  },
+  {
+   "cmr": "091660081d52c33f17a956bddac62aa2d2ed928f8cffef4cf8dbb697b153aa65",
+   "code": [
+    1,
+    4,
+    13
+   ],
+   "cost": 151,
+   "name": "output_surjection_proof",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "6ff9ef3dac504310dfbc60561d2addeb44932f777e7f13adf0774eb6b14df966",
+   "code": [
+    1,
+    4,
+    14
+   ],
+   "cost": 154,
+   "name": "output_range_proof",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "4eba3f22bac0a465e4d08a9ac40518ef972c2e8612090a51e3203fcbd2f4edbe",
+   "code": [
+    1,
+    4,
+    15
+   ],
+   "cost": 230,
+   "name": "total_fee",
+   "source": "ty_w256",
+   "target": "ty_w64"
+  },
+  {
+   "cmr": "369ad5f6d760481cb353a9bacf900ff162b76040c07ad0a83e52fccef1295790",
+   "code": [
+    1,
+    4,
+    16
+   ],
+   "cost": 147,
+   "name": "current_pegin",
+   "source": "ty_u",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "a1ec909c81e508e86e1361ba82e5fb47a2c76bffba7321a6fc13cb12af7f697c",
+   "code": [
+    1,
+    4,
+    17
+   ],
+   "cost": 156,
+   "name": "current_prev_outpoint",
+   "source": "ty_u",
+   "target": "ty_pw256w32"
+  },
+  {
+   "cmr": "03c84459a5ecdfdb46e3d38ecb79ff22243fdcf70d80da1ba45699e7008eecfe",
+   "code": [
+    1,
+    4,
+    18
+   ],
+   "cost": 171,
+   "name": "current_asset",
+   "source": "ty_u",
+   "target": "ty_spbw256w256"
+  },
+  {
+   "cmr": "9e7bc96d06c1f4a4d2bd4333d55643cba6863d3a338e31dc0d1795584156ea69",
+   "code": [
+    1,
+    4,
+    19
+   ],
+   "cost": 225,
+   "name": "current_amount",
+   "source": "ty_u",
+   "target": "ty_pspbw256w256spbw256w64"
+  },
+  {
+   "cmr": "bfaf858443cec8337e37839dc41135027184580c892157ce730418c08d5ed838",
+   "code": [
+    1,
+    4,
+    20
+   ],
+   "cost": 134,
+   "name": "current_script_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "0f4224f9aa8644f5c0f7910f1739041aec8e7af77b5f38cfdca0fdf48267a6c3",
+   "code": [
+    1,
+    4,
+    21
+   ],
+   "cost": 89,
+   "name": "current_sequence",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "5f68bdafd417febb10dee16b1d47c21fa97efc919157c7f7bc54a61dc4f9f7d6",
+   "code": [
+    1,
+    4,
+    22
+   ],
+   "cost": 79,
+   "name": "current_annex_hash",
+   "source": "ty_u",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "8baa9df854fe33eeea66195c97ce18ed701e107eea7e02fb2603b2c121575066",
+   "code": [
+    1,
+    4,
+    23
+   ],
+   "cost": 139,
+   "name": "current_script_sig_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "b71550c8f62e7aacff13e8d3c0ae054ef036409d76c06579c026ad68a1b561f8",
+   "code": [
+    1,
+    4,
+    24
+   ],
+   "cost": 94,
+   "name": "current_reissuance_blinding",
+   "source": "ty_u",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "237815675e9e9cf4d8548560c761e3ba7f64dcf25c99521be9d857e4ea41d868",
+   "code": [
+    1,
+    4,
+    25
+   ],
+   "cost": 145,
+   "name": "current_new_issuance_contract",
+   "source": "ty_u",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "8b2715327a0ac6b0d18a2e51fbda46c4b118ee0637d114ae3e58a23b45d67ff8",
+   "code": [
+    1,
+    4,
+    26
+   ],
+   "cost": 85,
+   "name": "current_reissuance_entropy",
+   "source": "ty_u",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "dc410ec69946f08b9c4a40cf38819cbb014e98fce0a9b196514557477fe1c2a7",
+   "code": [
+    1,
+    4,
+    27
+   ],
+   "cost": 165,
+   "name": "current_issuance_asset_amount",
+   "source": "ty_u",
+   "target": "ty_mspbw256w64"
+  },
+  {
+   "cmr": "e3ea9c6170955f27b01b120cd63a360850cc700f4725193bdff88e01dfb04ead",
+   "code": [
+    1,
+    4,
+    28
+   ],
+   "cost": 188,
+   "name": "current_issuance_token_amount",
+   "source": "ty_u",
+   "target": "ty_mspbw256w64"
+  },
+  {
+   "cmr": "e5c1c6f7ea0296148e76f8b179d415198273dcc8e1fd891f83ef2bdfb0692936",
+   "code": [
+    1,
+    4,
+    29
+   ],
+   "cost": 140,
+   "name": "current_issuance_asset_proof",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "92e7d9ddbf756e3e622a44d4d00e84236bcce42f16f3200e8b89c03c441e458a",
+   "code": [
+    1,
+    4,
+    30
+   ],
+   "cost": 144,
+   "name": "current_issuance_token_proof",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "db376f4ae84ec051a494d7668039727b53353be5ae045be76c4b04dabd5bbfbb",
+   "code": [
+    1,
+    4,
+    31
+   ],
+   "cost": 151,
+   "name": "input_pegin",
+   "source": "ty_w32",
+   "target": "ty_mmw256"
+  },
+  {
+   "cmr": "91f4d6ec484f60cae9297858cac47dad50db07dc1f937ac6144c9cb4a9ef79d2",
+   "code": [
+    1,
+    4,
+    32
+   ],
+   "cost": 160,
+   "name": "input_prev_outpoint",
+   "source": "ty_w32",
+   "target": "ty_mpw256w32"
+  },
+  {
+   "cmr": "872b3653d65ae7f9166cbf70d4fd31404798884d611b647fb9f4a307c48011b8",
+   "code": [
+    1,
+    4,
+    33
+   ],
+   "cost": 162,
+   "name": "input_asset",
+   "source": "ty_w32",
+   "target": "ty_mspbw256w256"
+  },
+  {
+   "cmr": "dd65ac32c87d996b407200feefc479a9119c1f28caa488b0aac3acf59378d6ba",
+   "code": [
+    1,
+    4,
+    34
+   ],
+   "cost": 285,
+   "name": "input_amount",
+   "source": "ty_w32",
+   "target": "ty_mpspbw256w256spbw256w64"
+  },
+  {
+   "cmr": "c316df21778e624105ca59904b9208e2d423228b3eb1cf68b8eca47bbc7b2ff3",
+   "code": [
+    1,
+    4,
+    35
+   ],
+   "cost": 147,
+   "name": "input_script_hash",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "3c6e4a3c21ced524736c545c20e4e2def7678f084cd12bcd6506a5200b5c1738",
+   "code": [
+    1,
+    4,
+    36
+   ],
+   "cost": 99,
+   "name": "input_sequence",
+   "source": "ty_w32",
+   "target": "ty_mw32"
+  },
+  {
+   "cmr": "0fd9e4c6316b37286e8854430e7d741821dc89544a3a59f03dfa40e532b8107f",
+   "code": [
+    1,
+    4,
+    37
+   ],
+   "cost": 90,
+   "name": "input_annex_hash",
+   "source": "ty_w32",
+   "target": "ty_mmw256"
+  },
+  {
+   "cmr": "941f2b4f3b7f2097d6ea00e97c1e2ba01cb26487c5d2f4723738b37c732c05c4",
+   "code": [
+    1,
+    4,
+    38
+   ],
+   "cost": 153,
+   "name": "input_script_sig_hash",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "eb6e581e20ba0babe904c8da71a81f7c88b9cf4f42d78b540c1b398c3f105ccc",
+   "code": [
+    1,
+    4,
+    39
+   ],
+   "cost": 91,
+   "name": "reissuance_blinding",
+   "source": "ty_w32",
+   "target": "ty_mmw256"
+  },
+  {
+   "cmr": "db64808c3ff44880d72bc295d9ac0643e51404de5398ad9e931bd3d2adbca6c4",
+   "code": [
+    1,
+    4,
+    40
+   ],
+   "cost": 157,
+   "name": "new_issuance_contract",
+   "source": "ty_w32",
+   "target": "ty_mmw256"
+  },
+  {
+   "cmr": "d1d22c497f129c6d6fdbe491364a3513bcd66e15618cbbe2e50739bd834db7f8",
+   "code": [
+    1,
+    4,
+    41
+   ],
+   "cost": 93,
+   "name": "reissuance_entropy",
+   "source": "ty_w32",
+   "target": "ty_mmw256"
+  },
+  {
+   "cmr": "83605146ff26a49ca16f1c4a6e0ce0b7c214df12c377f522523deb6d5d0ee44d",
+   "code": [
+    1,
+    4,
+    42
+   ],
+   "cost": 162,
+   "name": "issuance_asset_amount",
+   "source": "ty_w32",
+   "target": "ty_mmspbw256w64"
+  },
+  {
+   "cmr": "7e106464a13b6764ce74d3fe6ba1cbd5f4aeb86bbbdf5888ddf9901dd8b619aa",
+   "code": [
+    1,
+    4,
+    43
+   ],
+   "cost": 196,
+   "name": "issuance_token_amount",
+   "source": "ty_w32",
+   "target": "ty_mmspbw256w64"
+  },
+  {
+   "cmr": "0b061f9f670c05dc39f438313c1379d9bf63f44f9876b956693b41b7f94c6c9d",
+   "code": [
+    1,
+    4,
+    44
+   ],
+   "cost": 150,
+   "name": "issuance_asset_proof",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "46ed5275f55ab341f57c3519ffedf4e37f3f59c97ce9b8e17fffae16c6cc1c0e",
+   "code": [
+    1,
+    4,
+    45
+   ],
+   "cost": 150,
+   "name": "issuance_token_proof",
+   "source": "ty_w32",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "ddb0edd6ce1e07983d1a6226f00b125189af13bd5cd068123ad43f48201b006f",
+   "code": [
+    1,
+    4,
+    46
+   ],
+   "cost": 105,
+   "name": "tapleaf_version",
+   "source": "ty_u",
+   "target": "ty_w8"
+  },
+  {
+   "cmr": "42c0c1f2ef0e28ae7defa15e84a06f35fbf6fc897b29f683fe1a24e30dc58baf",
+   "code": [
+    1,
+    4,
+    47
+   ],
+   "cost": 83,
+   "name": "tappath",
+   "source": "ty_w8",
+   "target": "ty_mw256"
+  },
+  {
+   "cmr": "087fc95c41003348759fd840372c6f912d9be4e61eee3c6a7a40dc13c9c1bc70",
+   "code": [
+    1,
+    4,
+    48
+   ],
+   "cost": 93,
+   "name": "version",
+   "source": "ty_u",
+   "target": "ty_w32"
+  },
+  {
+   "cmr": "0060b60d02b1336072846acff44dd0f4346c74a35e7b56423f9519c442d15daf",
+   "code": [
+    1,
+    4,
+    49
+   ],
+   "cost": 148,
+   "name": "genesis_block_hash",
+   "source": "ty_u",
+   "target": "ty_w256"
+  },
+  {
+   "cmr": "08b8eb3c2d2d958458e163e94334950c0bb914a0b9d214fc5e9de8f70a17a0d4",
+   "code": [
+    1,
+    4,
+    50
+   ],
+   "cost": 139,
+   "name": "transaction_id",
+   "source": "ty_u",
+   "target": "ty_w256"
+  }
+ ],
+ "types": {
+  "ty_b": [
+   "+",
+   "ty_u",
+   "ty_u"
+  ],
+  "ty_mb": [
+   "+",
+   "ty_u",
+   "ty_b"
+  ],
+  "ty_mmb": [
+   "+",
+   "ty_u",
+   "ty_mb"
+  ],
+  "ty_mmspbw256w256": [
+   "+",
+   "ty_u",
+   "ty_mspbw256w256"
+  ],
+  "ty_mmspbw256w64": [
+   "+",
+   "ty_u",
+   "ty_mspbw256w64"
+  ],
+  "ty_mmspw2w256sbw4": [
+   "+",
+   "ty_u",
+   "ty_mspw2w256sbw4"
+  ],
+  "ty_mmw256": [
+   "+",
+   "ty_u",
+   "ty_mw256"
+  ],
+  "ty_mpspbw256w256spbw256w64": [
+   "+",
+   "ty_u",
+   "ty_pspbw256w256spbw256w64"
+  ],
+  "ty_mpw256w32": [
+   "+",
+   "ty_u",
+   "ty_pw256w32"
+  ],
+  "ty_mspbw256w256": [
+   "+",
+   "ty_u",
+   "ty_spbw256w256"
+  ],
+  "ty_mspbw256w64": [
+   "+",
+   "ty_u",
+   "ty_spbw256w64"
+  ],
+  "ty_mspw2w256sbw4": [
+   "+",
+   "ty_u",
+   "ty_spw2w256sbw4"
+  ],
+  "ty_msw16w16": [
+   "+",
+   "ty_u",
+   "ty_sw16w16"
+  ],
+  "ty_mw128": [
+   "+",
+   "ty_u",
+   "ty_w128"
+  ],
+  "ty_mw16": [
+   "+",
+   "ty_u",
+   "ty_w16"
+  ],
+  "ty_mw1Ki": [
+   "+",
+   "ty_u",
+   "ty_w1Ki"
+  ],
+  "ty_mw256": [
+   "+",
+   "ty_u",
+   "ty_w256"
+  ],
+  "ty_mw2Ki": [
+   "+",
+   "ty_u",
+   "ty_w2Ki"
+  ],
+  "ty_mw32": [
+   "+",
+   "ty_u",
+   "ty_w32"
+  ],
+  "ty_mw512": [
+   "+",
+   "ty_u",
+   "ty_w512"
+  ],
+  "ty_mw64": [
+   "+",
+   "ty_u",
+   "ty_w64"
+  ],
+  "ty_mw8": [
+   "+",
+   "ty_u",
+   "ty_w8"
+  ],
+  "ty_pbpw4w16": [
+   "*",
+   "ty_b",
+   "ty_pw4w16"
+  ],
+  "ty_pbpw4w8": [
+   "*",
+   "ty_b",
+   "ty_pw4w8"
+  ],
+  "ty_pbpw8w32": [
+   "*",
+   "ty_b",
+   "ty_pw8w32"
+  ],
+  "ty_pbpw8w64": [
+   "*",
+   "ty_b",
+   "ty_pw8w64"
+  ],
+  "ty_pbw128": [
+   "*",
+   "ty_b",
+   "ty_w128"
+  ],
+  "ty_pbw16": [
+   "*",
+   "ty_b",
+   "ty_w16"
+  ],
+  "ty_pbw2": [
+   "*",
+   "ty_b",
+   "ty_w2"
+  ],
+  "ty_pbw256": [
+   "*",
+   "ty_b",
+   "ty_w256"
+  ],
+  "ty_pbw32": [
+   "*",
+   "ty_b",
+   "ty_w32"
+  ],
+  "ty_pbw64": [
+   "*",
+   "ty_b",
+   "ty_w64"
+  ],
+  "ty_pbw8": [
+   "*",
+   "ty_b",
+   "ty_w8"
+  ],
+  "ty_pmw128pmw64pmw32pmw16mw8": [
+   "*",
+   "ty_mw128",
+   "ty_pmw64pmw32pmw16mw8"
+  ],
+  "ty_pmw16mw8": [
+   "*",
+   "ty_mw16",
+   "ty_mw8"
+  ],
+  "ty_pmw1Kipmw512pmw256pmw128pmw64pmw32pmw16mw8": [
+   "*",
+   "ty_mw1Ki",
+   "ty_pmw512pmw256pmw128pmw64pmw32pmw16mw8"
+  ],
+  "ty_pmw256pmw128pmw64pmw32pmw16mw8": [
+   "*",
+   "ty_mw256",
+   "ty_pmw128pmw64pmw32pmw16mw8"
+  ],
+  "ty_pmw256pw256w32": [
+   "*",
+   "ty_mw256",
+   "ty_pw256w32"
+  ],
+  "ty_pmw2Kipmw1Kipmw512pmw256pmw128pmw64pmw32pmw16mw8": [
+   "*",
+   "ty_mw2Ki",
+   "ty_pmw1Kipmw512pmw256pmw128pmw64pmw32pmw16mw8"
+  ],
+  "ty_pmw32pmw16mw8": [
+   "*",
+   "ty_mw32",
+   "ty_pmw16mw8"
+  ],
+  "ty_pmw512pmw256pmw128pmw64pmw32pmw16mw8": [
+   "*",
+   "ty_mw512",
+   "ty_pmw256pmw128pmw64pmw32pmw16mw8"
+  ],
+  "ty_pmw64pmw32pmw16mw8": [
+   "*",
+   "ty_mw64",
+   "ty_pmw32pmw16mw8"
+  ],
+  "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256": [
+   "*",
+   "ty_pmw256pmw128pmw64pmw32pmw16mw8",
+   "ty_pw64w256"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256mspbw256w256": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_mspbw256w256"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256mw256": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_mw256"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256pmw256pw256w32": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_pmw256pw256w32"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256pmw2Kipmw1Kipmw512pmw256pmw128pmw64pmw32pmw16mw8": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_pmw2Kipmw1Kipmw512pmw256pmw128pmw64pmw32pmw16mw8"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256pspbw256w256spbw256w64": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_pspbw256w256spbw256w64"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w128": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_w128"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w16": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_w16"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w1Ki": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_w1Ki"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w256": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_w256"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w2Ki": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_w2Ki"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w32": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_w32"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w4Ki": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_w4Ki"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w512": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_w512"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w64": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_w64"
+  ],
+  "ty_pppmw256pmw128pmw64pmw32pmw16mw8pw64w256w8": [
+   "*",
+   "ty_ppmw256pmw128pmw64pmw32pmw16mw8pw64w256",
+   "ty_w8"
+  ],
+  "ty_pppw256pbw256w256pbw256": [
+   "*",
+   "ty_ppw256pbw256w256",
+   "ty_pbw256"
+  ],
+  "ty_pppw256w512w256w512": [
+   "*",
+   "ty_ppw256w512w256",
+   "ty_w512"
+  ],
+  "ty_ppw256pbw256w256": [
+   "*",
+   "ty_pw256pbw256",
+   "ty_w256"
+  ],
+  "ty_ppw256pw512w256w256": [
+   "*",
+   "ty_pw256pw512w256",
+   "ty_w256"
+  ],
+  "ty_ppw256w32w256": [
+   "*",
+   "ty_pw256w32",
+   "ty_w256"
+  ],
+  "ty_ppw256w512w256": [
+   "*",
+   "ty_pw256w512",
+   "ty_w256"
+  ],
+  "ty_ppw256w512w512": [
+   "*",
+   "ty_pw256w512",
+   "ty_w512"
+  ],
+  "ty_ppw512w256pw512w256": [
+   "*",
+   "ty_pw512w256",
+   "ty_pw512w256"
+  ],
+  "ty_ppw512w256w256": [
+   "*",
+   "ty_pw512w256",
+   "ty_w256"
+  ],
+  "ty_ppw512w256w512": [
+   "*",
+   "ty_pw512w256",
+   "ty_w512"
+  ],
+  "ty_pspbw256w256spbw256w64": [
+   "*",
+   "ty_spbw256w256",
+   "ty_spbw256w64"
+  ],
+  "ty_pw128w64": [
+   "*",
+   "ty_w128",
+   "ty_w64"
+  ],
+  "ty_pw16b": [
+   "*",
+   "ty_w16",
+   "ty_b"
+  ],
+  "ty_pw16w2": [
+   "*",
+   "ty_w16",
+   "ty_w2"
+  ],
+  "ty_pw16w32": [
+   "*",
+   "ty_w16",
+   "ty_w32"
+  ],
+  "ty_pw16w4": [
+   "*",
+   "ty_w16",
+   "ty_w4"
+  ],
+  "ty_pw16w64": [
+   "*",
+   "ty_w16",
+   "ty_w64"
+  ],
+  "ty_pw16w8": [
+   "*",
+   "ty_w16",
+   "ty_w8"
+  ],
+  "ty_pw256pbw256": [
+   "*",
+   "ty_w256",
+   "ty_pbw256"
+  ],
+  "ty_pw256pw512w256": [
+   "*",
+   "ty_w256",
+   "ty_pw512w256"
+  ],
+  "ty_pw256w32": [
+   "*",
+   "ty_w256",
+   "ty_w32"
+  ],
+  "ty_pw256w512": [
+   "*",
+   "ty_w256",
+   "ty_w512"
+  ],
+  "ty_pw2w16": [
+   "*",
+   "ty_w2",
+   "ty_w16"
+  ],
+  "ty_pw2w256": [
+   "*",
+   "ty_w2",
+   "ty_w256"
+  ],
+  "ty_pw2w32": [
+   "*",
+   "ty_w2",
+   "ty_w32"
+  ],
+  "ty_pw2w64": [
+   "*",
+   "ty_w2",
+   "ty_w64"
+  ],
+  "ty_pw2w8": [
+   "*",
+   "ty_w2",
+   "ty_w8"
+  ],
+  "ty_pw32b": [
+   "*",
+   "ty_w32",
+   "ty_b"
+  ],
+  "ty_pw32w16": [
+   "*",
+   "ty_w32",
+   "ty_w16"
+  ],
+  "ty_pw32w2": [
+   "*",
+   "ty_w32",
+   "ty_w2"
+  ],
+  "ty_pw32w4": [
+   "*",
+   "ty_w32",
+   "ty_w4"
+  ],
+  "ty_pw32w64": [
+   "*",
+   "ty_w32",
+   "ty_w64"
+  ],
+  "ty_pw32w8": [
+   "*",
+   "ty_w32",
+   "ty_w8"
+  ],
+  "ty_pw4w16": [
+   "*",
+   "ty_w4",
+   "ty_w16"
+  ],
+  "ty_pw4w32": [
+   "*",
+   "ty_w4",
+   "ty_w32"
+  ],
+  "ty_pw4w64": [
+   "*",
+   "ty_w4",
+   "ty_w64"
+  ],
+  "ty_pw4w8": [
+   "*",
+   "ty_w4",
+   "ty_w8"
+  ],
+  "ty_pw512w256": [
+   "*",
+   "ty_w512",
+   "ty_w256"
+  ],
+  "ty_pw64b": [
+   "*",
+   "ty_w64",
+   "ty_b"
+  ],
+  "ty_pw64w128": [
+   "*",
+   "ty_w64",
+   "ty_w128"
+  ],
+  "ty_pw64w16": [
+   "*",
+   "ty_w64",
+   "ty_w16"
+  ],
+  "ty_pw64w2": [
+   "*",
+   "ty_w64",
+   "ty_w2"
+  ],
+  "ty_pw64w256": [
+   "*",
+   "ty_w64",
+   "ty_w256"
+  ],
+  "ty_pw64w32": [
+   "*",
+   "ty_w64",
+   "ty_w32"
+  ],
+  "ty_pw64w4": [
+   "*",
+   "ty_w64",
+   "ty_w4"
+  ],
+  "ty_pw64w8": [
+   "*",
+   "ty_w64",
+   "ty_w8"
+  ],
+  "ty_pw8b": [
+   "*",
+   "ty_w8",
+   "ty_b"
+  ],
+  "ty_pw8w16": [
+   "*",
+   "ty_w8",
+   "ty_w16"
+  ],
+  "ty_pw8w2": [
+   "*",
+   "ty_w8",
+   "ty_w2"
+  ],
+  "ty_pw8w32": [
+   "*",
+   "ty_w8",
+   "ty_w32"
+  ],
+  "ty_pw8w4": [
+   "*",
+   "ty_w8",
+   "ty_w4"
+  ],
+  "ty_pw8w64": [
+   "*",
+   "ty_w8",
+   "ty_w64"
+  ],
+  "ty_sbw4": [
+   "+",
+   "ty_b",
+   "ty_w4"
+  ],
+  "ty_spbw256w256": [
+   "+",
+   "ty_pbw256",
+   "ty_w256"
+  ],
+  "ty_spbw256w64": [
+   "+",
+   "ty_pbw256",
+   "ty_w64"
+  ],
+  "ty_spw2w256sbw4": [
+   "+",
+   "ty_pw2w256",
+   "ty_sbw4"
+  ],
+  "ty_sw16w16": [
+   "+",
+   "ty_w16",
+   "ty_w16"
+  ],
+  "ty_sw32w32": [
+   "+",
+   "ty_w32",
+   "ty_w32"
+  ],
+  "ty_u": [
+   "1"
+  ],
+  "ty_w128": [
+   "*",
+   "ty_w64",
+   "ty_w64"
+  ],
+  "ty_w128Ki": [
+   "*",
+   "ty_w64Ki",
+   "ty_w64Ki"
+  ],
+  "ty_w128Mi": [
+   "*",
+   "ty_w64Mi",
+   "ty_w64Mi"
+  ],
+  "ty_w16": [
+   "*",
+   "ty_w8",
+   "ty_w8"
+  ],
+  "ty_w16Ki": [
+   "*",
+   "ty_w8Ki",
+   "ty_w8Ki"
+  ],
+  "ty_w16Mi": [
+   "*",
+   "ty_w8Mi",
+   "ty_w8Mi"
+  ],
+  "ty_w1Gi": [
+   "*",
+   "ty_w512Mi",
+   "ty_w512Mi"
+  ],
+  "ty_w1Ki": [
+   "*",
+   "ty_w512",
+   "ty_w512"
+  ],
+  "ty_w1Mi": [
+   "*",
+   "ty_w512Ki",
+   "ty_w512Ki"
+  ],
+  "ty_w2": [
+   "*",
+   "ty_b",
+   "ty_b"
+  ],
+  "ty_w256": [
+   "*",
+   "ty_w128",
+   "ty_w128"
+  ],
+  "ty_w256Ki": [
+   "*",
+   "ty_w128Ki",
+   "ty_w128Ki"
+  ],
+  "ty_w256Mi": [
+   "*",
+   "ty_w128Mi",
+   "ty_w128Mi"
+  ],
+  "ty_w2Gi": [
+   "*",
+   "ty_w1Gi",
+   "ty_w1Gi"
+  ],
+  "ty_w2Ki": [
+   "*",
+   "ty_w1Ki",
+   "ty_w1Ki"
+  ],
+  "ty_w2Mi": [
+   "*",
+   "ty_w1Mi",
+   "ty_w1Mi"
+  ],
+  "ty_w32": [
+   "*",
+   "ty_w16",
+   "ty_w16"
+  ],
+  "ty_w32Ki": [
+   "*",
+   "ty_w16Ki",
+   "ty_w16Ki"
+  ],
+  "ty_w32Mi": [
+   "*",
+   "ty_w16Mi",
+   "ty_w16Mi"
+  ],
+  "ty_w4": [
+   "*",
+   "ty_w2",
+   "ty_w2"
+  ],
+  "ty_w4Ki": [
+   "*",
+   "ty_w2Ki",
+   "ty_w2Ki"
+  ],
+  "ty_w4Mi": [
+   "*",
+   "ty_w2Mi",
+   "ty_w2Mi"
+  ],
+  "ty_w512": [
+   "*",
+   "ty_w256",
+   "ty_w256"
+  ],
+  "ty_w512Ki": [
+   "*",
+   "ty_w256Ki",
+   "ty_w256Ki"
+  ],
+  "ty_w512Mi": [
+   "*",
+   "ty_w256Mi",
+   "ty_w256Mi"
+  ],
+  "ty_w64": [
+   "*",
+   "ty_w32",
+   "ty_w32"
+  ],
+  "ty_w64Ki": [
+   "*",
+   "ty_w32Ki",
+   "ty_w32Ki"
+  ],
+  "ty_w64Mi": [
+   "*",
+   "ty_w32Mi",
+   "ty_w32Mi"
+  ],
+  "ty_w8": [
+   "*",
+   "ty_w4",
+   "ty_w4"
+  ],
+  "ty_w8Ki": [
+   "*",
+   "ty_w4Ki",
+   "ty_w4Ki"
+  ],
+  "ty_w8Mi": [
+   "*",
+   "ty_w4Mi",
+   "ty_w4Mi"
+  ]
+ }
+}

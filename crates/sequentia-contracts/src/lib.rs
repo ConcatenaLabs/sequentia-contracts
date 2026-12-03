@@ -11,6 +11,9 @@
 pub mod attestation;
 pub mod bond;
 pub mod descriptor;
+pub mod descriptor3;
+pub mod seal3;
+pub mod vectors3;
 pub mod lint;
 pub mod pool;
 pub mod round;

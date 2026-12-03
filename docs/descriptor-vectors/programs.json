@@ -1,0 +1,134 @@
+{
+  "about": "Simplicity programs, as version 3 carries them. A reader decodes each program (standard base64, then the program without witness data, with the Elements jets), and reproduces its commitment root (cmr), the structure of each witness node's type in the order the encoding lists the nodes, its cost bound in milli weight units, and max_cost_wu (that bound divided by 1,000, rounded up). The names come from the compiler, and a reader takes them as given: the first two programs are one program, whose witness_nodes name its nodes differently. source is the SimplicityHL each was compiled from, for reference. The carried templates' programs are the vectors of templates/*/descriptor.v3.json. A witness node's type is what the program does with it, so a part the program never reads is unit, and the declared type says so (the last program).",
+  "programs": [
+    {
+      "cmr": "786b72257712db6890b8f00cfc095b913e6e3efd700246eebd2c1f9f6990897c",
+      "cost_milli": 14589,
+      "max_cost_wu": 15,
+      "name": "two Pubkey and two u64 witnesses in a nested expression",
+      "program": "4zdxQgUO4oQKEGHIFCDDkChBhhx8DDhYM26ARgEIMMPTBVm3IEAakig/FAIFuAUHDAOIgOKAOLg=",
+      "source": "fn main() {\n    let ab: (Pubkey, Pubkey) = (witness::A, witness::B);\n    let xy: (u64, u64) = (witness::X, witness::Y);\n    let (a, b): (Pubkey, Pubkey) = ab;\n    let (x, y): (u64, u64) = xy;\n    assert!(jet::eq_256(a, b));\n    assert!(jet::eq_64(x, y));\n}\n",
+      "witness": [
+        {
+          "name": "A",
+          "type": "Pubkey"
+        },
+        {
+          "name": "B",
+          "type": "Pubkey"
+        },
+        {
+          "name": "X",
+          "type": "u64"
+        },
+        {
+          "name": "Y",
+          "type": "u64"
+        }
+      ],
+      "witness_nodes": [
+        {
+          "name": "A",
+          "structure": "w256"
+        },
+        {
+          "name": "B",
+          "structure": "w256"
+        },
+        {
+          "name": "X",
+          "structure": "w64"
+        },
+        {
+          "name": "Y",
+          "structure": "w64"
+        }
+      ]
+    },
+    {
+      "cmr": "786b72257712db6890b8f00cfc095b913e6e3efd700246eebd2c1f9f6990897c",
+      "cost_milli": 14589,
+      "max_cost_wu": 15,
+      "name": "the same with A and B, and X and Y, swapped in the source",
+      "program": "4zdxQgUO4oQKEGHIFCDDkChBhhx8DDhYM26ARgEIMMPTBVm3IEAakig/FAIFuAUHDAOIgOKAOLg=",
+      "source": "fn main() {\n    let ab: (Pubkey, Pubkey) = (witness::B, witness::A);\n    let xy: (u64, u64) = (witness::Y, witness::X);\n    let (a, b): (Pubkey, Pubkey) = ab;\n    let (x, y): (u64, u64) = xy;\n    assert!(jet::eq_256(a, b));\n    assert!(jet::eq_64(x, y));\n}\n",
+      "witness": [
+        {
+          "name": "A",
+          "type": "Pubkey"
+        },
+        {
+          "name": "B",
+          "type": "Pubkey"
+        },
+        {
+          "name": "X",
+          "type": "u64"
+        },
+        {
+          "name": "Y",
+          "type": "u64"
+        }
+      ],
+      "witness_nodes": [
+        {
+          "name": "B",
+          "structure": "w256"
+        },
+        {
+          "name": "A",
+          "structure": "w256"
+        },
+        {
+          "name": "Y",
+          "structure": "w64"
+        },
+        {
+          "name": "X",
+          "structure": "w64"
+        }
+      ]
+    },
+    {
+      "cmr": "bdd9d806f242af8504720b98ee746acdce48953ca25e5ff663bbdffdc2eb66b1",
+      "cost_milli": 14340,
+      "max_cost_wu": 15,
+      "name": "a witness of nested tuple type",
+      "program": "5LOgUIMQKEGGIFCDjDkChBxiBQgww7AIQYYccmwAQQLBm2ggDag4w46xAAIG0Ks24AgDhCDDLIAAAADBwYKs24ggDiFBxlmAAAAAAAAAAgOHhVm3IEAcVCcSH5DAgW0BRcIAYi4lAZi4zAaQcdgcgQORAHI4DkmA",
+      "source": "fn main() {\n    let t: ((u8, u16), (bool, (u32, u64))) = witness::T;\n    let (p, q): ((u8, u16), (bool, (u32, u64))) = t;\n    let (e, f): (u8, u16) = p;\n    let (b, r): (bool, (u32, u64)) = q;\n    let (c, d): (u32, u64) = r;\n    assert!(b);\n    assert!(jet::eq_8(e, 1));\n    assert!(jet::eq_16(f, 2));\n    assert!(jet::eq_32(c, 3));\n    assert!(jet::eq_64(d, 4));\n}\n",
+      "witness": [
+        {
+          "name": "T",
+          "type": "((u8,u16),(bool,(u32,u64)))"
+        }
+      ],
+      "witness_nodes": [
+        {
+          "name": "T",
+          "structure": "((w8*w16)*(w1*(w32*w64)))"
+        }
+      ]
+    },
+    {
+      "cmr": "0ffd42c1dea9719659159f0238c945ac3595983638300fab440e2ad657d2560c",
+      "cost_milli": 5691,
+      "max_cost_wu": 6,
+      "name": "a witness part the program never reads: its type is inferred as unit",
+      "program": "4qdAoQYgUIOMQKEHGIFCDDDsAhBhibIAAAAHBAsGbcQQBrEzPxCCBbgFBwYDhgHEQHE4",
+      "source": "fn main() {\n    let t: ((u8, u16), (bool, (u32, u64))) = witness::T;\n    let (p, q): ((u8, u16), (bool, (u32, u64))) = t;\n    let (b, r): (bool, (u32, u64)) = q;\n    let (c, d): (u32, u64) = r;\n    assert!(b);\n    assert!(jet::eq_32(c, 7));\n}\n",
+      "witness": [
+        {
+          "name": "T",
+          "type": "((),(bool,(u32,())))"
+        }
+      ],
+      "witness_nodes": [
+        {
+          "name": "T",
+          "structure": "(1*(w1*(w32*1)))"
+        }
+      ]
+    }
+  ],
+  "vectors": "programs"
+}

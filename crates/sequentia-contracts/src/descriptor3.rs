@@ -1,0 +1,2066 @@
+//! Descriptor version 3: a template that carries each Simplicity program
+//! compiled, so that a reader checks it with no compiler.
+//!
+//! `docs/descriptor.md` is the specification. Version 3 keeps version 2's
+//! tree, leaves, data leaf, parameter values and derivation, and adds:
+//!
+//! - each Simplicity leaf's program (base64), the order and names of its
+//!   witness nodes, and witness types in the format's own grammar ([`Ty`]);
+//! - per path, the value that selects it (`select`), the witness that is the
+//!   wallet's signature (`signer`), and where its next state is (`continues`);
+//! - each tapscript leaf's witness stack;
+//! - the readable forms ([`readable_form`]), the annex a spend needs
+//!   ([`annex_for`]), and the reading of a spent state's witness values
+//!   ([`walk`]).
+//!
+//! This module reads programs with the `simplicity-lang` crate the pinned
+//! compiler depends on. The Python, JavaScript and Go mirrors read them with
+//! their own decoder, written from the node's C library, and every reader is
+//! checked against the same vectors (`docs/descriptor-vectors/`) and the same
+//! refusals (`mirrors/fixtures/refusals.json`).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use serde_json::{Map, Value};
+
+use simplicityhl::simplicity::dag::{DagLike, InternalSharing};
+use simplicityhl::simplicity::jet::Elements;
+use simplicityhl::simplicity::node::{Commit, Converter, Inner, NoDisconnect, Redeem};
+use simplicityhl::simplicity::types::Final;
+use simplicityhl::simplicity::{BitIter, CommitNode, RedeemNode, Value as SValue};
+
+use crate::descriptor::{
+    check_integers, check_json_depth, parse_json, printable_value, script_num, template_hash,
+    type_width, unhex_exact, Budget, Chain, Model, Node, Param, Path2, ScriptItem, SimplicityLeaf,
+    WitnessValue, NUMS_KEY, ROLES, SEQUENTIA_BUDGET,
+};
+use crate::hex;
+
+/// The descriptor version this module reads.
+pub const DESCRIPTOR_V3: u64 = 3;
+/// The largest descriptor file, programs included.
+pub const MAX_FILE_BYTES: usize = 512 * 1024;
+/// The largest encoding of one program.
+pub const MAX_PROGRAM_BYTES: usize = 256 * 1024;
+/// The most witnesses one leaf declares.
+pub const MAX_WITNESSES: usize = 64;
+/// The most elements of an array type.
+pub const MAX_ARRAY: usize = 1024;
+/// The largest tapscript stack item a node relays.
+pub const MAX_TAPSCRIPT_ITEM: usize = 80;
+/// The largest annex a node relays on a Simplicity spend, its tag included.
+pub const MAX_ANNEX: usize = 100_000;
+/// The root of the carried one-key program (`templates/one_key`).
+pub const ONE_KEY_ROOT: &str = "c1a71ea2b1ccb88c315419a16ab142eab3864976863ee3c23ccb6bcaeee546fa";
+/// The libsimplicity commit whose cost bound `max_cost_wu` is checked under:
+/// the version the node carries in `src/simplicity`.
+pub const COST_LIBRARY: &str = "libsimplicity 49b96499a6";
+
+// ---------------------------------------------------------------------------
+// Names
+
+/// A name is 1 to 64 characters of `A-Z a-z 0-9 _ -`.
+#[must_use]
+pub fn name_ok(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn check_name(s: &str, what: &str) -> Result<(), String> {
+    if name_ok(s) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} name {s:?} is not 1 to 64 of A-Z a-z 0-9 _ -"
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Types
+
+/// A witness type in the format's grammar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ty {
+    /// `u1` to `u256`: the number of bits.
+    Word(u32),
+    Bool,
+    Pubkey,
+    Signature,
+    /// `()`, `(T,)` and `(A, B, ...)`: the elements.
+    Tuple(Vec<Ty>),
+    Either(Box<Ty>, Box<Ty>),
+    Option(Box<Ty>),
+    Array(Box<Ty>, usize),
+}
+
+impl std::fmt::Display for Ty {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Ty::Word(n) => write!(f, "u{n}"),
+            Ty::Bool => f.write_str("bool"),
+            Ty::Pubkey => f.write_str("Pubkey"),
+            Ty::Signature => f.write_str("Signature"),
+            Ty::Tuple(items) if items.is_empty() => f.write_str("()"),
+            Ty::Tuple(items) if items.len() == 1 => write!(f, "({},)", items[0]),
+            Ty::Tuple(items) => {
+                f.write_str("(")?;
+                for (i, t) in items.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(",")?;
+                    }
+                    write!(f, "{t}")?;
+                }
+                f.write_str(")")
+            }
+            Ty::Either(a, b) => write!(f, "Either<{a},{b}>"),
+            Ty::Option(t) => write!(f, "Option<{t}>"),
+            Ty::Array(t, n) => write!(f, "[{t};{n}]"),
+        }
+    }
+}
+
+/// Reads a type string. No whitespace is allowed anywhere in it.
+///
+/// # Errors
+/// When the string is not a type of the grammar.
+pub fn parse_type(s: &str) -> Result<Ty, String> {
+    let mut p = TyParser { s: s.as_bytes(), i: 0, depth: 0 };
+    let t = p.ty()?;
+    if p.i != p.s.len() {
+        return Err(format!("type {s:?} is not in the grammar"));
+    }
+    Ok(t)
+}
+
+struct TyParser<'a> {
+    s: &'a [u8],
+    i: usize,
+    depth: usize,
+}
+
+impl TyParser<'_> {
+    fn bad(&self) -> String {
+        format!(
+            "type {:?} is not in the grammar",
+            String::from_utf8_lossy(self.s)
+        )
+    }
+    fn eat(&mut self, lit: &str) -> bool {
+        if self.s[self.i..].starts_with(lit.as_bytes()) {
+            self.i += lit.len();
+            true
+        } else {
+            false
+        }
+    }
+    fn expect(&mut self, lit: &str) -> Result<(), String> {
+        if self.eat(lit) {
+            Ok(())
+        } else {
+            Err(self.bad())
+        }
+    }
+    fn ty(&mut self) -> Result<Ty, String> {
+        self.depth += 1;
+        if self.depth > 64 {
+            return Err(self.bad());
+        }
+        let t = self.ty_inner();
+        self.depth -= 1;
+        t
+    }
+    fn ty_inner(&mut self) -> Result<Ty, String> {
+        for (lit, n) in [
+            ("u256", 256),
+            ("u128", 128),
+            ("u64", 64),
+            ("u32", 32),
+            ("u16", 16),
+            ("u8", 8),
+            ("u4", 4),
+            ("u2", 2),
+            ("u1", 1),
+        ] {
+            if self.eat(lit) {
+                return Ok(Ty::Word(n));
+            }
+        }
+        if self.eat("bool") {
+            return Ok(Ty::Bool);
+        }
+        if self.eat("Pubkey") {
+            return Ok(Ty::Pubkey);
+        }
+        if self.eat("Signature") {
+            return Ok(Ty::Signature);
+        }
+        if self.eat("Either<") {
+            let a = self.ty()?;
+            self.expect(",")?;
+            let b = self.ty()?;
+            self.expect(">")?;
+            return Ok(Ty::Either(Box::new(a), Box::new(b)));
+        }
+        if self.eat("Option<") {
+            let a = self.ty()?;
+            self.expect(">")?;
+            return Ok(Ty::Option(Box::new(a)));
+        }
+        if self.eat("[") {
+            let a = self.ty()?;
+            self.expect(";")?;
+            let start = self.i;
+            while self.i < self.s.len() && self.s[self.i].is_ascii_digit() {
+                self.i += 1;
+            }
+            let digits = std::str::from_utf8(&self.s[start..self.i]).map_err(|_| self.bad())?;
+            if digits.is_empty() || digits.starts_with('0') || digits.len() > 4 {
+                return Err(self.bad());
+            }
+            let n: usize = digits.parse().map_err(|_| self.bad())?;
+            if !(1..=MAX_ARRAY).contains(&n) {
+                return Err(self.bad());
+            }
+            self.expect("]")?;
+            return Ok(Ty::Array(Box::new(a), n));
+        }
+        if self.eat("(") {
+            if self.eat(")") {
+                return Ok(Ty::Tuple(Vec::new()));
+            }
+            let first = self.ty()?;
+            if self.eat(",)") {
+                return Ok(Ty::Tuple(vec![first]));
+            }
+            let mut items = vec![first];
+            while self.eat(",") {
+                items.push(self.ty()?);
+            }
+            if items.len() < 2 {
+                return Err(self.bad());
+            }
+            self.expect(")")?;
+            return Ok(Ty::Tuple(items));
+        }
+        Err(self.bad())
+    }
+}
+
+/// The structure of a type (§3.3) as the Simplicity library's type, so that it
+/// compares with the type a decoder infers.
+#[must_use]
+pub fn structure(t: &Ty) -> Arc<Final> {
+    fn word(n: u32) -> Arc<Final> {
+        if n == 1 {
+            Final::sum(Final::unit(), Final::unit())
+        } else {
+            let half = word(n / 2);
+            Final::product(Arc::clone(&half), half)
+        }
+    }
+    fn fold(items: &[Arc<Final>]) -> Arc<Final> {
+        if items.len() == 1 {
+            return Arc::clone(&items[0]);
+        }
+        let n = items.len();
+        let p = n.next_power_of_two();
+        let h = n - p / 2;
+        Final::product(fold(&items[..h]), fold(&items[h..]))
+    }
+    match t {
+        Ty::Word(n) => word(*n),
+        Ty::Bool => Final::sum(Final::unit(), Final::unit()),
+        Ty::Pubkey => word(256),
+        Ty::Signature => word(512),
+        Ty::Tuple(items) if items.is_empty() => Final::unit(),
+        Ty::Tuple(items) => fold(&items.iter().map(structure).collect::<Vec<_>>()),
+        Ty::Either(a, b) => Final::sum(structure(a), structure(b)),
+        Ty::Option(a) => Final::sum(Final::unit(), structure(a)),
+        Ty::Array(a, n) => {
+            let one = structure(a);
+            fold(&vec![one; *n])
+        }
+    }
+}
+
+/// A structure written out: `1` for unit, `wN` for the word of N bits,
+/// `(A+B)` for a sum and `(A*B)` for a product. Every reader writes it alike.
+#[must_use]
+pub fn structure_text(f: &Final) -> String {
+    fn go(f: &Final, memo: &mut HashMap<[u8; 32], String>) -> String {
+        let key: [u8; 32] = f.tmr().to_byte_array();
+        if let Some(s) = memo.get(&key) {
+            return s.clone();
+        }
+        let s = if f.is_unit() {
+            "1".to_string()
+        } else if let Some(n) = f.as_word() {
+            format!("w{}", 1u64 << n)
+        } else if let Some((a, b)) = f.as_sum() {
+            format!("({}+{})", go(a, memo), go(b, memo))
+        } else if let Some((a, b)) = f.as_product() {
+            format!("({}*{})", go(a, memo), go(b, memo))
+        } else {
+            unreachable!("a type is unit, a sum or a product")
+        };
+        memo.insert(key, s.clone());
+        s
+    }
+    go(f, &mut HashMap::new())
+}
+
+// ---------------------------------------------------------------------------
+// Values
+
+/// Reads a JSON value of a type (§3.3) into its bits, in Simplicity's compact
+/// encoding: a sum is one bit (0 left, 1 right) then its arm, a product is its
+/// first element then its second, unit is nothing.
+///
+/// # Errors
+/// When the JSON is not a value of the type.
+pub fn value_bits(t: &Ty, v: &Value) -> Result<Vec<bool>, String> {
+    let mut out = Vec::new();
+    put_value(t, v, &mut out)?;
+    Ok(out)
+}
+
+fn put_value(t: &Ty, v: &Value, out: &mut Vec<bool>) -> Result<(), String> {
+    let bad = || format!("{v} is not a value of type {t}");
+    match t {
+        Ty::Word(n) if *n <= 4 => {
+            let x = v.as_u64().filter(|x| *x < (1 << n)).ok_or_else(bad)?;
+            for i in (0..*n).rev() {
+                out.push((x >> i) & 1 == 1);
+            }
+        }
+        Ty::Word(n) => put_hex(v, (*n / 8) as usize, out).map_err(|_| bad())?,
+        Ty::Pubkey => put_hex(v, 32, out).map_err(|_| bad())?,
+        Ty::Signature => put_hex(v, 64, out).map_err(|_| bad())?,
+        Ty::Bool => out.push(v.as_bool().ok_or_else(bad)?),
+        Ty::Tuple(items) if items.is_empty() => {
+            if !v.is_null() {
+                return Err(bad());
+            }
+        }
+        Ty::Tuple(items) => {
+            let arr = v.as_array().filter(|a| a.len() == items.len()).ok_or_else(bad)?;
+            for (t, x) in items.iter().zip(arr) {
+                put_value(t, x, out)?;
+            }
+        }
+        Ty::Array(t1, n) => {
+            let arr = v.as_array().filter(|a| a.len() == *n).ok_or_else(bad)?;
+            for x in arr {
+                put_value(t1, x, out)?;
+            }
+        }
+        Ty::Either(a, b) => {
+            let (k, x) = single_entry(v).ok_or_else(bad)?;
+            match k {
+                "left" => {
+                    out.push(false);
+                    put_value(a, x, out)?;
+                }
+                "right" => {
+                    out.push(true);
+                    put_value(b, x, out)?;
+                }
+                _ => return Err(bad()),
+            }
+        }
+        Ty::Option(a) => {
+            let (k, x) = single_entry(v).ok_or_else(bad)?;
+            match k {
+                "none" if x.is_null() => out.push(false),
+                "some" => {
+                    out.push(true);
+                    put_value(a, x, out)?;
+                }
+                _ => return Err(bad()),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn single_entry(v: &Value) -> Option<(&str, &Value)> {
+    let m = v.as_object()?;
+    if m.len() != 1 {
+        return None;
+    }
+    m.iter().next().map(|(k, x)| (k.as_str(), x))
+}
+
+fn put_hex(v: &Value, width: usize, out: &mut Vec<bool>) -> Result<(), String> {
+    let s = v.as_str().ok_or("not a string")?;
+    let bytes = unhex_exact(s, width)?;
+    for b in bytes {
+        for i in (0..8).rev() {
+            out.push((b >> i) & 1 == 1);
+        }
+    }
+    Ok(())
+}
+
+/// Reads bits back into the JSON value of a type: the inverse of [`value_bits`].
+///
+/// # Errors
+/// When the bits run out.
+pub fn bits_value(t: &Ty, bits: &[bool], at: &mut usize) -> Result<Value, String> {
+    let take = |n: usize, at: &mut usize| -> Result<Vec<bool>, String> {
+        if *at + n > bits.len() {
+            return Err("the bits run out".into());
+        }
+        let v = bits[*at..*at + n].to_vec();
+        *at += n;
+        Ok(v)
+    };
+    let to_hex = |b: &[bool]| -> String {
+        hex(&b
+            .chunks(8)
+            .map(|c| c.iter().fold(0u8, |acc, x| (acc << 1) | u8::from(*x)))
+            .collect::<Vec<_>>())
+    };
+    Ok(match t {
+        Ty::Word(n) if *n <= 4 => {
+            let b = take(*n as usize, at)?;
+            Value::from(b.iter().fold(0u64, |acc, x| (acc << 1) | u64::from(*x)))
+        }
+        Ty::Word(n) => Value::from(to_hex(&take(*n as usize, at)?)),
+        Ty::Pubkey => Value::from(to_hex(&take(256, at)?)),
+        Ty::Signature => Value::from(to_hex(&take(512, at)?)),
+        Ty::Bool => Value::from(take(1, at)?[0]),
+        Ty::Tuple(items) if items.is_empty() => Value::Null,
+        Ty::Tuple(items) => Value::Array(
+            items
+                .iter()
+                .map(|t| bits_value(t, bits, at))
+                .collect::<Result<_, _>>()?,
+        ),
+        Ty::Array(t1, n) => Value::Array(
+            (0..*n)
+                .map(|_| bits_value(t1, bits, at))
+                .collect::<Result<_, _>>()?,
+        ),
+        Ty::Either(a, b) => {
+            if take(1, at)?[0] {
+                serde_json::json!({"right": bits_value(b, bits, at)?})
+            } else {
+                serde_json::json!({"left": bits_value(a, bits, at)?})
+            }
+        }
+        Ty::Option(a) => {
+            if take(1, at)?[0] {
+                serde_json::json!({"some": bits_value(a, bits, at)?})
+            } else {
+                serde_json::json!({"none": null})
+            }
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The file
+
+/// A version 3 Simplicity leaf.
+#[derive(Debug, Clone)]
+pub struct SimplicityLeaf3 {
+    pub program: Vec<u8>,
+    pub program_b64: String,
+    pub cmr: String,
+    pub max_cost_wu: u64,
+    pub witness: Vec<Witness3>,
+    pub witness_nodes: Vec<String>,
+}
+
+/// A declared witness of a Simplicity leaf, or a stack item of a tapscript leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Witness3 {
+    pub name: String,
+    /// The type string; for a tapscript signature item, `None`.
+    pub ty: Option<String>,
+    pub source: String,
+    pub role: Option<String>,
+}
+
+/// A node of a version 3 tree.
+#[derive(Debug, Clone)]
+pub enum Node3 {
+    Branch(Box<Node3>, Box<Node3>),
+    Simplicity { name: String, leaf: SimplicityLeaf3 },
+    Tapscript { name: String, items: Vec<ScriptItem>, witness: Vec<Witness3> },
+    Data { name: String, values: Vec<String> },
+}
+
+impl Node3 {
+    fn leaves_into<'a>(&'a self, depth: usize, out: &mut Vec<(&'a Node3, usize)>) {
+        match self {
+            Node3::Branch(a, b) => {
+                a.leaves_into(depth + 1, out);
+                b.leaves_into(depth + 1, out);
+            }
+            leaf => out.push((leaf, depth)),
+        }
+    }
+    /// The leaves, left before right, with their depths.
+    #[must_use]
+    pub fn leaves(&self) -> Vec<(&Node3, usize)> {
+        let mut out = Vec::new();
+        self.leaves_into(0, &mut out);
+        out
+    }
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Node3::Branch(..) => None,
+            Node3::Simplicity { name, .. }
+            | Node3::Tapscript { name, .. }
+            | Node3::Data { name, .. } => Some(name),
+        }
+    }
+}
+
+/// How a path is selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Select {
+    pub witness: String,
+    pub branch: Vec<String>,
+}
+
+/// A path of a version 3 template.
+#[derive(Debug, Clone)]
+pub struct Path3 {
+    pub name: String,
+    pub who: String,
+    pub effect: String,
+    pub leaf: Option<String>,
+    pub select: Option<Select>,
+    pub signer: Option<String>,
+    /// Slot name to `same` or `witness:W`.
+    pub continues: Option<BTreeMap<String, String>>,
+}
+
+/// A version 3 template, read and checked.
+#[derive(Debug, Clone)]
+pub struct Template3 {
+    pub name: String,
+    pub version: u64,
+    pub summary: String,
+    pub internal_key: String,
+    pub key_path: Option<String>,
+    pub params: Vec<Param>,
+    pub slots: Vec<Param>,
+    pub budget: Budget,
+    pub tree: Node3,
+    pub paths: Vec<Path3>,
+}
+
+/// A version 3 descriptor file.
+#[derive(Debug, Clone)]
+pub struct Descriptor3 {
+    pub template: Template3,
+    pub template_value: Value,
+    pub template_hash: String,
+    pub chains: Vec<Chain>,
+}
+
+type Obj = Map<String, Value>;
+
+fn fields(v: &Value, at: &str, required: &[&str], optional: &[&str]) -> Result<Obj, String> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| format!("{at} is not an object"))?;
+    for k in obj.keys() {
+        if !required.contains(&k.as_str()) && !optional.contains(&k.as_str()) {
+            return Err(format!("{at}: unknown field {k}"));
+        }
+    }
+    for k in required {
+        if !obj.contains_key(*k) {
+            return Err(format!("{at}: missing field {k}"));
+        }
+    }
+    Ok(obj.clone())
+}
+
+fn string(o: &Obj, k: &str, at: &str) -> Result<String, String> {
+    o.get(k)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| format!("{at}.{k} is not a string"))
+}
+
+fn opt_string(o: &Obj, k: &str, at: &str) -> Result<Option<String>, String> {
+    match o.get(k) {
+        None => Ok(None),
+        Some(_) => string(o, k, at).map(Some),
+    }
+}
+
+fn integer(o: &Obj, k: &str, at: &str) -> Result<u64, String> {
+    o.get(k)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("{at}.{k} is not an integer"))
+}
+
+fn array<'a>(o: &'a Obj, k: &str, at: &str) -> Result<&'a Vec<Value>, String> {
+    o.get(k)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{at}.{k} is not an array"))
+}
+
+fn read_param(v: &Value, at: &str) -> Result<Param, String> {
+    let o = fields(v, at, &["name", "type", "role", "label"], &[])?;
+    Ok(Param {
+        name: string(&o, "name", at)?,
+        ty: string(&o, "type", at)?,
+        role: string(&o, "role", at)?,
+        label: string(&o, "label", at)?,
+    })
+}
+
+fn read_witness(v: &Value, at: &str, tapscript: bool) -> Result<Witness3, String> {
+    let o = if tapscript {
+        fields(v, at, &["name", "source"], &["type", "role", "label"])?
+    } else {
+        fields(v, at, &["name", "type", "source"], &["role", "label"])?
+    };
+    if o.contains_key("label") {
+        string(&o, "label", at)?;
+    }
+    Ok(Witness3 {
+        name: string(&o, "name", at)?,
+        ty: opt_string(&o, "type", at)?,
+        source: string(&o, "source", at)?,
+        role: opt_string(&o, "role", at)?,
+    })
+}
+
+/// Decodes standard, padded base64, refusing any text that is not exactly
+/// what encoding its bytes gives (so one program has one spelling).
+///
+/// # Errors
+/// When it is not.
+pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bad = || "program is not canonical base64".to_string();
+    if s.len() % 4 != 0 {
+        return Err(bad());
+    }
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let b = s.as_bytes();
+    for (ci, chunk) in b.chunks(4).enumerate() {
+        let last = ci == b.len() / 4 - 1;
+        let mut vals = [0u32; 4];
+        let mut pad = 0;
+        for (i, c) in chunk.iter().enumerate() {
+            if *c == b'=' {
+                if !last || i < 2 {
+                    return Err(bad());
+                }
+                pad += 1;
+                continue;
+            }
+            if pad > 0 {
+                return Err(bad());
+            }
+            vals[i] = A.iter().position(|x| x == c).ok_or_else(bad)? as u32;
+        }
+        let n = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..3 - pad]);
+    }
+    if base64_encode(&out) != s {
+        return Err(bad());
+    }
+    Ok(out)
+}
+
+/// Standard, padded base64.
+#[must_use]
+pub fn base64_encode(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in b.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn read_node(v: &Value, depth: usize, at: &str) -> Result<Node3, String> {
+    if depth > crate::descriptor::MAX_TREE_DEPTH {
+        return Err(format!("{at}: the tree is deeper than 128"));
+    }
+    let obj = v.as_object().ok_or_else(|| format!("{at} is not an object"))?;
+    if obj.contains_key("branch") {
+        let o = fields(v, at, &["branch"], &[])?;
+        let c = o["branch"]
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or_else(|| format!("{at}.branch is not an array of two nodes"))?;
+        return Ok(Node3::Branch(
+            Box::new(read_node(&c[0], depth + 1, &format!("{at}.branch[0]"))?),
+            Box::new(read_node(&c[1], depth + 1, &format!("{at}.branch[1]"))?),
+        ));
+    }
+    let kinds: Vec<&str> = ["simplicity", "tapscript", "data"]
+        .into_iter()
+        .filter(|k| obj.contains_key(*k))
+        .collect();
+    if let Some(k) = obj
+        .keys()
+        .find(|k| !["leaf", "simplicity", "tapscript", "data", "witness"].contains(&k.as_str()))
+    {
+        return Err(format!("{at}: unknown field {k}"));
+    }
+    if !obj.contains_key("leaf") {
+        return Err(format!("{at}: missing field leaf"));
+    }
+    if kinds.len() != 1 {
+        return Err(format!(
+            "{at}: a leaf has exactly one of simplicity, tapscript and data"
+        ));
+    }
+    let name = obj["leaf"]
+        .as_str()
+        .ok_or_else(|| format!("{at}.leaf is not a string"))?
+        .to_string();
+    match kinds[0] {
+        "simplicity" => {
+            fields(v, at, &["leaf", "simplicity"], &[])?;
+            let sat = format!("{at}.simplicity");
+            let o = fields(
+                &obj["simplicity"],
+                &sat,
+                &["program", "cmr", "max_cost_wu", "witness", "witness_nodes"],
+                &["source", "source_sha256", "compiler"],
+            )?;
+            if let Some(s) = o.get("source") {
+                let s = s.as_str().ok_or_else(|| format!("{sat}.source is not a string"))?;
+                if !crate::descriptor::source_name_ok(s) {
+                    return Err(format!(
+                        "{sat}: source {s:?} is not a file name of the form <name>.simf beside the descriptor"
+                    ));
+                }
+            }
+            if o.contains_key("source_sha256") {
+                unhex_exact(&string(&o, "source_sha256", &sat)?, 32)
+                    .map_err(|e| format!("{sat}.source_sha256: {e}"))?;
+            }
+            if let Some(c) = o.get("compiler") {
+                let co = fields(c, &format!("{sat}.compiler"), &["name", "version"], &[])?;
+                string(&co, "name", &sat)?;
+                string(&co, "version", &sat)?;
+            }
+            let program_b64 = string(&o, "program", &sat)?;
+            let cmr = string(&o, "cmr", &sat)?;
+            unhex_exact(&cmr, 32).map_err(|e| format!("{sat}.cmr: {e}"))?;
+            let program = base64_decode(&program_b64).map_err(|e| format!("{sat}: {e}"))?;
+            let witness = array(&o, "witness", &sat)?
+                .iter()
+                .enumerate()
+                .map(|(i, w)| read_witness(w, &format!("{sat}.witness[{i}]"), false))
+                .collect::<Result<Vec<_>, _>>()?;
+            let witness_nodes = array(&o, "witness_nodes", &sat)?
+                .iter()
+                .map(|x| x.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("{sat}.witness_nodes holds a value that is not a name"))?;
+            Ok(Node3::Simplicity {
+                name,
+                leaf: SimplicityLeaf3 {
+                    program,
+                    program_b64,
+                    cmr,
+                    max_cost_wu: integer(&o, "max_cost_wu", &sat)?,
+                    witness,
+                    witness_nodes,
+                },
+            })
+        }
+        "tapscript" => {
+            let o = fields(v, at, &["leaf", "tapscript", "witness"], &[])?;
+            let items = crate::descriptor::parse_node(
+                &serde_json::json!({"leaf": name, "tapscript": o["tapscript"]}),
+                0,
+                at,
+            )?;
+            let Node::Tapscript { items, .. } = items else {
+                unreachable!("a tapscript leaf")
+            };
+            let witness = array(&o, "witness", at)?
+                .iter()
+                .enumerate()
+                .map(|(i, w)| read_witness(w, &format!("{at}.witness[{i}]"), true))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Node3::Tapscript { name, items, witness })
+        }
+        _ => {
+            let o = fields(v, at, &["leaf", "data"], &[])?;
+            let values = o["data"]
+                .as_array()
+                .ok_or_else(|| format!("{at}.data is not an array"))?
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("{at}.data holds a value that is not a name"))?;
+            Ok(Node3::Data { name, values })
+        }
+    }
+}
+
+fn read_path(v: &Value, at: &str) -> Result<Path3, String> {
+    let o = fields(
+        v,
+        at,
+        &["name", "who", "effect"],
+        &["leaf", "select", "signer", "continues"],
+    )?;
+    let select = match o.get("select") {
+        None => None,
+        Some(s) => {
+            let sat = format!("{at}.select");
+            let so = fields(s, &sat, &["witness", "branch"], &[])?;
+            let branch = array(&so, "branch", &sat)?
+                .iter()
+                .map(|x| x.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("{sat}.branch holds a value that is not a constructor"))?;
+            Some(Select { witness: string(&so, "witness", &sat)?, branch })
+        }
+    };
+    let continues = match o.get("continues") {
+        None => None,
+        Some(c) => {
+            let cat = format!("{at}.continues");
+            let co = fields(c, &cat, &["slots"], &[])?;
+            let slots = co["slots"]
+                .as_object()
+                .ok_or_else(|| format!("{cat}.slots is not an object"))?;
+            let mut m = BTreeMap::new();
+            for (k, x) in slots {
+                m.insert(
+                    k.clone(),
+                    x.as_str()
+                        .ok_or_else(|| format!("{cat}.slots.{k} is not a string"))?
+                        .to_string(),
+                );
+            }
+            Some(m)
+        }
+    };
+    Ok(Path3 {
+        name: string(&o, "name", at)?,
+        who: string(&o, "who", at)?,
+        effect: string(&o, "effect", at)?,
+        leaf: opt_string(&o, "leaf", at)?,
+        select,
+        signer: opt_string(&o, "signer", at)?,
+        continues,
+    })
+}
+
+impl Descriptor3 {
+    /// Reads and checks a version 3 descriptor from its JSON text: the file
+    /// rules, the template hash, the names, the tree, the paths, and every
+    /// Simplicity program (decoded, rooted, typed and costed).
+    ///
+    /// # Errors
+    /// The first rule the file breaks.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.len() > MAX_FILE_BYTES {
+            return Err(format!(
+                "the file is {} bytes, more than the limit of {MAX_FILE_BYTES}",
+                text.len()
+            ));
+        }
+        check_json_depth(text)?;
+        let value = parse_json(text)?;
+        check_integers(&value, "descriptor")?;
+        Self::from_value(&value)
+    }
+
+    /// [`Descriptor3::parse`] of a value already read as JSON.
+    ///
+    /// # Errors
+    /// The first rule the file breaks.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let top = fields(
+            value,
+            "descriptor",
+            &["descriptor", "template", "template_hash", "chains"],
+            &["measured"],
+        )?;
+        let version = integer(&top, "descriptor", "descriptor")?;
+        if version != DESCRIPTOR_V3 {
+            return Err(format!("descriptor version {version} is not 3"));
+        }
+        let template_value = top["template"].clone();
+        printable_value(&template_value, "template")?;
+        let hash = string(&top, "template_hash", "descriptor")?;
+        let chains: Vec<Chain> = serde_json::from_value(top["chains"].clone())
+            .map_err(|e| format!("chains: {e}"))?;
+        for c in &chains {
+            if let Some(g) = &c.genesis {
+                unhex_exact(g, 32).map_err(|e| format!("chain {}: genesis: {e}", c.name))?;
+            }
+        }
+        let t = fields(
+            &template_value,
+            "template",
+            &["name", "version", "summary", "internal_key", "params", "slots", "budget", "tree", "paths"],
+            &["key_path"],
+        )?;
+        let budget_obj = fields(&t["budget"], "template.budget", &["per_witness_byte", "offset", "max"], &[])?;
+        let budget = Budget {
+            per_witness_byte: integer(&budget_obj, "per_witness_byte", "template.budget")?,
+            offset: integer(&budget_obj, "offset", "template.budget")?,
+            max: integer(&budget_obj, "max", "template.budget")?,
+        };
+        let template = Template3 {
+            name: string(&t, "name", "template")?,
+            version: integer(&t, "version", "template")?,
+            summary: string(&t, "summary", "template")?,
+            internal_key: string(&t, "internal_key", "template")?,
+            key_path: opt_string(&t, "key_path", "template")?,
+            params: array(&t, "params", "template")?
+                .iter()
+                .enumerate()
+                .map(|(i, p)| read_param(p, &format!("template.params[{i}]")))
+                .collect::<Result<_, _>>()?,
+            slots: array(&t, "slots", "template")?
+                .iter()
+                .enumerate()
+                .map(|(i, p)| read_param(p, &format!("template.slots[{i}]")))
+                .collect::<Result<_, _>>()?,
+            budget,
+            tree: read_node(&t["tree"], 0, "template.tree")?,
+            paths: array(&t, "paths", "template")?
+                .iter()
+                .enumerate()
+                .map(|(i, p)| read_path(p, &format!("template.paths[{i}]")))
+                .collect::<Result<_, _>>()?,
+        };
+        let computed = template_hash(&template_value);
+        if computed != hash {
+            return Err(format!(
+                "template_hash is {hash}, the template hashes to {computed}"
+            ));
+        }
+        let d = Descriptor3 { template, template_value, template_hash: hash, chains };
+        d.check()?;
+        Ok(d)
+    }
+
+    /// The version 2 model of the same tree: what an instance's output is
+    /// derived from.
+    #[must_use]
+    pub fn model(&self) -> Model {
+        fn conv(n: &Node3) -> Node {
+            match n {
+                Node3::Branch(a, b) => Node::Branch(Box::new(conv(a)), Box::new(conv(b))),
+                Node3::Simplicity { name, leaf } => Node::Simplicity {
+                    name: name.clone(),
+                    // Version 2's model checks a source name and hash that
+                    // version 3 does not require; these stand in for them.
+                    program: SimplicityLeaf {
+                        source: "program.simf".into(),
+                        source_sha256: "00".repeat(32),
+                        compiler: crate::descriptor::Compiler {
+                            name: String::new(),
+                            version: String::new(),
+                        },
+                        cmr: leaf.cmr.clone(),
+                        witness: Vec::new(),
+                        max_cost_wu: leaf.max_cost_wu,
+                    },
+                },
+                Node3::Tapscript { name, items, .. } => Node::Tapscript {
+                    name: name.clone(),
+                    items: items.clone(),
+                },
+                Node3::Data { name, values } => Node::Data {
+                    name: name.clone(),
+                    values: values.clone(),
+                },
+            }
+        }
+        let t = &self.template;
+        Model {
+            internal_key: t.internal_key.clone(),
+            key_path: t.key_path.clone(),
+            params: t.params.clone(),
+            slots: t.slots.clone(),
+            budget: t.budget,
+            tree: conv(&t.tree),
+            paths: t
+                .paths
+                .iter()
+                .map(|p| Path2 {
+                    name: p.name.clone(),
+                    who: p.who.clone(),
+                    effect: p.effect.clone(),
+                    leaf: p.leaf.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn check(&self) -> Result<(), String> {
+        let t = &self.template;
+        // Version 2's rules on the tree, parameters, slots, roles and paths.
+        // Its witness rules are version 2's and are replaced below, so the
+        // model is checked with every witness list empty.
+        self.model().check()?;
+        if t.budget != SEQUENTIA_BUDGET {
+            return Err(format!(
+                "budget {:?} is not the rule a Sequentia node applies, {SEQUENTIA_BUDGET:?}",
+                t.budget
+            ));
+        }
+
+        // §3.1 names.
+        let mut all = BTreeSet::new();
+        let leaves = t.tree.leaves();
+        let named: Vec<(&str, &str)> = t
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), "parameter"))
+            .chain(t.slots.iter().map(|p| (p.name.as_str(), "slot")))
+            .chain(t.paths.iter().map(|p| (p.name.as_str(), "path")))
+            .chain(leaves.iter().map(|(l, _)| (l.name().expect("a leaf"), "leaf")))
+            .collect();
+        for (n, what) in &named {
+            check_name(n, what)?;
+            if !all.insert(*n) {
+                return Err(format!(
+                    "{n} names two of the template's parameters, slots, paths and leaves"
+                ));
+            }
+        }
+
+        // Every witness, in every leaf.
+        let mut seen: BTreeMap<&str, (Option<&str>, &str)> = BTreeMap::new();
+        for (leaf, _) in &leaves {
+            let (lname, wits, tapscript) = match leaf {
+                Node3::Simplicity { name, leaf } => (name.as_str(), &leaf.witness, false),
+                Node3::Tapscript { name, witness, .. } => (name.as_str(), witness, true),
+                _ => continue,
+            };
+            if wits.len() > MAX_WITNESSES {
+                return Err(format!(
+                    "leaf {lname} declares {} witnesses, more than {MAX_WITNESSES}",
+                    wits.len()
+                ));
+            }
+            let mut here = BTreeSet::new();
+            for w in wits {
+                check_name(&w.name, "witness")?;
+                if !here.insert(w.name.as_str()) {
+                    return Err(format!("leaf {lname}: witness {} is named twice", w.name));
+                }
+                if let Some(r) = &w.role {
+                    if !ROLES.contains(&r.as_str()) {
+                        return Err(format!("leaf {lname}: witness {}: role {r} is not allowed", w.name));
+                    }
+                }
+                check_witness_source(t, lname, w, wits, tapscript)?;
+                let from_instance = w.source.starts_with("param:") || w.source.starts_with("slot:");
+                if !from_instance && all.contains(w.name.as_str()) {
+                    return Err(format!(
+                        "leaf {lname}: witness {} is a name of the template",
+                        w.name
+                    ));
+                }
+                match seen.get(w.name.as_str()) {
+                    Some((ty, src)) if (*ty, *src) != (w.ty.as_deref(), w.source.as_str()) => {
+                        return Err(format!(
+                            "witness {} differs between leaves in type or source",
+                            w.name
+                        ))
+                    }
+                    _ => {
+                        seen.insert(&w.name, (w.ty.as_deref(), &w.source));
+                    }
+                }
+            }
+            if tapscript {
+                let Node3::Tapscript { items, .. } = leaf else { unreachable!() };
+                check_signature_pushes(t, lname, items, wits)?;
+            }
+        }
+
+        // Every Simplicity program.
+        for (leaf, _) in &leaves {
+            if let Node3::Simplicity { name, leaf } = leaf {
+                check_program(leaf).map_err(|e| format!("leaf {name}: {e}"))?;
+            }
+        }
+
+        // §3.4 to §3.5, and §3.11: the paths.
+        let leaf_of = |n: &str| leaves.iter().map(|(l, _)| *l).find(|l| l.name() == Some(n));
+        let mut by_leaf: BTreeMap<&str, Vec<&Path3>> = BTreeMap::new();
+        for p in &t.paths {
+            if let Some(l) = &p.leaf {
+                by_leaf.entry(l.as_str()).or_default().push(p);
+            } else if p.select.is_some() || p.signer.is_some() || p.continues.is_some() {
+                return Err(format!(
+                    "path {}: the key path has no select, signer or continues",
+                    p.name
+                ));
+            }
+        }
+        for (lname, paths) in &by_leaf {
+            let leaf = leaf_of(lname).expect("checked by the model");
+            let wits: &[Witness3] = match leaf {
+                Node3::Simplicity { leaf, .. } => &leaf.witness,
+                Node3::Tapscript { witness, .. } => witness,
+                _ => unreachable!("checked by the model"),
+            };
+            check_selects(lname, paths, wits)?;
+            for p in paths {
+                if let Some(s) = &p.signer {
+                    check_signer(p, s, leaf, wits)?;
+                }
+                if let Some(c) = &p.continues {
+                    check_continues(t, p, c, wits)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_witness_source(
+    t: &Template3,
+    lname: &str,
+    w: &Witness3,
+    wits: &[Witness3],
+    tapscript: bool,
+) -> Result<(), String> {
+    let field = |n: &str| -> Option<(&Param, bool)> {
+        t.params
+            .iter()
+            .find(|p| p.name == n)
+            .map(|p| (p, false))
+            .or_else(|| t.slots.iter().find(|p| p.name == n).map(|p| (p, true)))
+    };
+    let bad = |why: String| Err(format!("leaf {lname}: witness {}: {why}", w.name));
+    if tapscript {
+        if let Some(k) = w.source.strip_prefix("signature:bip341_default:") {
+            if w.ty.is_some() {
+                return bad("a signature item has no type".into());
+            }
+            return match t.params.iter().find(|p| p.name == k) {
+                Some(p) if p.ty == "Pubkey" => Ok(()),
+                _ => bad(format!("{k} is no Pubkey parameter")),
+            };
+        }
+        if w.source == "spender" {
+            let ty = w.ty.as_deref().unwrap_or("");
+            let n = ty
+                .strip_prefix("bytes<")
+                .and_then(|r| r.strip_suffix('>'))
+                .filter(|d| !d.is_empty() && !d.starts_with('0') && d.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|d| d.parse::<usize>().ok());
+            return match n {
+                Some(n) if (1..=MAX_TAPSCRIPT_ITEM).contains(&n) => Ok(()),
+                Some(n) => bad(format!("bytes<{n}> is over the limit of 80 bytes")),
+                None => bad(format!("type {ty:?} is not bytes<n>")),
+            };
+        }
+        return bad(format!(
+            "source {} is not one the specification lists",
+            w.source
+        ));
+    }
+    let ty_s = w.ty.as_deref().expect("a Simplicity witness has a type");
+    let ty = parse_type(ty_s).map_err(|e| format!("leaf {lname}: witness {}: {e}", w.name))?;
+    if let Some(r) = &w.role {
+        if r == "pubkey" && ty != Ty::Pubkey {
+            return bad("a pubkey is of type Pubkey".into());
+        }
+        if r == "sequence" && ty != Ty::Word(32) {
+            return bad("a sequence is of type u32".into());
+        }
+    }
+    for (prefix, is_slot) in [("param:", false), ("slot:", true)] {
+        if let Some(n) = w.source.strip_prefix(prefix) {
+            let kind = if is_slot { "slot" } else { "parameter" };
+            return match field(n) {
+                Some((p, s)) if s == is_slot => {
+                    if w.name != n {
+                        bad(format!("it takes {prefix}{n} and so is named {n}"))
+                    } else if p.ty != ty_s {
+                        bad(format!("type {ty_s} is not the {kind}'s {}", p.ty))
+                    } else {
+                        Ok(())
+                    }
+                }
+                _ => bad(format!("{n} is no {kind}")),
+            };
+        }
+    }
+    if w.source == "spender" {
+        return Ok(());
+    }
+    if let Some(rest) = w.source.strip_prefix("signature:sig_all_hash:") {
+        if ty != Ty::Signature {
+            return bad("a signature is of type Signature, by a Pubkey parameter".into());
+        }
+        if let Some(key) = rest.strip_prefix("spender:") {
+            return if wits
+                .iter()
+                .any(|k| k.name == key && k.source == "spender" && k.ty.as_deref() == Some("Pubkey"))
+            {
+                Ok(())
+            } else {
+                bad(format!("{key} is no spender witness of type Pubkey"))
+            };
+        }
+        return match t.params.iter().find(|p| p.name == rest) {
+            Some(p) if p.ty == "Pubkey" => Ok(()),
+            Some(_) => bad("a signature is of type Signature, by a Pubkey parameter".into()),
+            None => bad(format!("{rest} is no parameter")),
+        };
+    }
+    bad(format!(
+        "source {} is not one the specification lists",
+        w.source
+    ))
+}
+
+fn check_signature_pushes(
+    t: &Template3,
+    lname: &str,
+    items: &[ScriptItem],
+    wits: &[Witness3],
+) -> Result<(), String> {
+    let _ = t;
+    for w in wits {
+        let Some(k) = w.source.strip_prefix("signature:bip341_default:") else {
+            continue;
+        };
+        let ok = items.windows(2).any(|pair| {
+            matches!(&pair[0], ScriptItem::Push(p) if p == k)
+                && matches!(&pair[1], ScriptItem::Bytes(b) if matches!(b.first(), Some(0xac | 0xad | 0xba)))
+        });
+        if !ok {
+            return Err(format!(
+                "leaf {lname}: witness {}: {k} is not pushed right before a signature opcode",
+                w.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The constructors a step may take on a type, and the type it moves to.
+fn step<'a>(t: &'a Ty, c: &str) -> Option<Ty> {
+    match (t, c) {
+        (Ty::Either(a, _), "left") => Some((**a).clone()),
+        (Ty::Either(_, b), "right") => Some((**b).clone()),
+        (Ty::Option(_), "none") | (Ty::Bool, "false" | "true") => Some(Ty::Tuple(Vec::new())),
+        (Ty::Option(a), "some") => Some((**a).clone()),
+        _ => None,
+    }
+}
+
+fn constructors(t: &Ty) -> Option<[&'static str; 2]> {
+    match t {
+        Ty::Either(..) => Some(["left", "right"]),
+        Ty::Option(..) => Some(["none", "some"]),
+        Ty::Bool => Some(["false", "true"]),
+        _ => None,
+    }
+}
+
+/// True when the branch prefixes cover every value of `t` exactly once.
+fn partitions(t: &Ty, prefixes: &[&[String]]) -> bool {
+    if prefixes.iter().any(|p| p.is_empty()) {
+        return prefixes.len() == 1;
+    }
+    let Some(cs) = constructors(t) else { return false };
+    cs.iter().all(|c| {
+        let tails: Vec<&[String]> = prefixes
+            .iter()
+            .filter(|p| p[0] == *c)
+            .map(|p| &p[1..])
+            .collect();
+        !tails.is_empty() && partitions(&step(t, c).expect("a constructor of t"), &tails)
+    })
+}
+
+fn check_selects(lname: &str, paths: &[&Path3], wits: &[Witness3]) -> Result<(), String> {
+    if paths.len() == 1 {
+        if let Some(p) = paths.iter().find(|p| p.select.is_some()) {
+            return Err(format!(
+                "path {}: select is refused on a path whose leaf has one path",
+                p.name
+            ));
+        }
+        return Ok(());
+    }
+    let mut witness: Option<&str> = None;
+    let mut ty: Option<Ty> = None;
+    for p in paths {
+        let s = p.select.as_ref().ok_or_else(|| {
+            format!(
+                "path {}: select is required, since leaf {lname} has more than one path",
+                p.name
+            )
+        })?;
+        let w = wits
+            .iter()
+            .find(|w| w.name == s.witness && w.source == "spender" && w.ty.is_some())
+            .ok_or_else(|| {
+                format!(
+                    "path {}: select names {}, which is no spender witness of leaf {lname}",
+                    p.name, s.witness
+                )
+            })?;
+        let wt = parse_type(w.ty.as_deref().expect("checked"))?;
+        let mut cur = wt.clone();
+        for c in &s.branch {
+            cur = step(&cur, c).ok_or_else(|| {
+                format!(
+                    "path {}: select step {c} does not apply to type {cur}",
+                    p.name
+                )
+            })?;
+        }
+        match witness {
+            None => {
+                witness = Some(&w.name);
+                ty = Some(wt);
+            }
+            Some(other) if other != w.name => {
+                return Err(format!(
+                    "leaf {lname}: its paths select by more than one witness ({other}, {})",
+                    w.name
+                ))
+            }
+            _ => {}
+        }
+    }
+    let prefixes: Vec<&[String]> = paths
+        .iter()
+        .map(|p| p.select.as_ref().expect("checked").branch.as_slice())
+        .collect();
+    if !partitions(ty.as_ref().expect("at least two paths"), &prefixes) {
+        return Err(format!(
+            "leaf {lname}: the paths' selects do not partition the type of {}: some value matches none or two",
+            witness.expect("set")
+        ));
+    }
+    Ok(())
+}
+
+fn check_signer(p: &Path3, s: &str, leaf: &Node3, wits: &[Witness3]) -> Result<(), String> {
+    let w = wits.iter().find(|w| w.name == s).ok_or_else(|| {
+        format!("path {}: signer {s} names no witness of its leaf", p.name)
+    })?;
+    match leaf {
+        Node3::Simplicity { .. } => {
+            if let Some(rest) = w.source.strip_prefix("signature:sig_all_hash:") {
+                if let Some(key) = rest.strip_prefix("spender:") {
+                    let ok = wits.iter().any(|k| {
+                        k.name == key && k.source == "spender" && k.ty.as_deref() == Some("Pubkey")
+                    });
+                    if !ok {
+                        return Err(format!(
+                            "path {}: signer {s}: {key} is no spender witness of type Pubkey",
+                            p.name
+                        ));
+                    }
+                }
+                Ok(())
+            } else {
+                Err(format!(
+                    "path {}: signer {s} is not a signature witness (signature:sig_all_hash:...)",
+                    p.name
+                ))
+            }
+        }
+        Node3::Tapscript { .. } => {
+            if w.source.starts_with("signature:bip341_default:") {
+                Ok(())
+            } else {
+                Err(format!(
+                    "path {}: signer {s} is not a signature item (signature:bip341_default:...)",
+                    p.name
+                ))
+            }
+        }
+        _ => unreachable!("a path spends a Simplicity or tapscript leaf"),
+    }
+}
+
+fn check_continues(
+    t: &Template3,
+    p: &Path3,
+    c: &BTreeMap<String, String>,
+    wits: &[Witness3],
+) -> Result<(), String> {
+    let want: BTreeSet<&str> = t.slots.iter().map(|s| s.name.as_str()).collect();
+    let got: BTreeSet<&str> = c.keys().map(String::as_str).collect();
+    if want != got {
+        return Err(format!(
+            "path {}: continues lists {got:?}; it lists every slot of the template, {want:?}",
+            p.name
+        ));
+    }
+    for (slot, how) in c {
+        if how == "same" {
+            continue;
+        }
+        let Some(w) = how.strip_prefix("witness:") else {
+            return Err(format!(
+                "path {}: continues {slot}: {how} is not same or witness:W",
+                p.name
+            ));
+        };
+        let decl = wits.iter().find(|x| x.name == w).ok_or_else(|| {
+            format!("path {}: continues {slot}: {w} is no witness of its leaf", p.name)
+        })?;
+        let slot_ty = &t.slots.iter().find(|s| &s.name == slot).expect("checked").ty;
+        let wty = decl.ty.as_deref().unwrap_or("");
+        let same = wty == slot_ty
+            || (decl.ty.is_some()
+                && parse_type(wty).ok() == parse_type(slot_ty).ok()
+                && parse_type(wty).is_ok());
+        if !same {
+            return Err(format!(
+                "path {}: continues {slot}: witness {w} is of type {wty}, not the slot's {slot_ty}",
+                p.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Programs
+
+/// What decoding a program gives.
+#[derive(Debug, Clone)]
+pub struct ProgramFacts {
+    pub cmr: String,
+    /// Each witness node's type, in the order the encoding lists them.
+    pub witness_types: Vec<Arc<Final>>,
+    /// The static cost bound with every branch kept, in milli weight units.
+    pub cost_milli: u64,
+}
+
+/// Decodes a program without witness data, with the Elements jets, and
+/// reads its root, its witness nodes' types in encoding order, and its cost
+/// bound. Refuses a program that does not decode or has a disconnect node.
+///
+/// # Errors
+/// Says why.
+pub fn read_program(bytes: &[u8]) -> Result<ProgramFacts, String> {
+    if bytes.len() > MAX_PROGRAM_BYTES {
+        return Err(format!(
+            "the program is {} bytes, more than the limit of {MAX_PROGRAM_BYTES}",
+            bytes.len()
+        ));
+    }
+    let node = CommitNode::decode::<_, Elements>(BitIter::from(bytes))
+        .map_err(|e| format!("the program does not decode: {e}"))?;
+    let mut witness_types = Vec::new();
+    for item in node.as_ref().post_order_iter::<InternalSharing>() {
+        match item.node.inner() {
+            Inner::Disconnect(..) => return Err("the program has a disconnect node".into()),
+            Inner::Witness(..) => witness_types.push(Arc::clone(&item.node.arrow().target)),
+            _ => {}
+        }
+    }
+    // The bound depends on types alone, so each witness is given its zero value.
+    struct Zero;
+    impl Converter<Commit, Redeem> for Zero {
+        type Error = String;
+        fn convert_witness(
+            &mut self,
+            data: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
+            _: &simplicityhl::simplicity::node::NoWitness,
+        ) -> Result<SValue, String> {
+            Ok(SValue::zero(&data.node.arrow().target))
+        }
+        fn convert_disconnect(
+            &mut self,
+            _: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
+            _: Option<&Arc<RedeemNode>>,
+            _: &NoDisconnect,
+        ) -> Result<Arc<RedeemNode>, String> {
+            Err("disconnect".into())
+        }
+        fn convert_data(
+            &mut self,
+            data: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
+            inner: Inner<&Arc<RedeemNode>, &Arc<RedeemNode>, &SValue>,
+        ) -> Result<Arc<simplicityhl::simplicity::node::RedeemData>, String> {
+            let inner = inner
+                .map(|node| node.cached_data())
+                .map_disconnect(|node| node.cached_data())
+                .map_witness(SValue::shallow_clone);
+            Ok(Arc::new(simplicityhl::simplicity::node::RedeemData::new(
+                data.node.arrow().shallow_clone(),
+                inner,
+            )))
+        }
+    }
+    let redeem = node.convert::<InternalSharing, _, _>(&mut Zero)?;
+    Ok(ProgramFacts {
+        cmr: hex(node.cmr().as_ref()),
+        witness_types,
+        cost_milli: cost_milli(&redeem),
+    })
+}
+
+fn cost_milli(node: &RedeemNode) -> u64 {
+    let s = format!("{:?}", node.bounds().cost);
+    s.trim_start_matches("Cost(")
+        .trim_end_matches(')')
+        .parse()
+        .expect("Cost prints as Cost(n)")
+}
+
+/// `max_cost_wu`: the cost bound in weight units, rounded up.
+#[must_use]
+pub fn milli_to_wu(milli: u64) -> u64 {
+    milli.div_ceil(1000)
+}
+
+fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
+    let facts = read_program(&leaf.program)?;
+    if facts.cmr != leaf.cmr {
+        return Err(format!(
+            "cmr is {}, the program's commitment root is {}",
+            leaf.cmr, facts.cmr
+        ));
+    }
+    if facts.witness_types.len() != leaf.witness_nodes.len() {
+        return Err(format!(
+            "witness_nodes lists {} names, the program has {} witness nodes",
+            leaf.witness_nodes.len(),
+            facts.witness_types.len()
+        ));
+    }
+    let declared: BTreeMap<&str, &Witness3> =
+        leaf.witness.iter().map(|w| (w.name.as_str(), w)).collect();
+    for (i, (n, ty)) in leaf.witness_nodes.iter().zip(&facts.witness_types).enumerate() {
+        let w = declared.get(n.as_str()).ok_or_else(|| {
+            format!("witness_nodes[{i}] names {n}, which is no declared witness")
+        })?;
+        let want = structure(&parse_type(w.ty.as_deref().expect("a type"))?);
+        if want.tmr() != ty.tmr() {
+            return Err(format!(
+                "witness node {i} ({n}) is of type {}, not the structure of {}",
+                structure_text(ty),
+                w.ty.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    for w in &leaf.witness {
+        let from_instance = w.source.starts_with("param:") || w.source.starts_with("slot:");
+        if !from_instance && !leaf.witness_nodes.iter().any(|n| n == &w.name) {
+            return Err(format!(
+                "witness {} is declared and names no witness node",
+                w.name
+            ));
+        }
+    }
+    let wu = milli_to_wu(facts.cost_milli);
+    if wu != leaf.max_cost_wu {
+        return Err(format!(
+            "max_cost_wu is {}, the program's cost bound is {wu}",
+            leaf.max_cost_wu
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// §3.6: the forms a wallet reads
+
+/// The four readable forms, by name.
+pub const FORMS: [&str; 4] = [
+    "key-alone-tapscript",
+    "key-alone-simplicity",
+    "lock-time-then-key",
+    "relative-lock-then-key",
+];
+
+/// The form a leaf is read in, or `None` when it is unreadable. `values`
+/// are the instance's parameter values, when known: a lock time's form
+/// depends on its value (a `height` below 500,000,000, a `time` at or above,
+/// never 0).
+#[must_use]
+pub fn readable_form(
+    t: &Template3,
+    leaf_name: &str,
+    values: Option<&BTreeMap<String, String>>,
+) -> Option<&'static str> {
+    let leaves = t.tree.leaves();
+    let is_key = |k: &str| {
+        t.params
+            .iter()
+            .any(|p| p.name == k && p.ty == "Pubkey" && p.role == "pubkey")
+    };
+    let param = |k: &str| t.params.iter().find(|p| p.name == k);
+    let leaf = leaves.iter().map(|(l, _)| *l).find(|l| l.name() == Some(leaf_name))?;
+    match leaf {
+        Node3::Tapscript { items, .. } => {
+            use ScriptItem::{Bytes, Num, Push};
+            match items.as_slice() {
+                [Push(k), Bytes(b)] if b == &[0xac] && is_key(k) => Some(FORMS[0]),
+                [Num(n), Bytes(op), Push(k), Bytes(b)]
+                    if b == &[0xac] && is_key(k) && param(n).is_some_and(|p| p.ty == "u32") =>
+                {
+                    let p = param(n).expect("checked");
+                    if op == &[0xb1, 0x75] && (p.role == "height" || p.role == "time") {
+                        if let Some(v) = values.and_then(|m| m.get(n)) {
+                            let x = u32::from_str_radix(v, 16).ok()?;
+                            let ok = x != 0
+                                && ((p.role == "height" && x < 500_000_000)
+                                    || (p.role == "time" && x >= 500_000_000));
+                            if !ok {
+                                return None;
+                            }
+                        }
+                        Some(FORMS[2])
+                    } else if op == &[0xb2, 0x75] && p.role == "sequence" {
+                        Some(FORMS[3])
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }
+        Node3::Simplicity { leaf: l, .. } => {
+            if l.cmr != ONE_KEY_ROOT {
+                return None;
+            }
+            // In a branch with a data leaf whose only value is a key.
+            fn sibling<'a>(n: &'a Node3, name: &str) -> Option<&'a Node3> {
+                if let Node3::Branch(a, b) = n {
+                    if a.name() == Some(name) {
+                        return Some(b);
+                    }
+                    if b.name() == Some(name) {
+                        return Some(a);
+                    }
+                    return sibling(a, name).or_else(|| sibling(b, name));
+                }
+                None
+            }
+            match sibling(&t.tree, leaf_name) {
+                Some(Node3::Data { values: v, .. }) if v.len() == 1 && is_key(&v[0]) => Some(FORMS[1]),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §3.7: the witness stack and the annex
+
+fn compact_size(n: usize) -> usize {
+    match n {
+        0..=0xfc => 1,
+        0xfd..=0xffff => 3,
+        0x1_0000..=0xffff_ffff => 5,
+        _ => 9,
+    }
+}
+
+/// The size of a witness stack as consensus serializes it.
+#[must_use]
+pub fn stack_size(items: &[Vec<u8>]) -> usize {
+    compact_size(items.len())
+        + items
+            .iter()
+            .map(|i| compact_size(i.len()) + i.len())
+            .sum::<usize>()
+}
+
+/// The budget a stack earns: `min(4 × size + 50, 4,000,050)` weight units.
+#[must_use]
+pub fn stack_budget(items: &[Vec<u8>]) -> u64 {
+    SEQUENTIA_BUDGET.earned(stack_size(items) as u64)
+}
+
+/// The annex a Simplicity spend needs: `None` when the four items cover the
+/// cost (in weight units, rounded up), else `0x50` and zeros of the smallest
+/// length that does.
+///
+/// # Errors
+/// When no annex of at most [`MAX_ANNEX`] bytes covers the cost.
+pub fn annex_for(items: &[Vec<u8>], cost_wu: u64) -> Result<Option<Vec<u8>>, String> {
+    if stack_budget(items) >= cost_wu {
+        return Ok(None);
+    }
+    let mut stack = items.to_vec();
+    stack.push(vec![0x50]);
+    // The budget grows by four per byte, but a length prefix can grow by more
+    // than one byte at once, so search upward from the least that could do.
+    let base = stack_size(items) as u64;
+    let need = cost_wu.saturating_sub(SEQUENTIA_BUDGET.offset).div_ceil(4);
+    let mut len = usize::try_from(need.saturating_sub(base).saturating_sub(4).max(1)).unwrap_or(1);
+    loop {
+        if len > MAX_ANNEX {
+            return Err(format!(
+                "a cost of {cost_wu} weight units needs an annex longer than {MAX_ANNEX} bytes"
+            ));
+        }
+        let mut annex = vec![0u8; len];
+        annex[0] = 0x50;
+        stack.pop();
+        stack.push(annex);
+        if stack_budget(&stack) >= cost_wu {
+            // The smallest: one shorter must not cover it.
+            let shorter_ok = if len == 1 {
+                stack_budget(items) >= cost_wu
+            } else {
+                let mut s = items.to_vec();
+                let mut a = vec![0u8; len - 1];
+                a[0] = 0x50;
+                s.push(a);
+                stack_budget(&s) >= cost_wu
+            };
+            if shorter_ok {
+                len -= 1;
+                continue;
+            }
+            return Ok(stack.pop());
+        }
+        len += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §3.12: reading a spent state's witness values
+
+/// What a follower reads from a spend: each reached witness name's value.
+pub type Reading = BTreeMap<String, Value>;
+
+/// Walks a template's program and a spend's pruned program together, and
+/// reads the values of the witness nodes the spend reached.
+///
+/// `program` and `witness` are the spend's first two witness stack items:
+/// the satisfied witness values and the pruned program, in the node's order
+/// (witness values first).
+///
+/// # Errors
+/// When the walk fails; it then reads nothing.
+pub fn walk(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Reading, String> {
+    let template = CommitNode::decode::<_, Elements>(BitIter::from(leaf.program.as_slice()))
+        .map_err(|e| format!("the template's program does not decode: {e}"))?;
+    let pruned = RedeemNode::decode::<_, _, Elements>(BitIter::from(program), BitIter::from(witness))
+        .map_err(|e| format!("the pruned program does not decode: {e}"))?;
+    if hex(pruned.cmr().as_ref()) != leaf.cmr {
+        return Err(format!(
+            "the pruned program's root is {}, not the leaf's cmr {}",
+            hex(pruned.cmr().as_ref()),
+            leaf.cmr
+        ));
+    }
+    // The template's witness nodes, by pointer, in encoding order.
+    let mut index: HashMap<*const CommitNode, usize> = HashMap::new();
+    for item in template.as_ref().post_order_iter::<InternalSharing>() {
+        if let Inner::Witness(..) = item.node.inner() {
+            let k = index.len();
+            index.insert(item.node as *const CommitNode, k);
+        }
+    }
+    let declared: BTreeMap<&str, &Witness3> =
+        leaf.witness.iter().map(|w| (w.name.as_str(), w)).collect();
+    let mut reached: BTreeMap<String, Value> = BTreeMap::new();
+    let mut done: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut stack: Vec<(&CommitNode, &RedeemNode)> = vec![(template.as_ref(), pruned.as_ref())];
+    while let Some((t, p)) = stack.pop() {
+        if !done.insert((t as *const _ as usize, p as *const _ as usize)) {
+            continue;
+        }
+        let mismatch = || {
+            format!(
+                "the pruned program differs from the template's at a position ({} where the template has {})",
+                inner_name(p.inner()),
+                inner_name(t.inner())
+            )
+        };
+        match (t.inner(), p.inner()) {
+            (Inner::Iden, Inner::Iden) | (Inner::Unit, Inner::Unit) => {}
+            (Inner::Fail(a), Inner::Fail(b)) if a == b => {}
+            (Inner::Jet(a), Inner::Jet(b)) if a.cmr() == b.cmr() => {}
+            (Inner::Word(a), Inner::Word(b)) if a == b => {}
+            (Inner::InjL(a), Inner::InjL(b))
+            | (Inner::InjR(a), Inner::InjR(b))
+            | (Inner::Take(a), Inner::Take(b))
+            | (Inner::Drop(a), Inner::Drop(b)) => stack.push((a, b)),
+            (Inner::Comp(a, b), Inner::Comp(c, d))
+            | (Inner::Case(a, b), Inner::Case(c, d))
+            | (Inner::Pair(a, b), Inner::Pair(c, d)) => {
+                stack.push((a, c));
+                stack.push((b, d));
+            }
+            (Inner::Case(a, b), Inner::AssertL(c, h)) => {
+                if b.cmr() != *h {
+                    return Err(format!("{} (hidden {} where the template's branch is {})", mismatch(), h, b.cmr()));
+                }
+                stack.push((a, c));
+            }
+            (Inner::Case(a, b), Inner::AssertR(h, d)) => {
+                if a.cmr() != *h {
+                    return Err(format!("{} (hidden {} where the template's branch is {})", mismatch(), h, a.cmr()));
+                }
+                stack.push((b, d));
+            }
+            (Inner::AssertL(a, h), Inner::AssertL(c, g)) if h == g => stack.push((a, c)),
+            (Inner::AssertR(h, b), Inner::AssertR(g, d)) if h == g => stack.push((b, d)),
+            (Inner::Witness(..), Inner::Witness(v)) => {
+                let k = index[&(t as *const CommitNode)];
+                let name = &leaf.witness_nodes[k];
+                let w = declared[name.as_str()];
+                let ty = parse_type(w.ty.as_deref().expect("a type"))?;
+                let want = structure(&ty);
+                if want.tmr() != p.arrow().target.tmr() {
+                    return Err(format!(
+                        "witness {name} is of type {} in the spend, not the structure of {}",
+                        structure_text(&p.arrow().target),
+                        w.ty.as_deref().unwrap_or("")
+                    ));
+                }
+                let bits: Vec<bool> = v.iter_compact().collect();
+                let mut at = 0;
+                let value = bits_value(&ty, &bits, &mut at)?;
+                if at != bits.len() {
+                    return Err(format!("witness {name}'s value is not of its type's width"));
+                }
+                match reached.get(name) {
+                    Some(prev) if prev != &value => {
+                        return Err(format!(
+                            "witness {name} carries two values in one spend"
+                        ))
+                    }
+                    _ => {
+                        reached.insert(name.clone(), value);
+                    }
+                }
+            }
+            _ => return Err(mismatch()),
+        }
+    }
+    Ok(reached)
+}
+
+fn inner_name<C, X, W>(i: &Inner<C, X, W>) -> &'static str {
+    match i {
+        Inner::Iden => "iden",
+        Inner::Unit => "unit",
+        Inner::InjL(_) => "injl",
+        Inner::InjR(_) => "injr",
+        Inner::Take(_) => "take",
+        Inner::Drop(_) => "drop",
+        Inner::Comp(..) => "comp",
+        Inner::Case(..) | Inner::AssertL(..) | Inner::AssertR(..) => "case",
+        Inner::Pair(..) => "pair",
+        Inner::Disconnect(..) => "disconnect",
+        Inner::Witness(_) => "witness",
+        Inner::Fail(_) => "fail",
+        Inner::Jet(_) => "jet",
+        Inner::Word(_) => "word",
+    }
+}
+
+/// The path a spend took: the one of the leaf's paths whose `select` matches
+/// the value the spend carries for the selecting witness; a leaf with one
+/// path needs no selector.
+///
+/// # Errors
+/// When the selecting witness was not reached, or no path matches.
+pub fn spent_path<'a>(t: &'a Template3, leaf: &str, reading: &Reading) -> Result<&'a Path3, String> {
+    let paths: Vec<&Path3> = t.paths.iter().filter(|p| p.leaf.as_deref() == Some(leaf)).collect();
+    if paths.len() == 1 {
+        return Ok(paths[0]);
+    }
+    for p in &paths {
+        let s = p.select.as_ref().expect("checked");
+        let v = reading
+            .get(&s.witness)
+            .ok_or_else(|| format!("the selecting witness {} was not reached", s.witness))?;
+        if matches_branch(v, &s.branch) {
+            return Ok(p);
+        }
+    }
+    Err("no path's select matches the spend".into())
+}
+
+fn matches_branch(v: &Value, branch: &[String]) -> bool {
+    let mut cur = v;
+    for c in branch {
+        cur = match (c.as_str(), cur) {
+            ("false", Value::Bool(false)) | ("true", Value::Bool(true)) => &Value::Null,
+            (k, Value::Object(m)) if m.len() == 1 && m.contains_key(k) => &m[k],
+            _ => return false,
+        };
+    }
+    true
+}
+
+/// What a follower finds as the next state of a spent state (§3.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// The output at this index carries the next state, with these slots.
+    Found { output: usize, slots: BTreeMap<String, String> },
+    /// The next state is unknown, and why.
+    Unknown(String),
+}
+
+/// The cost bound of a spend's pruned program, decoded with its witness
+/// data, in milli weight units.
+///
+/// # Errors
+/// When the program does not decode.
+pub fn read_pruned_cost(witness: &[u8], program: &[u8]) -> Result<u64, String> {
+    let pruned = RedeemNode::decode::<_, _, Elements>(BitIter::from(program), BitIter::from(witness))
+        .map_err(|e| format!("the pruned program does not decode: {e}"))?;
+    Ok(cost_milli(&pruned))
+}
+
+/// Reads a spend of an instance (§3.12): `stack` is the input's witness stack,
+/// witness values, pruned program, root and control block, then an annex if
+/// any. Finds the Simplicity leaf of the instance the spend reveals, and walks
+/// it. Returns the leaf's name and the values read.
+///
+/// # Errors
+/// When the spend reveals no Simplicity leaf of the instance, or the walk fails.
+pub fn walk_stack(
+    d: &Descriptor3,
+    params: &BTreeMap<String, String>,
+    slots: &BTreeMap<String, String>,
+    stack: &[Vec<u8>],
+) -> Result<(String, Reading), String> {
+    let items = match stack {
+        [a, b, c, e] => [a, b, c, e],
+        [a, b, c, e, x] if x.first() == Some(&0x50) => [a, b, c, e],
+        _ => return Err("the spend's stack is not a Simplicity spend's".into()),
+    };
+    let derived = d.model().derive(params, slots)?;
+    let leaves = d.template.tree.leaves();
+    for (leaf, _) in &leaves {
+        if let Node3::Simplicity { name, leaf } = leaf {
+            let lv = &derived.leaves[name];
+            if lv.control_block.as_deref() == Some(hex(items[3]).as_str()) && hex(items[2]) == leaf.cmr {
+                return walk(leaf, items[0], items[1]).map(|r| (name.clone(), r));
+            }
+        }
+    }
+    Err("the spend's leaf is not a Simplicity leaf of the instance".into())
+}
+
+/// Follows a spend of an instance (§3.11): reads the witness values, picks
+/// the path, builds the next slots from the same parameters, derives the next
+/// script and looks for it among `outputs` (each output's script, hex).
+#[must_use]
+pub fn follow_stack(
+    d: &Descriptor3,
+    params: &BTreeMap<String, String>,
+    slots: &BTreeMap<String, String>,
+    stack: &[Vec<u8>],
+    outputs: &[String],
+) -> Next {
+    let t = &d.template;
+    let (leaf_name, reading) = match walk_stack(d, params, slots, stack) {
+        Ok(r) => r,
+        Err(e) => return Next::Unknown(format!("the walk failed: {e}")),
+    };
+    let path = match spent_path(t, &leaf_name, &reading) {
+        Ok(p) => p,
+        Err(e) => return Next::Unknown(e),
+    };
+    let Some(c) = &path.continues else {
+        return Next::Unknown(format!("path {} declares no continues", path.name));
+    };
+    let mut next = BTreeMap::new();
+    for (slot, how) in c {
+        let v = if how == "same" {
+            slots.get(slot).cloned().unwrap_or_default()
+        } else {
+            let w = how.trim_start_matches("witness:");
+            match reading.get(w) {
+                None => {
+                    return Next::Unknown(format!(
+                        "witness {w}, which continues names, was not reached by the spend"
+                    ))
+                }
+                Some(Value::String(s)) => s.clone(),
+                Some(other) => {
+                    return Next::Unknown(format!(
+                        "witness {w}'s value {other} is not a slot value"
+                    ))
+                }
+            }
+        };
+        next.insert(slot.clone(), v);
+    }
+    let derived = match d.model().derive(params, &next) {
+        Ok(x) => x,
+        Err(e) => return Next::Unknown(format!("the next state does not derive: {e}")),
+    };
+    let hits: Vec<usize> = outputs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| **s == derived.script_pubkey)
+        .map(|(i, _)| i)
+        .collect();
+    match hits.as_slice() {
+        [i] => Next::Found { output: *i, slots: next },
+        [] => Next::Unknown("no output carries the derived script".into()),
+        _ => Next::Unknown("more than one output carries the derived script".into()),
+    }
+}
+
+/// The value of a script number item, for tests and vectors.
+#[must_use]
+pub fn num_item(v: u64) -> Vec<u8> {
+    script_num(v)
+}
+
+/// The byte width of a parameter type.
+#[must_use]
+pub fn param_width(ty: &str) -> Option<usize> {
+    type_width(ty)
+}
+
+/// The NUMS key, for builders of templates in tests.
+#[must_use]
+pub fn nums() -> &'static str {
+    NUMS_KEY
+}
+
+/// A witness declaration as version 2 writes it, for comparisons in tests.
+#[must_use]
+pub fn as_v2_witness(w: &Witness3) -> WitnessValue {
+    WitnessValue {
+        name: w.name.clone(),
+        ty: w.ty.clone().unwrap_or_default(),
+        source: w.source.clone(),
+    }
+}
