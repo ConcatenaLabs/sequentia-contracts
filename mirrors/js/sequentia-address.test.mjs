@@ -1,5 +1,6 @@
-// Checks the JavaScript mirror against every template's golden vectors, and
-// against the refusals every reader must make (mirrors/fixtures/refusals.json).
+// Checks the JavaScript mirror against every template's golden vectors, against
+// version 3's vectors (docs/descriptor-vectors), and against the refusals and
+// readable forms every reader must give (mirrors/fixtures/refusals.json).
 //   node --test mirrors/js/sequentia-address.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +9,10 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   derive, templateHash, segwitV1Address, parseDescriptor, tagged, paramBytes, model, scriptNum,
+  checkDescriptor, parseType, typeText, structure, valueBits, bitsValue, readableForm, stackSize,
+  stackBudget, annexFor, prunedCost, walkStack, followStack,
 } from './sequentia-address.mjs';
+import * as S from './sequentia-simplicity.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const fixtures = join(root, 'mirrors', 'fixtures');
@@ -71,11 +75,15 @@ function applyEdit(doc, op) {
     else delete target[last];
   } else if ('append' in op) target[last].push(op.append);
   else if ('suffix' in op) target[last] += op.suffix;
+  else if ('repeat' in op) target[last] = op.repeat.repeat(op.times);
   else throw new Error(`unknown edit ${JSON.stringify(op)}`);
 }
 
+// A case's base: a template directory's descriptor.json, or the file named.
+const basePath = (c) => (c.base.endsWith('.json') ? join(root, c.base) : join(root, c.base, 'descriptor.json'));
+
 function refusalText(c) {
-  let text = read(join(root, c.base, 'descriptor.json'));
+  let text = read(basePath(c));
   if (c.text) {
     for (const [from, to] of c.text) {
       assert.ok(text.includes(from), `${c.name}: ${from}`);
@@ -271,4 +279,103 @@ test('the capped sale allocation tree and payment agree with their vectors', asy
   for (const p of v.payments) assert.equal(String(m.cappedSalePayment(p.amount, p.num, p.den)), p.payment);
   for (const r of v.refusals) assert.throws(() => m.cappedSaleRoot(ents(r.entries)), new RegExp(r.reason), r.name);
   for (const r of v.payment_refusals) assert.throws(() => m.cappedSalePayment(r.amount, r.num, r.den), new RegExp(r.reason));
+});
+
+test('every form', () => {
+  const { forms } = JSON.parse(read(join(fixtures, 'refusals.json')));
+  assert.ok(forms.length > 20);
+  for (const c of forms) {
+    const d = parseDescriptor(refusalText(c));
+    assert.equal(readableForm(d, c.leaf, c.values ?? null), c.expect, c.name);
+  }
+});
+
+const vectors3 = (name) => JSON.parse(read(join(root, 'docs', 'descriptor-vectors', name)));
+const bytes = (h) => Uint8Array.from(Buffer.from(h, 'hex'));
+
+test('version 3: the re-seals keep their version 2 outputs', () => {
+  const dirs = readdirSync(join(root, 'templates')).map((d) => join(root, 'templates', d))
+    .filter((d) => existsSync(join(d, 'descriptor.v3.json')));
+  assert.equal(dirs.length, 9);
+  for (const dir of dirs) {
+    const d = parseDescriptor(read(join(dir, 'descriptor.v3.json')));
+    const v = JSON.parse(read(join(dir, 'vectors.v3.json')));
+    const old = JSON.parse(read(join(dir, 'vectors.json')));
+    assert.equal(v.template_hash, d.template_hash, dir);
+    v.addresses.forEach((c, i) => {
+      const got = derive(d, c.params, c.slots);
+      assert.deepEqual(got, Object.fromEntries(Object.keys(got).map((k) => [k, c[k]])), dir);
+      for (const k of ['script_pubkey', 'address', 'output_key', 'merkle_root']) assert.deepEqual(got[k], old.addresses[i][k], dir);
+    });
+  }
+});
+
+test('version 3: types and values', () => {
+  const v = vectors3('types.json');
+  for (const c of v.types) {
+    const t = parseType(c.type);
+    assert.equal(typeText(t), c.type);
+    const st = structure(t);
+    assert.equal(S.structureText(st), c.structure, c.type);
+    assert.equal(S.bitWidth(st), c.bit_width, c.type);
+    for (const x of c.values) {
+      const b = valueBits(t, x.json);
+      assert.equal(b.join(''), x.bits, c.type);
+      assert.deepEqual(bitsValue(t, b), [x.json, b.length]);
+    }
+  }
+  for (const bad of v.refused_types) assert.throws(() => parseType(bad), undefined, bad);
+  for (const c of v.refused_values) assert.throws(() => valueBits(parseType(c.type), c.json), undefined, JSON.stringify(c));
+});
+
+test('version 3: programs', () => {
+  const ps = vectors3('programs.json').programs;
+  for (const p of ps) {
+    const nodes = S.decode(Uint8Array.from(Buffer.from(p.program, 'base64')));
+    assert.equal(S.root(nodes), p.cmr, p.name);
+    assert.deepEqual(S.witnessNodes(nodes).map((n) => S.structureText(n.target)), p.witness_nodes.map((w) => w.structure));
+    assert.equal(S.costMilli(nodes), p.cost_milli);
+    assert.equal(Math.ceil(p.cost_milli / 1000), p.max_cost_wu);
+  }
+  assert.equal(ps[0].program, ps[1].program);
+  assert.notDeepEqual(ps[0].witness_nodes, ps[1].witness_nodes);
+});
+
+test('version 3: stacks and annexes', () => {
+  for (const c of vectors3('stacks.json').cases) {
+    const st = c.stack.map(bytes);
+    const cost = prunedCost(st[0], st[1]);
+    const wu = Math.ceil(cost / 1000);
+    const annex = annexFor(st, wu);
+    const full = annex ? [...st, annex] : st;
+    assert.deepEqual(
+      [stackSize(st), stackBudget(st), cost, wu, annex ? Buffer.from(annex).toString('hex') : null, stackSize(full), stackBudget(full)],
+      [c.size, c.budget, c.cost_milli, c.cost_wu, c.annex, c.final_size, c.final_budget], c.name,
+    );
+  }
+});
+
+test('version 3: the walk', () => {
+  const v = vectors3('walk.json');
+  const ds = Object.fromEntries(v.descriptors.map((d) => [d.template.name, d]));
+  for (const d of Object.values(ds)) checkDescriptor(d);
+  for (const c of v.cases) {
+    const st = c.stack.map(bytes);
+    if (c.reads.fails !== undefined) {
+      assert.throws(() => walkStack(ds[c.descriptor], v.params, v.slots, st), undefined, c.name);
+    } else {
+      const [leaf, values] = walkStack(ds[c.descriptor], v.params, v.slots, st);
+      assert.deepEqual({ leaf, values }, c.reads, c.name);
+    }
+  }
+});
+
+test('version 3: continues', () => {
+  const v = vectors3('continues.json');
+  checkDescriptor(v.descriptor);
+  for (const c of v.cases) {
+    const got = followStack(v.descriptor, v.params, v.slots, c.stack.map(bytes), c.outputs);
+    if (c.next.unknown !== undefined) assert.ok(got.unknown !== undefined, c.name);
+    else assert.deepEqual(got, c.next, c.name);
+  }
 });

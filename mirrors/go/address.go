@@ -55,6 +55,7 @@ type Descriptor struct {
 	Chains       []Chain
 	model        *model
 	template     map[string]any
+	v3           *desc3
 }
 
 // Chain names a chain and its bech32 prefix.
