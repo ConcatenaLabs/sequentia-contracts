@@ -115,3 +115,7 @@ jobs:
         run: python3 parity/parity_gate.py --node node/src/simplicity
       - name: The jet-table comparison fails on any difference
         run: python3 parity/test_parity_gate.py node/src/simplicity -v
+      - name: The mirrors' jet table is the node's
+        run: python3 parity/jet_table.py --node node/src/simplicity --check
+      - name: Every cost a version 3 file states, by the node's own library
+        run: python3 parity/check_costs.py --node node/src/simplicity

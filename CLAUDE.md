@@ -51,8 +51,12 @@ obvious from the code. Node and consensus conventions live in the
   function rather than change one a published template uses, rerun `h1`, and
   update `docs/helpers.md` with what it measures.
 - **The mirrors must stay compiler-free.** Python, JavaScript and Go derive an
-  address with the standard library only, so any service can recognise a
-  contract. Do not add a dependency to them.
+  address and decode a version 3 template's programs with the standard library
+  only, so any service can recognise a contract. Do not add a dependency to
+  them. Their Simplicity decoders are written from the node's C library, not
+  from the Rust one, so that two readers written apart check each other; their
+  jet table, `mirrors/fixtures/elements-jets.json`, is extracted from the node
+  by `parity/jet_table.py` and never edited by hand.
 - **The four readers refuse the same files.** A rule a descriptor reader applies
   goes into the Rust crate and all three mirrors together, with a case in
   `mirrors/fixtures/refusals.json` that names the reason; every reader's tests

@@ -767,13 +767,16 @@ func (m *model) value(values map[string]string, name string) ([]byte, error) {
 	return b, nil
 }
 
-// ParseDescriptor reads a descriptor file of version 1 or 2, refusing an
+// ParseDescriptor reads a descriptor file of version 1, 2 or 3, refusing an
 // object that names a field twice, a field its version does not list, a
 // number other than an integer in [0, 2^53), text in the template that is not
 // printable ASCII, a template hash that does not match, and a tree,
 // parameter, slot or path that breaks a rule of the specification.
 func ParseDescriptor(raw []byte) (Descriptor, error) {
 	var d Descriptor
+	if len(raw) > MaxFileBytes {
+		return d, fmt.Errorf("the file is %d bytes, more than the limit of %d", len(raw), MaxFileBytes)
+	}
 	if err := checkNoRepeats(raw); err != nil {
 		return d, err
 	}
@@ -795,8 +798,10 @@ func ParseDescriptor(raw []byte) (Descriptor, error) {
 		shape, d.Version = templateV1, 1
 	case "2":
 		shape, d.Version = templateV2, 2
+	case "3":
+		return parseV3(raw, top)
 	default:
-		return d, fmt.Errorf("descriptor version %v is not 1 or 2", top["descriptor"])
+		return d, fmt.Errorf("descriptor version %v is not 1, 2 or 3", top["descriptor"])
 	}
 	if err := checkShape(v, descriptorShape(shape), "descriptor"); err != nil {
 		return d, err

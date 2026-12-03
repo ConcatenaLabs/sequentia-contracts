@@ -1,5 +1,6 @@
-"""Checks the Python mirror against every template's golden vectors, and against
-the refusals every reader must make (mirrors/fixtures/refusals.json)."""
+"""Checks the Python mirror against every template's golden vectors, against
+version 3's vectors (docs/descriptor-vectors), and against the refusals and
+readable forms every reader must give (mirrors/fixtures/refusals.json)."""
 import glob
 import json
 import os
@@ -9,9 +10,11 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sequentia_address as sa  # noqa: E402
+import sequentia_simplicity as ss  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 FIXTURES = os.path.join(ROOT, "mirrors", "fixtures")
+VECTORS3 = os.path.join(ROOT, "docs", "descriptor-vectors")
 
 
 def descriptor_dirs():
@@ -77,13 +80,21 @@ def edit(doc, op):
         target[last].append(op["append"])
     elif "suffix" in op:
         target[last] = target[last] + op["suffix"]
+    elif "repeat" in op:
+        target[last] = op["repeat"] * op["times"]
     else:
         raise AssertionError("unknown edit %r" % op)
 
 
+def base_path(case):
+    """A case's base: a template directory's descriptor.json, or the file named."""
+    base = os.path.join(ROOT, case["base"])
+    return base if base.endswith(".json") else os.path.join(base, "descriptor.json")
+
+
 def refusal_text(case):
     """The descriptor text a refusal case reads."""
-    text = read(os.path.join(ROOT, case["base"], "descriptor.json"))
+    text = read(base_path(case))
     if "text" in case:
         for old, new in case["text"]:
             assert old in text, (case["name"], old)
@@ -117,8 +128,128 @@ class Refusals(unittest.TestCase):
                 self.assertIn(case["expect"], str(e.exception), case["name"])
 
     def test_the_unedited_bases_are_read(self):
-        for case in json.loads(read(os.path.join(FIXTURES, "refusals.json")))["cases"]:
-            sa.loads(read(os.path.join(ROOT, case["base"], "descriptor.json")))
+        doc = json.loads(read(os.path.join(FIXTURES, "refusals.json")))
+        for case in doc["cases"] + doc["forms"]:
+            sa.loads(read(base_path(case)))
+
+    def test_every_form(self):
+        forms = json.loads(read(os.path.join(FIXTURES, "refusals.json")))["forms"]
+        self.assertGreater(len(forms), 20)
+        for case in forms:
+            with self.subTest(case["name"]):
+                d = sa.loads(refusal_text(case))
+                self.assertEqual(sa.readable_form(d, case["leaf"], case.get("values")), case["expect"])
+
+
+class Version3(unittest.TestCase):
+    """Version 3's vectors, read from their inputs alone."""
+
+    def load(self, name):
+        return json.loads(read(os.path.join(VECTORS3, name)))
+
+    def test_the_re_seals_keep_their_version_2_outputs(self):
+        paths = sorted(glob.glob(os.path.join(ROOT, "templates", "*", "descriptor.v3.json")))
+        self.assertEqual(len(paths), 9)
+        for path in paths:
+            d = sa.loads(read(path))
+            v = json.loads(read(path.replace("descriptor.v3.json", "vectors.v3.json")))
+            old = json.loads(read(path.replace("descriptor.v3.json", "vectors.json")))
+            self.assertEqual(v["template_hash"], d["template_hash"], path)
+            for case, before in zip(v["addresses"], old["addresses"]):
+                got = sa.derive(d, case["params"], case["slots"])
+                self.assertEqual(got, {k: case[k] for k in got}, path)
+                for k in ("script_pubkey", "address", "output_key", "merkle_root"):
+                    self.assertEqual(got[k], before[k], path)
+
+    def test_types_and_values(self):
+        v = self.load("types.json")
+        for c in v["types"]:
+            with self.subTest(c["type"]):
+                t = sa.parse_type(c["type"])
+                self.assertEqual(sa.type_text(t), c["type"])
+                st = sa.structure(t)
+                self.assertEqual(ss.structure_text(st), c["structure"])
+                self.assertEqual(ss.bit_width(st), c["bit_width"])
+                for x in c["values"]:
+                    bits = sa.value_bits(t, x["json"])
+                    self.assertEqual("".join(map(str, bits)), x["bits"])
+                    self.assertEqual(sa.bits_value(t, bits), (x["json"], len(bits)))
+        for bad in v["refused_types"]:
+            with self.subTest(bad):
+                self.assertRaises(ValueError, sa.parse_type, bad)
+        for c in v["refused_values"]:
+            with self.subTest(c):
+                self.assertRaises(ValueError, sa.value_bits, sa.parse_type(c["type"]), c["json"])
+
+    def test_programs(self):
+        import base64
+        v = self.load("programs.json")
+        for p in v["programs"]:
+            with self.subTest(p["name"]):
+                raw = base64.b64decode(p["program"])
+                if "refused" in p:
+                    with self.assertRaises(ss.DecodeError) as e:
+                        ss.cost_program(ss.decode(raw))
+                    self.assertIn(p["refused"], str(e.exception))
+                    continue
+                nodes = ss.decode(raw)
+                self.assertEqual(ss.root(nodes), p["cmr"])
+                self.assertEqual([ss.structure_text(n.target) for n in ss.witness_nodes(nodes)],
+                                 [w["structure"] for w in p["witness_nodes"]])
+                self.assertEqual(ss.cost_milli(ss.cost_program(nodes)), p["cost_milli"])
+                self.assertEqual(-(-p["cost_milli"] // 1000), p["max_cost_wu"])
+                if "fail_at_zero_milli" in p:
+                    self.assertEqual(ss.cost_milli(nodes), p["fail_at_zero_milli"])
+        a, b = v["programs"][0], v["programs"][1]
+        self.assertEqual((a["program"], a["cmr"]), (b["program"], b["cmr"]))
+        self.assertNotEqual(a["witness_nodes"], b["witness_nodes"])
+
+    def fixtures(self, v):
+        return {e["descriptor"]["template"]["name"]: e["descriptor"] for e in v["descriptors"]}
+
+    def test_stacks_and_annexes(self):
+        for c in self.load("stacks.json")["cases"]:
+            with self.subTest(c["name"]):
+                st = [bytes.fromhex(x) for x in c["stack"]]
+                cost = sa.pruned_cost(st[0], st[1])
+                wu = -(-cost // 1000)
+                annex = sa.annex_for(st, wu)
+                full = st + ([annex] if annex else [])
+                self.assertEqual((sa.stack_size(st), sa.stack_budget(st), cost, wu,
+                                  annex.hex() if annex else None, sa.stack_size(full), sa.stack_budget(full)),
+                                 (c["size"], c["budget"], c["cost_milli"], c["cost_wu"], c["annex"],
+                                  c["final_size"], c["final_budget"]))
+
+    def test_the_walk(self):
+        v = self.load("walk.json")
+        ds = self.fixtures(v)
+        for d in ds.values():
+            sa.check_descriptor(d)
+        for c in v["cases"]:
+            with self.subTest(c["name"]):
+                st = [bytes.fromhex(x) for x in c["stack"]]
+                d = ds[c["descriptor"]]
+                if "fails" in c["reads"]:
+                    self.assertRaises(ValueError, sa.walk_stack, d, c["params"], c["slots"], st)
+                else:
+                    leaf, values = sa.walk_stack(d, c["params"], c["slots"], st)
+                    self.assertEqual({"leaf": leaf, "values": values}, c["reads"])
+
+    def test_continues(self):
+        v = self.load("continues.json")
+        ds = self.fixtures(v)
+        for c in v["cases"]:
+            with self.subTest(c["name"]):
+                got = sa.follow_stack(ds[c["descriptor"]], c["params"], c["slots"],
+                                      [bytes.fromhex(x) for x in c["stack"]], c["outputs"])
+                if "unknown" in c["next"]:
+                    self.assertIn("unknown", got)
+                    if UNIT_PART in c["next"]["unknown"]:
+                        self.assertIn(UNIT_PART, got["unknown"])
+                else:
+                    self.assertEqual(got, c["next"])
+
+UNIT_PART = "the reading needs a value from a part that is unit in the spend"
 
 
 def one_key():

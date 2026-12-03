@@ -1188,7 +1188,7 @@ impl Descriptor {
     fn from_value(value: Value) -> Result<Self, String> {
         let d: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
         if !DESCRIPTOR_VERSIONS.contains(&d.descriptor) {
-            return Err(format!("descriptor version {} is not 1 or 2", d.descriptor));
+            return Err(format!("descriptor version {} is not 1, 2 or 3", d.descriptor));
         }
         Ok(d)
     }
@@ -1354,7 +1354,7 @@ impl Descriptor {
     ) -> Result<(), String> {
         if !DESCRIPTOR_VERSIONS.contains(&self.descriptor) {
             return Err(format!(
-                "descriptor version {} is not 1 or 2",
+                "descriptor version {} is not 1, 2 or 3",
                 self.descriptor
             ));
         }

@@ -1,4 +1,5 @@
-// Address derivation for contract descriptors, with no compiler.
+// Contract descriptors read with no compiler: address derivation, and the
+// checks of version 3.
 //
 // A version 2 descriptor describes a taproot tree of Simplicity leaves (version
 // 0xbe), tapscript leaves (0xc4) and hidden data leaves; an instance's output is
@@ -7,9 +8,12 @@
 //
 //     P2TR(internal_key, TapBranch(TapLeaf_0xbe(CMR), H_TapData(param_bytes)))
 //
-// and is read as that version 2 tree. This module needs only Node's built-in
-// crypto. docs/descriptor.md is the specification.
+// and is read as that version 2 tree. A version 3 descriptor is a version 2
+// tree that carries its Simplicity programs compiled; this module checks them
+// with sequentia-simplicity.mjs, beside it. This module needs only Node's
+// built-in modules. docs/descriptor.md is the specification.
 import { createHash } from 'node:crypto';
+import * as S from './sequentia-simplicity.mjs';
 
 const P = 2n ** 256n - 2n ** 32n - 977n;
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
@@ -183,12 +187,13 @@ function leavesOf(node, depth = 0) {
   return [[node, depth]];
 }
 
-// The tree a descriptor of either version describes. A version 1 template is
+// The tree a descriptor of any version describes. A version 1 template is
 // branch(program, params): its program the leaf "program", its parameters in
 // order the data leaf "params", and every path but the key path a spend of
 // the program.
 export function model(d) {
   const t = d.template;
+  if (d.descriptor === 3) return model3(d);
   const keyPath = own(t, 'key_path') ? t.key_path : null;
   if (d.descriptor === 1) {
     return {
@@ -339,7 +344,11 @@ export function checkModel(m) {
 export function checkDescriptor(d) {
   checkNumbers(d, 'descriptor');
   const version = isObject(d) ? d.descriptor : undefined;
-  if (version !== 1 && version !== 2) throw new Error(`descriptor version ${version} is not 1 or 2`);
+  if (version !== 1 && version !== 2 && version !== 3) throw new Error(`descriptor version ${version} is not 1, 2 or 3`);
+  if (version === 3) {
+    checkV3(d);
+    return;
+  }
   checkShape(d, descriptorShape(version === 1 ? TEMPLATE_V1 : TEMPLATE_V2), 'descriptor');
   const t = d.template;
   checkAscii(t, 'template');
@@ -437,6 +446,8 @@ export function parseJson(text) {
 // Read a descriptor from JSON text, refusing what checkJsonText and
 // checkDescriptor refuse.
 export function parseDescriptor(text) {
+  const size = Buffer.byteLength(text, 'utf8');
+  if (size > MAX_FILE_BYTES) throw new Error(`the file is ${size} bytes, more than the limit of ${MAX_FILE_BYTES}`);
   const d = parseJson(text);
   checkDescriptor(d);
   return d;
@@ -699,6 +710,850 @@ export function derive(descriptor, params, slots = {}) {
   }
   return { ...x, address };
 }
+
+// ---- Descriptor version 3 --------------------------------------------------
+//
+// A version 3 template carries each Simplicity program compiled. The reader
+// decodes it with sequentia-simplicity.mjs (written from the node's C library)
+// and checks its root, the types of its witness nodes and its cost bound, and
+// the rules on names, paths, signers, tapscript stacks and continues.
+
+export const MAX_FILE_BYTES = 512 * 1024;
+const MAX_PROGRAM_BYTES = 256 * 1024;
+const MAX_WITNESSES = 64;
+const MAX_ARRAY = 1024;
+const MAX_TAPSCRIPT_ITEM = 80;
+const MAX_ANNEX = 100000;
+export const ONE_KEY_ROOT = 'c1a71ea2b1ccb88c315419a16ab142eab3864976863ee3c23ccb6bcaeee546fa';
+export const FORMS = ['key-alone-tapscript', 'key-alone-simplicity', 'lock-time-then-key', 'relative-lock-then-key'];
+
+const WORDS = [['u256', 256], ['u128', 128], ['u64', 64], ['u32', 32], ['u16', 16], ['u8', 8], ['u4', 4], ['u2', 2], ['u1', 1]];
+
+// A witness type of the grammar; no whitespace anywhere.
+export function parseType(s) {
+  let pos = 0;
+  const bad = () => new Error(`type ${JSON.stringify(s)} is not in the grammar`);
+  const eat = (lit) => { if (s.startsWith(lit, pos)) { pos += lit.length; return true; } return false; };
+  const expect = (lit) => { if (!eat(lit)) throw bad(); };
+  const type = (depth) => {
+    if (depth > 64) throw bad();
+    for (const [lit, n] of WORDS) if (eat(lit)) return { k: 'word', n };
+    for (const lit of ['bool', 'Pubkey', 'Signature']) if (eat(lit)) return { k: lit };
+    if (eat('Either<')) {
+      const a = type(depth + 1); expect(','); const b = type(depth + 1); expect('>');
+      return { k: 'either', a, b };
+    }
+    if (eat('Option<')) { const a = type(depth + 1); expect('>'); return { k: 'option', a }; }
+    if (eat('[')) {
+      const a = type(depth + 1);
+      expect(';');
+      const m = /^[0-9]+/.exec(s.slice(pos));
+      const digits = m ? m[0] : '';
+      pos += digits.length;
+      if (!digits || digits[0] === '0' || digits.length > 4 || Number(digits) > MAX_ARRAY) throw bad();
+      expect(']');
+      return { k: 'array', a, n: Number(digits) };
+    }
+    if (eat('(')) {
+      if (eat(')')) return { k: 'tuple', items: [] };
+      const first = type(depth + 1);
+      if (eat(',)')) return { k: 'tuple', items: [first] };
+      const items = [first];
+      while (eat(',')) items.push(type(depth + 1));
+      if (items.length < 2) throw bad();
+      expect(')');
+      return { k: 'tuple', items };
+    }
+    throw bad();
+  };
+  const t = type(0);
+  if (pos !== s.length) throw bad();
+  return t;
+}
+
+export function typeText(t) {
+  switch (t.k) {
+    case 'word': return `u${t.n}`;
+    case 'bool': case 'Pubkey': case 'Signature': return t.k;
+    case 'tuple':
+      if (t.items.length === 0) return '()';
+      if (t.items.length === 1) return `(${typeText(t.items[0])},)`;
+      return `(${t.items.map(typeText).join(',')})`;
+    case 'either': return `Either<${typeText(t.a)},${typeText(t.b)}>`;
+    case 'option': return `Option<${typeText(t.a)}>`;
+    default: return `[${typeText(t.a)};${t.n}]`;
+  }
+}
+
+// The type's structure, as sequentia-simplicity's types.
+export function structure(t) {
+  const fold = (items) => {
+    if (items.length === 1) return items[0];
+    let p = 1;
+    while (p < items.length) p *= 2;
+    const h = items.length - p / 2;
+    return S.ty('*', fold(items.slice(0, h)), fold(items.slice(h)));
+  };
+  switch (t.k) {
+    case 'word': return S.wordType(t.n);
+    case 'bool': return S.ty('+', S.UNIT, S.UNIT);
+    case 'Pubkey': return S.wordType(256);
+    case 'Signature': return S.wordType(512);
+    case 'tuple': return t.items.length === 0 ? S.UNIT : fold(t.items.map(structure));
+    case 'either': return S.ty('+', structure(t.a), structure(t.b));
+    case 'option': return S.ty('+', S.UNIT, structure(t.a));
+    default: { const one = structure(t.a); return fold(Array(t.n).fill(one)); }
+  }
+}
+
+const sameType = (a, b) => typeText(a) === typeText(b);
+
+// A JSON value of a type, as its bits in Simplicity's compact encoding.
+export function valueBits(t, v) {
+  const out = [];
+  const bad = () => new Error(`${JSON.stringify(v)} is not a value of type ${typeText(t)}`);
+  const put = (t, x) => {
+    if (t.k === 'word' && t.n <= 4) {
+      if (!Number.isSafeInteger(x) || x < 0 || x >= 2 ** t.n) throw bad();
+      for (let i = t.n - 1; i >= 0; i--) out.push((x >> i) & 1);
+    } else if (t.k === 'word' || t.k === 'Pubkey' || t.k === 'Signature') {
+      const width = t.k === 'Pubkey' ? 32 : t.k === 'Signature' ? 64 : t.n / 8;
+      let b;
+      try { b = unhex(x, width); } catch { throw bad(); }
+      for (const byte of b) for (let i = 7; i >= 0; i--) out.push((byte >> i) & 1);
+    } else if (t.k === 'bool') {
+      if (typeof x !== 'boolean') throw bad();
+      out.push(x ? 1 : 0);
+    } else if (t.k === 'tuple' && t.items.length === 0) {
+      if (x !== null) throw bad();
+    } else if (t.k === 'tuple' || t.k === 'array') {
+      const items = t.k === 'tuple' ? t.items : Array(t.n).fill(t.a);
+      if (!Array.isArray(x) || x.length !== items.length) throw bad();
+      items.forEach((it, i) => put(it, x[i]));
+    } else {
+      if (!isObject(x) || Object.keys(x).length !== 1) throw bad();
+      const [key] = Object.keys(x);
+      if (t.k === 'either' && (key === 'left' || key === 'right')) {
+        out.push(key === 'left' ? 0 : 1);
+        put(key === 'left' ? t.a : t.b, x[key]);
+      } else if (t.k === 'option' && key === 'none' && x.none === null) out.push(0);
+      else if (t.k === 'option' && key === 'some') { out.push(1); put(t.a, x.some); }
+      else throw bad();
+    }
+  };
+  put(t, v);
+  return out;
+}
+
+// Bits back into the JSON value of a type: [value, next position].
+export function bitsValue(t, bits, at = 0) {
+  const take = (n) => {
+    if (at + n > bits.length) throw new Error('the bits run out');
+    const v = bits.slice(at, at + n);
+    at += n;
+    return v;
+  };
+  const toHex = (b) => {
+    const out = [];
+    for (let i = 0; i < b.length; i += 8) out.push(b.slice(i, i + 8).reduce((a, x) => (a << 1) | x, 0));
+    return hex(Uint8Array.from(out));
+  };
+  const get = (t) => {
+    switch (t.k) {
+      case 'word': return t.n <= 4 ? take(t.n).reduce((a, x) => (a << 1) | x, 0) : toHex(take(t.n));
+      case 'Pubkey': return toHex(take(256));
+      case 'Signature': return toHex(take(512));
+      case 'bool': return take(1)[0] === 1;
+      case 'tuple': return t.items.length === 0 ? null : t.items.map(get);
+      case 'array': return Array.from({ length: t.n }, () => get(t.a));
+      case 'either': return take(1)[0] ? { right: get(t.b) } : { left: get(t.a) };
+      default: return take(1)[0] ? { some: get(t.a) } : { none: null };
+    }
+  };
+  const v = get(t);
+  return [v, at];
+}
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+// Standard, padded base64, refusing any spelling but the one its bytes give.
+export function b64decodeStrict(s) {
+  const bad = () => new Error('program is not canonical base64');
+  if (typeof s !== 'string' || s.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) throw bad();
+  const b = Uint8Array.from(Buffer.from(s, 'base64'));
+  if (Buffer.from(b).toString('base64') !== s) throw bad();
+  return b;
+}
+
+function fields(v, at, required, optional = []) {
+  if (!isObject(v)) throw new Error(`${at} is not an object`);
+  for (const k of Object.keys(v)) {
+    if (!required.includes(k) && !optional.includes(k)) throw new Error(`${at}: unknown field ${k}`);
+  }
+  for (const k of required) if (!own(v, k)) throw new Error(`${at}: missing field ${k}`);
+  return v;
+}
+
+const str = (o, k, at) => {
+  if (typeof o[k] !== 'string') throw new Error(`${at}.${k} is not a string`);
+  return o[k];
+};
+const int = (o, k, at) => {
+  if (!isInt(o[k])) throw new Error(`${at}.${k} is not an integer`);
+  return o[k];
+};
+const list = (o, k, at) => {
+  if (!Array.isArray(o[k])) throw new Error(`${at}.${k} is not an array`);
+  return o[k];
+};
+
+function witness3(w, at, tapscript) {
+  if (tapscript) fields(w, at, ['name', 'source'], ['type', 'role', 'label']);
+  else fields(w, at, ['name', 'type', 'source'], ['role', 'label']);
+  for (const k of tapscript ? ['name', 'source'] : ['name', 'source', 'type']) str(w, k, at);
+  for (const k of ['type', 'role', 'label']) if (own(w, k)) str(w, k, at);
+  return w;
+}
+
+function readNode3(v, depth, at) {
+  if (depth > MAX_TREE_DEPTH) throw new Error(`${at}: the tree is deeper than ${MAX_TREE_DEPTH}`);
+  if (!isObject(v)) throw new Error(`${at} is not an object`);
+  if (own(v, 'branch')) {
+    fields(v, at, ['branch']);
+    const kids = v.branch;
+    if (!Array.isArray(kids) || kids.length !== 2) throw new Error(`${at}.branch is not an array of two nodes`);
+    return { kind: 'branch', a: readNode3(kids[0], depth + 1, `${at}.branch[0]`), b: readNode3(kids[1], depth + 1, `${at}.branch[1]`) };
+  }
+  const kinds = ['simplicity', 'tapscript', 'data'].filter((k) => own(v, k));
+  for (const k of Object.keys(v)) {
+    if (!['leaf', 'simplicity', 'tapscript', 'data', 'witness'].includes(k)) throw new Error(`${at}: unknown field ${k}`);
+  }
+  if (!own(v, 'leaf')) throw new Error(`${at}: missing field leaf`);
+  if (kinds.length !== 1) throw new Error(`${at}: a leaf has exactly one of simplicity, tapscript and data`);
+  if (typeof v.leaf !== 'string') throw new Error(`${at}.leaf is not a string`);
+  const name = v.leaf;
+  if (kinds[0] === 'simplicity') {
+    fields(v, at, ['leaf', 'simplicity']);
+    const sat = `${at}.simplicity`;
+    const s = fields(v.simplicity, sat, ['program', 'cmr', 'max_cost_wu', 'witness', 'witness_nodes'],
+      ['source', 'source_sha256', 'compiler']);
+    if (own(s, 'source') && (typeof s.source !== 'string' || !sourceNameOk(s.source))) {
+      throw new Error(`${sat}: source ${JSON.stringify(s.source)} is not a file name of the form <name>.simf beside the descriptor`);
+    }
+    if (own(s, 'source_sha256')) unhex(str(s, 'source_sha256', sat), 32);
+    if (own(s, 'compiler')) {
+      const c = fields(s.compiler, `${sat}.compiler`, ['name', 'version']);
+      str(c, 'name', sat);
+      str(c, 'version', sat);
+    }
+    str(s, 'program', sat);
+    unhex(str(s, 'cmr', sat), 32);
+    const program = b64decodeStrict(s.program);
+    int(s, 'max_cost_wu', sat);
+    const wits = list(s, 'witness', sat).map((w, i) => witness3(w, `${sat}.witness[${i}]`, false));
+    const nodes = list(s, 'witness_nodes', sat);
+    if (!nodes.every((x) => typeof x === 'string')) throw new Error(`${sat}.witness_nodes holds a value that is not a name`);
+    return { kind: 'simplicity', name, body: { program, cmr: s.cmr, max_cost_wu: s.max_cost_wu, witness: wits, witness_nodes: nodes } };
+  }
+  if (kinds[0] === 'tapscript') {
+    fields(v, at, ['leaf', 'tapscript', 'witness']);
+    const { body: items } = readNode({ leaf: name, tapscript: v.tapscript }, 0, at);
+    const wits = list(v, 'witness', at).map((w, i) => witness3(w, `${at}.witness[${i}]`, true));
+    return { kind: 'tapscript', name, body: { items, witness: wits } };
+  }
+  fields(v, at, ['leaf', 'data']);
+  if (!Array.isArray(v.data) || !v.data.every((x) => typeof x === 'string')) {
+    throw new Error(`${at}.data holds a value that is not a name`);
+  }
+  return { kind: 'data', name, body: [...v.data] };
+}
+
+function path3(p, at) {
+  fields(p, at, ['name', 'who', 'effect'], ['leaf', 'select', 'signer', 'continues']);
+  for (const k of ['name', 'who', 'effect']) str(p, k, at);
+  for (const k of ['leaf', 'signer']) if (own(p, k)) str(p, k, at);
+  if (own(p, 'select')) {
+    const sat = `${at}.select`;
+    const s = fields(p.select, sat, ['witness', 'branch']);
+    str(s, 'witness', sat);
+    if (!list(s, 'branch', sat).every((x) => typeof x === 'string')) {
+      throw new Error(`${sat}.branch holds a value that is not a constructor`);
+    }
+  }
+  if (own(p, 'continues')) {
+    const cat = `${at}.continues`;
+    const c = fields(p.continues, cat, ['slots']);
+    if (!isObject(c.slots)) throw new Error(`${cat}.slots is not an object`);
+    for (const [k, x] of Object.entries(c.slots)) if (typeof x !== 'string') throw new Error(`${cat}.slots.${k} is not a string`);
+  }
+  return p;
+}
+
+function read3(d) {
+  fields(d, 'descriptor', ['descriptor', 'template', 'template_hash', 'chains'], ['measured']);
+  const t = fields(d.template, 'template',
+    ['name', 'version', 'summary', 'internal_key', 'params', 'slots', 'budget', 'tree', 'paths'], ['key_path']);
+  checkAscii(t, 'template');
+  for (const k of ['name', 'summary', 'internal_key']) str(t, k, 'template');
+  if (own(t, 'key_path')) str(t, 'key_path', 'template');
+  int(t, 'version', 'template');
+  checkShape(d.chains, descriptorShape(TEMPLATE_V2).chains, 'chains');
+  for (const c of d.chains) if (c.genesis !== null) unhex(c.genesis, 32);
+  const b = fields(t.budget, 'template.budget', ['per_witness_byte', 'offset', 'max']);
+  for (const k of ['per_witness_byte', 'offset', 'max']) int(b, k, 'template.budget');
+  for (const group of ['params', 'slots']) {
+    list(t, group, 'template').forEach((p, i) => checkShape(p, PARAM, `template.${group}[${i}]`));
+  }
+  const tree = readNode3(t.tree, 0, 'template.tree');
+  const paths = list(t, 'paths', 'template').map((p, i) => path3(p, `template.paths[${i}]`));
+  if (typeof d.template_hash !== 'string') throw new Error('descriptor.template_hash is not a string');
+  if (templateHash(t) !== d.template_hash) throw new Error('template_hash does not match the template');
+  return { t, tree, paths };
+}
+
+function model3(d) {
+  const t = d.template;
+  const v2 = (n) => {
+    if (n.kind === 'branch') return { kind: 'branch', a: v2(n.a), b: v2(n.b) };
+    if (n.kind === 'simplicity') {
+      return { kind: 'simplicity', name: n.name, body: { cmr: n.body.cmr, witness: [], source: 'program.simf', source_sha256: '00'.repeat(32) } };
+    }
+    if (n.kind === 'tapscript') return { kind: 'tapscript', name: n.name, body: n.body.items };
+    return n;
+  };
+  return {
+    internal_key: t.internal_key, key_path: own(t, 'key_path') ? t.key_path : null, params: t.params,
+    slots: t.slots, budget: t.budget, tree: v2(readNode3(t.tree, 0, 'template.tree')),
+    paths: t.paths.map((p) => Object.fromEntries(['name', 'who', 'effect', 'leaf'].filter((k) => own(p, k)).map((k) => [k, p[k]]))),
+  };
+}
+
+const nameOk = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s);
+const checkName = (s, what) => {
+  if (!nameOk(s)) throw new Error(`${what} name ${JSON.stringify(s)} is not 1 to 64 of A-Z a-z 0-9 _ -`);
+};
+
+function step(t, c) {
+  if (t.k === 'either' && (c === 'left' || c === 'right')) return c === 'left' ? t.a : t.b;
+  if ((t.k === 'option' && c === 'none') || (t.k === 'bool' && (c === 'false' || c === 'true'))) return { k: 'tuple', items: [] };
+  if (t.k === 'option' && c === 'some') return t.a;
+  return null;
+}
+
+const CONSTRUCTORS = { either: ['left', 'right'], option: ['none', 'some'], bool: ['false', 'true'] };
+
+function partitions(t, prefixes) {
+  if (prefixes.some((p) => p.length === 0)) return prefixes.length === 1;
+  const cs = CONSTRUCTORS[t.k];
+  if (!cs) return false;
+  return cs.every((c) => {
+    const tails = prefixes.filter((p) => p[0] === c).map((p) => p.slice(1));
+    return tails.length > 0 && partitions(step(t, c), tails);
+  });
+}
+
+const fromInstance = (src) => src.startsWith('param:') || src.startsWith('slot:');
+
+// Every rule of version 3, the programs included.
+export function checkV3(d) {
+  const { t, tree, paths } = read3(d);
+  checkModel(model3(d));
+  const b = t.budget;
+  if (Object.keys(b).length !== 3 || b.per_witness_byte !== 4 || b.offset !== 50 || b.max !== 4000050) {
+    throw new Error(`budget ${JSON.stringify(b)} is not the rule a Sequentia node applies`);
+  }
+  const leaves = leavesOf(tree).map(([n]) => n);
+  const named = [...t.params.map((p) => [p.name, 'parameter']), ...t.slots.map((p) => [p.name, 'slot']),
+    ...paths.map((p) => [p.name, 'path']), ...leaves.map((n) => [n.name, 'leaf'])];
+  const names = new Set();
+  for (const [n, what] of named) {
+    checkName(n, what);
+    if (names.has(n)) throw new Error(`${n} names two of the template's parameters, slots, paths and leaves`);
+    names.add(n);
+  }
+  const params = new Map(t.params.map((p) => [p.name, p]));
+  const slots = new Map(t.slots.map((p) => [p.name, p]));
+  const seen = new Map();
+  for (const n of leaves) {
+    if (n.kind === 'data') continue;
+    const tap = n.kind === 'tapscript';
+    const wits = n.body.witness;
+    if (wits.length > MAX_WITNESSES) throw new Error(`leaf ${n.name} declares ${wits.length} witnesses, more than ${MAX_WITNESSES}`);
+    const here = new Set();
+    for (const w of wits) {
+      checkName(w.name, 'witness');
+      if (here.has(w.name)) throw new Error(`leaf ${n.name}: witness ${w.name} is named twice`);
+      here.add(w.name);
+      if (own(w, 'role') && !ROLES.includes(w.role)) throw new Error(`leaf ${n.name}: witness ${w.name}: role ${w.role} is not allowed`);
+      checkSource3(params, slots, n.name, w, wits, tap);
+      if (!fromInstance(w.source) && names.has(w.name)) throw new Error(`leaf ${n.name}: witness ${w.name} is a name of the template`);
+      const key = `${own(w, 'type') ? w.type : '\u0000'}|${w.source}`;
+      if (seen.has(w.name) && seen.get(w.name) !== key) throw new Error(`witness ${w.name} differs between leaves in type or source`);
+      seen.set(w.name, key);
+    }
+    if (tap) {
+      const items = n.body.items;
+      for (const w of wits) {
+        if (!w.source.startsWith('signature:bip341_default:')) continue;
+        const k = w.source.slice('signature:bip341_default:'.length);
+        const ok = items.some((it, i) => it.k === 'push' && it.v === k && i + 1 < items.length
+          && items[i + 1].k === 'bytes' && [0xac, 0xad, 0xba].includes(items[i + 1].v[0]));
+        if (!ok) throw new Error(`leaf ${n.name}: witness ${w.name}: ${k} is not pushed right before a signature opcode`);
+      }
+    }
+  }
+  for (const n of leaves) {
+    if (n.kind !== 'simplicity') continue;
+    try {
+      checkProgram(n.body);
+    } catch (e) {
+      throw new Error(`leaf ${n.name}: ${e.message}`);
+    }
+  }
+  const byLeaf = new Map();
+  for (const p of paths) {
+    if (own(p, 'leaf')) {
+      if (!byLeaf.has(p.leaf)) byLeaf.set(p.leaf, []);
+      byLeaf.get(p.leaf).push(p);
+    } else if (['select', 'signer', 'continues'].some((k) => own(p, k))) {
+      throw new Error(`path ${p.name}: the key path has no select, signer or continues`);
+    }
+  }
+  const leafOf = new Map(leaves.map((n) => [n.name, n]));
+  for (const [lname, ps] of byLeaf) {
+    const n = leafOf.get(lname);
+    const wits = n.body.witness;
+    checkSelects(lname, ps, wits);
+    for (const p of ps) {
+      if (own(p, 'signer')) checkSigner(p, n.kind, wits);
+      if (own(p, 'continues')) checkContinues(t, p, wits);
+    }
+  }
+}
+
+function checkSource3(params, slots, lname, w, wits, tap) {
+  const bad = (why) => new Error(`leaf ${lname}: witness ${w.name}: ${why}`);
+  const src = w.source;
+  if (tap) {
+    if (src.startsWith('signature:bip341_default:')) {
+      if (own(w, 'type')) throw bad('a signature item has no type');
+      const k = src.slice('signature:bip341_default:'.length);
+      if (!params.has(k) || params.get(k).type !== 'Pubkey') throw bad(`${k} is no Pubkey parameter`);
+      return;
+    }
+    if (src === 'spender') {
+      const ty = own(w, 'type') ? w.type : '';
+      const m = /^bytes<([1-9][0-9]*)>$/.exec(ty);
+      if (!m) throw bad(`type ${JSON.stringify(ty)} is not bytes<n>`);
+      if (Number(m[1]) > MAX_TAPSCRIPT_ITEM) throw bad(`bytes<${m[1]}> is over the limit of 80 bytes`);
+      return;
+    }
+    throw bad(`source ${src} is not one the specification lists`);
+  }
+  const ty = parseType(w.type);
+  if (w.role === 'pubkey' && ty.k !== 'Pubkey') throw bad('a pubkey is of type Pubkey');
+  if (w.role === 'sequence' && !(ty.k === 'word' && ty.n === 32)) throw bad('a sequence is of type u32');
+  for (const [prefix, group, kind] of [['param:', params, 'parameter'], ['slot:', slots, 'slot']]) {
+    if (!src.startsWith(prefix)) continue;
+    const n = src.slice(prefix.length);
+    if (!group.has(n)) throw bad(`${n} is no ${kind}`);
+    if (w.name !== n) throw bad(`it takes ${prefix}${n} and so is named ${n}`);
+    if (group.get(n).type !== w.type) throw bad(`type ${w.type} is not the ${kind}'s ${group.get(n).type}`);
+    return;
+  }
+  if (src === 'spender') return;
+  if (src.startsWith('signature:sig_all_hash:')) {
+    if (ty.k !== 'Signature') throw bad('a signature is of type Signature, by a Pubkey parameter');
+    const rest = src.slice('signature:sig_all_hash:'.length);
+    if (rest.startsWith('spender:')) {
+      const k = rest.slice('spender:'.length);
+      if (!wits.some((x) => x.name === k && x.source === 'spender' && x.type === 'Pubkey')) throw bad(`${k} is no spender witness of type Pubkey`);
+      return;
+    }
+    if (!params.has(rest)) throw bad(`${rest} is no parameter`);
+    if (params.get(rest).type !== 'Pubkey') throw bad('a signature is of type Signature, by a Pubkey parameter');
+    return;
+  }
+  throw bad(`source ${src} is not one the specification lists`);
+}
+
+function checkProgram(leaf) {
+  const program = leaf.program;
+  if (program.length > MAX_PROGRAM_BYTES) {
+    throw new Error(`the program is ${program.length} bytes, more than the limit of ${MAX_PROGRAM_BYTES}`);
+  }
+  let nodes;
+  try {
+    nodes = S.decode(program);
+  } catch (e) {
+    if (e instanceof S.DecodeError) throw new Error(`the program does not decode: ${e.message}`);
+    throw e;
+  }
+  const cmr = S.root(nodes);
+  if (cmr !== leaf.cmr) throw new Error(`cmr is ${leaf.cmr}, the program's commitment root is ${cmr}`);
+  const wnodes = S.witnessNodes(nodes);
+  if (wnodes.length !== leaf.witness_nodes.length) {
+    throw new Error(`witness_nodes lists ${leaf.witness_nodes.length} names, the program has ${wnodes.length} witness nodes`);
+  }
+  const declared = new Map(leaf.witness.map((w) => [w.name, w]));
+  leaf.witness_nodes.forEach((n, i) => {
+    if (!declared.has(n)) throw new Error(`witness_nodes[${i}] names ${n}, which is no declared witness`);
+    const want = structure(parseType(declared.get(n).type));
+    if (want !== wnodes[i].target) {
+      throw new Error(`witness node ${i} (${n}) is of type ${S.structureText(wnodes[i].target)}, not the structure of ${declared.get(n).type}`);
+    }
+  });
+  for (const w of leaf.witness) {
+    if (!fromInstance(w.source) && !leaf.witness_nodes.includes(w.name)) {
+      throw new Error(`witness ${w.name} is declared and names no witness node`);
+    }
+  }
+  let cost;
+  try {
+    cost = S.costMilli(S.costProgram(nodes));
+  } catch (e) {
+    if (e instanceof S.DecodeError) throw new Error(e.message);
+    throw e;
+  }
+  const wu = Math.ceil(cost / 1000);
+  if (wu !== leaf.max_cost_wu) throw new Error(`max_cost_wu is ${leaf.max_cost_wu}, the program's cost bound is ${wu}`);
+}
+
+function checkSelects(lname, ps, wits) {
+  if (ps.length === 1) {
+    if (own(ps[0], 'select')) throw new Error(`path ${ps[0].name}: select is refused on a path whose leaf has one path`);
+    return;
+  }
+  let witness = null;
+  let wtype = null;
+  for (const p of ps) {
+    if (!own(p, 'select')) throw new Error(`path ${p.name}: select is required, since leaf ${lname} has more than one path`);
+    const s = p.select;
+    const w = wits.find((x) => x.name === s.witness && x.source === 'spender' && own(x, 'type'));
+    if (!w) throw new Error(`path ${p.name}: select names ${s.witness}, which is no spender witness of leaf ${lname}`);
+    const t = parseType(w.type);
+    let cur = t;
+    for (const c of s.branch) {
+      const next = step(cur, c);
+      if (!next) throw new Error(`path ${p.name}: select step ${c} does not apply to type ${typeText(cur)}`);
+      cur = next;
+    }
+    if (witness === null) { witness = s.witness; wtype = t; }
+    else if (witness !== s.witness) throw new Error(`leaf ${lname}: its paths select by more than one witness (${witness}, ${s.witness})`);
+  }
+  if (!partitions(wtype, ps.map((p) => p.select.branch))) {
+    throw new Error(`leaf ${lname}: the paths' selects do not partition the type of ${witness}: some value matches none or two`);
+  }
+}
+
+function checkSigner(p, kind, wits) {
+  const s = p.signer;
+  const w = wits.find((x) => x.name === s);
+  if (!w) throw new Error(`path ${p.name}: signer ${s} names no witness of its leaf`);
+  if (kind === 'simplicity') {
+    if (!w.source.startsWith('signature:sig_all_hash:')) throw new Error(`path ${p.name}: signer ${s} is not a signature witness (signature:sig_all_hash:...)`);
+  } else if (!w.source.startsWith('signature:bip341_default:')) {
+    throw new Error(`path ${p.name}: signer ${s} is not a signature item (signature:bip341_default:...)`);
+  }
+}
+
+function checkContinues(t, p, wits) {
+  const c = p.continues.slots;
+  const want = t.slots.map((s) => s.name).sort();
+  const got = Object.keys(c).sort();
+  if (JSON.stringify(got) !== JSON.stringify(want)) {
+    throw new Error(`path ${p.name}: continues lists ${JSON.stringify(got)}; it lists every slot of the template, ${JSON.stringify(want)}`);
+  }
+  for (const slot of got) {
+    const how = c[slot];
+    if (how === 'same') continue;
+    if (!how.startsWith('witness:')) throw new Error(`path ${p.name}: continues ${slot}: ${how} is not same or witness:W`);
+    const w = how.slice('witness:'.length);
+    const decl = wits.find((x) => x.name === w);
+    if (!decl) throw new Error(`path ${p.name}: continues ${slot}: ${w} is no witness of its leaf`);
+    const sty = t.slots.find((s) => s.name === slot).type;
+    let ok = false;
+    try { ok = sameType(parseType(decl.type ?? ''), parseType(sty)); } catch { ok = false; }
+    if (!ok) throw new Error(`path ${p.name}: continues ${slot}: witness ${w} is of type ${decl.type}, not the slot's ${sty}`);
+  }
+}
+
+// The form a leaf is read in, or null when it is unreadable. values,
+// when given, are the instance's parameter values.
+export function readableForm(d, leaf, values = null) {
+  const t = d.template;
+  const tree = readNode3(t.tree, 0, 'template.tree');
+  const params = new Map(t.params.map((p) => [p.name, p]));
+  const isKey = (k) => params.has(k) && params.get(k).type === 'Pubkey' && params.get(k).role === 'pubkey';
+  const found = leavesOf(tree).map(([n]) => n).find((n) => n.name === leaf);
+  if (!found) return null;
+  const isBytes = (it, b) => it.k === 'bytes' && same(it.v, b);
+  if (found.kind === 'tapscript') {
+    const items = found.body.items;
+    if (items.length === 2 && items[0].k === 'push' && isKey(items[0].v) && isBytes(items[1], [0xac])) return FORMS[0];
+    if (items.length === 4 && items[0].k === 'num' && items[2].k === 'push' && isKey(items[2].v) && isBytes(items[3], [0xac])
+        && items[1].k === 'bytes') {
+      const p = params.get(items[0].v);
+      if (!p || p.type !== 'u32') return null;
+      if (isBytes(items[1], [0xb1, 0x75]) && (p.role === 'height' || p.role === 'time')) {
+        if (values && own(values, p.name)) {
+          const x = parseInt(values[p.name], 16);
+          const ok = x !== 0 && (p.role === 'height' ? x < 500000000 : x >= 500000000);
+          if (!ok) return null;
+        }
+        return FORMS[2];
+      }
+      if (isBytes(items[1], [0xb2, 0x75]) && p.role === 'sequence') return FORMS[3];
+    }
+    return null;
+  }
+  if (found.kind === 'simplicity') {
+    if (found.body.cmr !== ONE_KEY_ROOT) return null;
+    const sibling = (n) => {
+      if (n.kind !== 'branch') return null;
+      if (n.a.kind !== 'branch' && n.a.name === leaf) return n.b;
+      if (n.b.kind !== 'branch' && n.b.name === leaf) return n.a;
+      return sibling(n.a) || sibling(n.b);
+    };
+    const s = sibling(tree);
+    if (s && s.kind === 'data' && s.body.length === 1 && isKey(s.body[0])) return FORMS[1];
+  }
+  return null;
+}
+
+const same = (a, b) => a.length === b.length && Array.from(a).every((x, i) => x === b[i]);
+
+export function stackSize(items) {
+  return compactSize(items.length).length + items.reduce((n, i) => n + compactSize(i.length).length + i.length, 0);
+}
+
+export const stackBudget = (items) => Math.min(4 * stackSize(items) + 50, 4000050);
+
+// null when the stack covers the cost, else the smallest annex (0x50, then
+// zeros) that does.
+export function annexFor(items, costWu) {
+  if (stackBudget(items) >= costWu) return null;
+  for (let n = 1; n <= MAX_ANNEX; n++) {
+    const annex = new Uint8Array(n);
+    annex[0] = 0x50;
+    if (stackBudget([...items, annex]) >= costWu) return annex;
+  }
+  throw new Error(`a cost of ${costWu} weight units needs an annex longer than ${MAX_ANNEX} bytes`);
+}
+
+export function prunedCost(witness, program) {
+  try {
+    return S.costMilli(S.decode(program, witness));
+  } catch (e) {
+    if (e instanceof S.DecodeError) throw new Error(`the pruned program does not decode: ${e.message}`);
+    throw e;
+  }
+}
+
+// Reads a spend of an instance. stack: witness values, pruned program,
+// root, control block (bytes), then an annex if any. Returns [leaf name,
+// values of the witnesses the spend reached].
+export function walkStack(d, params, slots, stack) {
+  if (!(stack.length === 4 || (stack.length === 5 && stack[4][0] === 0x50))) {
+    throw new Error("the spend's stack is not a Simplicity spend's");
+  }
+  const x = deriveTree(model(d), params, slots);
+  const tree = readNode3(d.template.tree, 0, 'template.tree');
+  for (const [n] of leavesOf(tree)) {
+    if (n.kind !== 'simplicity') continue;
+    if (x.leaves[n.name].control_block === hex(stack[3]) && hex(stack[2]) === n.body.cmr) {
+      return [n.name, walk3(n.body, stack[0], stack[1])];
+    }
+  }
+  throw new Error("the spend's leaf is not a Simplicity leaf of the instance");
+}
+
+function walk3(leaf, witness, program) {
+  const template = S.decode(leaf.program);
+  let pruned;
+  try {
+    pruned = S.decode(program, witness);
+  } catch (e) {
+    if (e instanceof S.DecodeError) throw new Error(`the pruned program does not decode: ${e.message}`);
+    throw e;
+  }
+  if (S.root(pruned) !== leaf.cmr) throw new Error(`the pruned program's root is ${S.root(pruned)}, not the leaf's cmr ${leaf.cmr}`);
+  const reached = S.walk(template, pruned);
+  const declared = new Map(leaf.witness.map((w) => [w.name, w]));
+  const out = {};
+  for (const k of [...reached.keys()].sort((a, b) => a - b)) {
+    const name = leaf.witness_nodes[k];
+    const ty = parseType(declared.get(name).type);
+    for (const node of reached.get(k)) {
+      if (!narrows(node.target, structure(ty))) {
+        throw new Error(`witness ${name} is of type ${S.structureText(node.target)} in the spend, which does not narrow the structure of ${declared.get(name).type}`);
+      }
+      const [v, at] = readUnder(ty, node.target, node.value, 0);
+      if (at !== node.value.length) throw new Error(`witness ${name}'s value is not of its type's width`);
+      if (own(out, name)) {
+        const joined = join(out[name], v);
+        if (joined === CONFLICT) throw new Error(`witness ${name} carries two values in one spend`);
+        out[name] = joined;
+      } else out[name] = v;
+    }
+  }
+  return Object.fromEntries(Object.keys(out).sort().map((k) => [k, out[k]]));
+}
+
+const CONFLICT = Symbol('conflict');
+const UNIT_PART = 'the reading needs a value from a part that is unit in the spend';
+const absent = () => ({ absent: null });
+const isAbsent = (v) => isObject(v) && Object.keys(v).length === 1 && own(v, 'absent') && v.absent === null;
+const holdsAbsent = (v) => isAbsent(v) || (Array.isArray(v) ? v.some(holdsAbsent) : isObject(v) && Object.values(v).some(holdsAbsent));
+
+// Two readings of one name joined: a part one does not carry is taken from the
+// other; CONFLICT when they disagree on a part both carry.
+function join(a, b) {
+  if (isAbsent(a)) return b;
+  if (isAbsent(b)) return a;
+  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+    const parts = a.map((x, i) => join(x, b[i]));
+    return parts.includes(CONFLICT) ? CONFLICT : parts;
+  }
+  if (isObject(a) && isObject(b) && Object.keys(a).length === 1 && Object.keys(a)[0] === Object.keys(b)[0]) {
+    const k = Object.keys(a)[0];
+    const p = join(a[k], b[k]);
+    return p === CONFLICT ? CONFLICT : { [k]: p };
+  }
+  return JSON.stringify(a) === JSON.stringify(b) ? a : CONFLICT;
+}
+
+// Whether a spend's type s narrows a declared structure t: equal; unit in the
+// spend; unit in the declaration, whatever the spend's; or both sums, or both
+// products, part by part.
+export function narrows(s, t) {
+  if (s === t || s === S.UNIT || t === S.UNIT) return true;
+  if (s.k === t.k && s.k !== '1') return narrows(s.a, t.a) && narrows(s.b, t.b);
+  return false;
+}
+
+function skip(s, bits, at) {
+  const stack = [s];
+  while (stack.length) {
+    const x = stack.pop();
+    if (x.k === '+') {
+      if (at >= bits.length) throw new Error('the bits run out');
+      const b = bits[at++];
+      stack.push(b ? x.b : x.a);
+    } else if (x.k === '*') stack.push(x.b, x.a);
+  }
+  return at;
+}
+
+// Reads a value of declared type t from bits of the spend's type s, which
+// narrows t: [value, next position]. A part unit in the declaration is skipped
+// and reads as null; a part unit in the spend only reads as {absent: null}; a
+// word that is not whole in the spend reads as {absent: null}.
+export function readUnder(t, s, bits, at) {
+  const ts = structure(t);
+  if (ts === S.UNIT) return [null, skip(s, bits, at)];
+  if (s === S.UNIT) return [absent(), at];
+  if (t.k === 'word' || t.k === 'Pubkey' || t.k === 'Signature') {
+    if (s === ts) {
+      const w = S.bitWidth(s);
+      if (at + w > bits.length) throw new Error('the bits run out');
+      return [bitsValue(t, bits.slice(at, at + w))[0], at + w];
+    }
+    return [absent(), skip(s, bits, at)];
+  }
+  if (t.k === 'bool' || t.k === 'either' || t.k === 'option') {
+    if (s.k !== '+') throw new Error(`the spend's type does not have the shape of ${typeText(t)}`);
+    if (at >= bits.length) throw new Error('the bits run out');
+    const b = bits[at++];
+    const unit = { k: 'tuple', items: [] };
+    const [left, right] = t.k === 'bool' ? [unit, unit] : t.k === 'either' ? [t.a, t.b] : [unit, t.a];
+    const [v, next] = readUnder(b ? right : left, b ? s.b : s.a, bits, at);
+    if (t.k === 'bool') return [b === 1, next];
+    if (t.k === 'option') return [b ? { some: v } : { none: null }, next];
+    return [b ? { right: v } : { left: v }, next];
+  }
+  const items = t.k === 'tuple' ? t.items : Array(t.n).fill(t.a);
+  return readFold(items, s, bits, at);
+}
+
+function readFold(items, s, bits, at) {
+  if (items.length === 1) {
+    const [v, next] = readUnder(items[0], s, bits, at);
+    return [[v], next];
+  }
+  if (s === S.UNIT) {
+    const out = [];
+    for (const it of items) {
+      const [v, next] = readUnder(it, s, bits, at);
+      out.push(v);
+      at = next;
+    }
+    return [out, at];
+  }
+  if (s.k !== '*') throw new Error("the spend's type does not have the shape of the declared tuple");
+  let p = 1;
+  while (p < items.length) p *= 2;
+  const h = items.length - p / 2;
+  const [a, mid] = readFold(items.slice(0, h), s.a, bits, at);
+  const [b, end] = readFold(items.slice(h), s.b, bits, mid);
+  return [[...a, ...b], end];
+}
+
+function matches(v, branch) {
+  for (const c of branch) {
+    if (isAbsent(v)) throw new Error(UNIT_PART);
+    if ((c === 'false' || c === 'true') && v === (c === 'true')) v = null;
+    else if (isObject(v) && Object.keys(v).length === 1 && own(v, c)) v = v[c];
+    else return false;
+  }
+  return true;
+}
+
+// Follows a spend: {output, slots} or {unknown: reason}.
+export function followStack(d, params, slots, stack, outputs) {
+  let leaf;
+  let reading;
+  try {
+    [leaf, reading] = walkStack(d, params, slots, stack);
+  } catch (e) {
+    return { unknown: `the walk failed: ${e.message}` };
+  }
+  const ps = d.template.paths.filter((p) => p.leaf === leaf);
+  let path = ps.length === 1 ? ps[0] : null;
+  if (!path) {
+    for (const p of ps) {
+      const w = p.select.witness;
+      if (!own(reading, w)) return { unknown: `the selecting witness ${w} was not reached` };
+      let hit;
+      try {
+        hit = matches(reading[w], p.select.branch);
+      } catch (e) {
+        return { unknown: `the walk failed: ${e.message}` };
+      }
+      if (hit) { path = p; break; }
+    }
+  }
+  if (!path) return { unknown: "no path's select matches the spend" };
+  if (!own(path, 'continues')) return { unknown: `path ${path.name} declares no continues` };
+  const next = {};
+  for (const [slot, how] of Object.entries(path.continues.slots)) {
+    if (how === 'same') { next[slot] = slots[slot]; continue; }
+    const w = how.slice('witness:'.length);
+    if (!own(reading, w)) return { unknown: `witness ${w}, which continues names, was not reached by the spend` };
+    if (holdsAbsent(reading[w])) return { unknown: `witness ${w}: ${UNIT_PART}` };
+    if (typeof reading[w] !== 'string') return { unknown: `witness ${w}'s value is not a slot value` };
+    next[slot] = reading[w];
+  }
+  let spk;
+  try {
+    spk = deriveTree(model(d), params, next).script_pubkey;
+  } catch (e) {
+    return { unknown: `the next state does not derive: ${e.message}` };
+  }
+  const hits = outputs.map((o, i) => (o === spk ? i : -1)).filter((i) => i >= 0);
+  if (hits.length === 1) return { output: hits[0], slots: next };
+  return { unknown: hits.length ? 'more than one output carries the derived script' : 'no output carries the derived script' };
+}
+
 
 // ---- The pool split covenant (templates/pool_split, pool_split_tap3) -------
 

@@ -1,0 +1,1037 @@
+{
+  "about": "Following a spent state (docs/descriptor.md, continues). descriptors holds fixture contracts (with the source each was compiled from) and the carried vault; each case names one, its instance (params and slots), its input's witness stack (witness values, pruned program, root, control block) and the output scripts of its transaction. A follower reads the witness values, picks the path, builds the next slots, derives the next script, and reports the one output that carries it, or that the next state is unknown (the reason is for people; a reader matches output and slots, or unknown).",
+  "cases": [
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "top_up, one output carries the next state",
+      "next": {
+        "output": 1,
+        "slots": {
+          "COUNT": "0000002a"
+        }
+      },
+      "outputs": [
+        "0014abababababababababababababababababababab",
+        "512010d9d6bf5d76410098c95e126330d2e45eb6a03479b0266e17399adfbce83922"
+      ],
+      "params": {
+        "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+      },
+      "slots": {
+        "COUNT": "00000029"
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f000000290000001500",
+        "e4bba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1d0283f101c726c800000004102c1a5c4108141f8b4c37179c2acdb88200e149141f9120806d038499bf7d492bcf1aa8f2d20c8e5f28cc946fe3184ebd1f5c59fcd2c5698e9cc02e84300e1e171180d00e3903908072400e4a0",
+        "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "top_up, no output carries it",
+      "next": {
+        "unknown": "no output carries the derived script"
+      },
+      "outputs": [
+        "0014abababababababababababababababababababab"
+      ],
+      "params": {
+        "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+      },
+      "slots": {
+        "COUNT": "00000029"
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f000000290000001500",
+        "e4bba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1d0283f101c726c800000004102c1a5c4108141f8b4c37179c2acdb88200e149141f9120806d038499bf7d492bcf1aa8f2d20c8e5f28cc946fe3184ebd1f5c59fcd2c5698e9cc02e84300e1e171180d00e3903908072400e4a0",
+        "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "top_up, two outputs carry it",
+      "next": {
+        "unknown": "more than one output carries the derived script"
+      },
+      "outputs": [
+        "512010d9d6bf5d76410098c95e126330d2e45eb6a03479b0266e17399adfbce83922",
+        "0014abababababababababababababababababababab",
+        "512010d9d6bf5d76410098c95e126330d2e45eb6a03479b0266e17399adfbce83922"
+      ],
+      "params": {
+        "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+      },
+      "slots": {
+        "COUNT": "00000029"
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f000000290000001500",
+        "e4bba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1d0283f101c726c800000004102c1a5c4108141f8b4c37179c2acdb88200e149141f9120806d038499bf7d492bcf1aa8f2d20c8e5f28cc946fe3184ebd1f5c59fcd2c5698e9cc02e84300e1e171180d00e3903908072400e4a0",
+        "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-bool",
+      "name": "withdraw, whose declaration names a witness its spend pruned away",
+      "next": {
+        "unknown": "witness NEW_COUNT, which continues names, was not reached by the spend"
+      },
+      "outputs": [
+        "512010d9d6bf5d76410098c95e126330d2e45eb6a03479b0266e17399adfbce83922",
+        "0014abababababababababababababababababababab"
+      ],
+      "params": {
+        "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+      },
+      "slots": {
+        "COUNT": "00000029"
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f00000029b2caf15276a3558a8ade8b3f197acc9dff93c249a0e5193d9b1292d21808dd7967b51bd41a3ea492a11463a3ca44dabb815dddf74db2e1accad10ce7a5b4d2b800",
+        "e44ba050e8142767410830e160d572042050831061c2c1aad0420506d5ab10426c00011f0e2f04212286744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf3613170b868281985b59b74023008740a1affb90282637454e7d8a5190e0f289aaccf800f4876b492c17c94c17df0d69bb0fc5071c9e020581c51b18081341f8f8101de07010b8280c41c56071b01c820390c0",
+        "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "pignus/vault",
+      "name": "pignus/vault top_up: output 0 carries the same state",
+      "next": {
+        "output": 0,
+        "slots": {
+          "DEBT_OUT": "017508f1956a8000",
+          "LAST_TIME": "6ab13b80"
+        }
+      },
+      "outputs": [
+        "5120bf33f10023aa4ca963853d46829b9c49e25af754b4bad2a37fa5d7feee241683"
+      ],
+      "params": {
+        "BEACON_ASSET": "11a9fda482f630c943f27be91ea64e8285fe8adb7bd76b85374b17473807a40d",
+        "BONUS_BP": "00002904",
+        "BORROWER": "49ec40854ca911663284ccfb9f78d6f7dbebb1e03a7c9ad7d43a070f88340b05",
+        "COLL": "5c97d1f3edf4302797ce8b1404cc85ad209ee23a4ee564699bc1b925ad809170",
+        "DEBT_ASSET": "c86ac02858dfe54a8bd0babd634778d94784658ede2c6c99fc7b9ca92af30107",
+        "LENDER": "3394b9998d5b3649517b19448761489e3c33add8f21b968483b1fa4a76f43842",
+        "LIQ_BP": "000030d4",
+        "MATURITY": "6b49d200",
+        "ORACLE": "98dcaac3a5159aa69259ba0316c464aeb97f683d3032174b5259c48fa7f8bbba",
+        "PRECISION": "08",
+        "RECOVER_AFTER": "6b715f00",
+        "TARGET_BP": "000036b0"
+      },
+      "slots": {
+        "DEBT_OUT": "017508f1956a8000",
+        "LAST_TIME": "6ab13b80"
+      },
+      "stack": [
+        "5c97d1f3edf4302797ce8b1404cc85ad209ee23a4ee564699bc1b925ad809170c86ac02858dfe54a8bd0babd634778d94784658ede2c6c99fc7b9ca92af3010798dcaac3a5159aa69259ba0316c464aeb97f683d3032174b5259c48fa7f8bbba11a9fda482f630c943f27be91ea64e8285fe8adb7bd76b85374b17473807a40d08000030d4000036b0000029046b49d2006b715f003394b9998d5b3649517b19448761489e3c33add8f21b968483b1fa4a76f4384249ec40854ca911663284ccfb9f78d6f7dbebb1e03a7c9ad7d43a070f88340b05017508f1956a80006ab13b8040",
+        "e9343b8a1dc502c08143b8a1dc502c08143b8a102877142050ee2840a1062050830e38e38e40a1061c71c81420c38e38e390283f0338e41871c71c71c70b50fc00fc28e150b11b8acc40a0fc0cc3902837121c71c8141f8c4e38e390284ece821028418830c30e38e385a5aae40840a0dbcfb8c30e38e38e16901b9028370c3f0a30e38e38e385a4070b40a0dc527e1461c71c71c71c2d4038a5028371ba0c30c38e38e38e385b1aa8108141b910838c30e38e38e38e385b5aad0420506e4d1b811c61c71c71c71c71c2da038120506e559f88ce30e38e38e38e38e385b8071220506e5e9b88ce38e38e38e38e385b0071a20506e634dc4471c71c71c71c71c70b680e42a0506e678dcce1c71c71c71c71c71c2da039a140a0dcd79b9a038e38e38e38e38e38e16e01cd9838081c46071a81c8603932072ac0e5f01cc801ccf81cd681cdd81ce581ce881cec81cf001cf301cf59028373a46e80930e38e38fcc81871c71c2cc2dc373c27de28d5700420506e7a0fc00e1501ccb20506e7bf5620806006c038213600008f8717821091433a219ce42cf3ffb7c699fcd7d39b9a70e4843427f76e462685308969df9b098b9b9fc0c03003405b99b740230084fc3818204e86e41862050dce0df5045c4819c764d4c4558c9dec4cf970a921adcbb5332cf337a56c70d6fe6e80f0c03009920e30e40a0dd0a21d8050989f70988281b80e120717902837412986e82538e38e164038b00e2b4fc2821028373da234b88210284186260102c19b408039007e7f4cd31c4108141f13662840a1d028370840a1ad51a20ab58fa7e087d48b328e9a907f3896ff4b8ebbf786d9731767a39df9648fd11c61c71c71c71f821c71f8d8e38e38e16616b1ba088e3f4359c9f8704040b00b31ba0afe1a01d05a424508303cbf03003404e836372d10283744087968050989b962720506e8c10f2f00a1313ec3f4239c77c350200e6545ac2d006a038181c2c0e2720506e89c30fd13a70a80e6800e67cfd1467187e8983854073500734e7e39f869074331091420c0f370060068245912534440d7fa8b066064fc76756c5a00fd4bf77afe303a974c6923ab0d26d3674b2f0601881a0073769141fa44e0807081ba3f0e30580fd200040b88005171500c41c66072788141ba41471ba41828d380e408039d548a00e140d6072d41e6240e62ccb5c25cf0395113f35d958f2ac7df3c08af86efc2c8ba6bb79e86483650d77f80180732248a00e24073300733c1734a038a01cd881cdc05cdf00e2c07394173d6038bc1d0440748880e91601d23403a47c07490c0e92481d24f03a4aa07497c0",
+        "5fbca220e82362f0896b29d49812f244ca0ac30209e3d74429700e75b9ed2649",
+        "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac00f7f8fd217d7d6f15a7db3c26027c6a1c85bf7f5a223dd3767bdd09e23e7c4c7"
+      ]
+    },
+    {
+      "descriptor": "vectors/counter-late",
+      "name": "withdraw takes its next COUNT from NEW_COUNT, unit in the spend: unknown",
+      "next": {
+        "unknown": "witness NEW_COUNT: the reading needs a value from a part that is unit in the spend"
+      },
+      "outputs": [
+        "5120d373e6e57c405db23811e04a04292e2d425804e382c56902763f115a45cd6347"
+      ],
+      "params": {
+        "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+      },
+      "slots": {
+        "COUNT": "00000029"
+      },
+      "stack": [
+        "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f000000298d3d4ef5de29765fd2810ba953ccd7941b58f1ea7c2b4290a7e63adfbe7b44f4aa563c97ea3abfcb421a117927a0f8d05757bf08e63c28e40f4d4608d75c98d600",
+        "e47ba050e8143a0509d9d0420c38e162d572042050831061c70b16ab4108141b5eac4109b000047c38bc10848a19d10ce721679ffdbe34cfe6be9cdcd3872421a13fbb72313429844b4efcd84c5c2e1e0a06616d66dd008c021d0286966aa075ac86ac1ed721a7b6a53f2791a1ba99216801478a2b49304cc30149a53f149c7278081607146c60204d07e418203bc0e021705018838ac0e3703908072200e460",
+        "da5c030f26d2b02bd8eaf323b242f9036441a99f68add3607e796e1e19707995",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0050cd3c3ff3802d6b1b4a29809ed342a3798ef579cf8acf569115bd234f6f9ed"
+      ]
+    },
+    {
+      "descriptor": "vectors/merge",
+      "name": "the merged spend still follows",
+      "next": {
+        "output": 0,
+        "slots": {
+          "COUNT": "0000002a"
+        }
+      },
+      "outputs": [
+        "5120dee8e4603588b6f0f0f8397f69f38fca0152cd73900cf9911cdc6264147175a3"
+      ],
+      "params": {},
+      "slots": {
+        "COUNT": "00000029"
+      },
+      "stack": [
+        "0000002a",
+        "dae210726c8000000a8102c19b710460100d60",
+        "e990051f53f66298e8c9936bf7471259297c011766c0f2adc4d2d81f65beff16",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0c94443688dee4e9fd9b98a07ff24ef4c586bdde5a6118e9aeeb2aa0952cb02c2"
+      ]
+    }
+  ],
+  "descriptors": [
+    {
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "vectors/counter-bool",
+          "params": [
+            {
+              "label": "Owner",
+              "name": "OWNER",
+              "role": "pubkey",
+              "type": "Pubkey"
+            }
+          ],
+          "paths": [
+            {
+              "continues": {
+                "slots": {
+                  "COUNT": "witness:NEW_COUNT"
+                }
+              },
+              "effect": "Moves the counter on by one.",
+              "leaf": "main",
+              "name": "top_up",
+              "select": {
+                "branch": [
+                  "false"
+                ],
+                "witness": "PATH"
+              },
+              "who": "anyone"
+            },
+            {
+              "continues": {
+                "slots": {
+                  "COUNT": "witness:NEW_COUNT"
+                }
+              },
+              "effect": "Closes the counter.",
+              "leaf": "main",
+              "name": "withdraw",
+              "select": {
+                "branch": [
+                  "true"
+                ],
+                "witness": "PATH"
+              },
+              "signer": "SIG",
+              "who": "the owner"
+            }
+          ],
+          "slots": [
+            {
+              "label": "Count",
+              "name": "COUNT",
+              "role": "number",
+              "type": "u32"
+            }
+          ],
+          "summary": "A counter: anyone moves it on by one; its owner closes it.",
+          "tree": {
+            "branch": [
+              {
+                "leaf": "main",
+                "simplicity": {
+                  "cmr": "5cb466674b98e12192e5a46dbb26d8cee8b34197631e9ab3899d5b82e512c05d",
+                  "compiler": {
+                    "name": "simplicityhl",
+                    "version": "0.7.2"
+                  },
+                  "max_cost_wu": 79,
+                  "program": "5RugUOgUJ2dBCDDhYNVyBCBQgxBhwsGq0EIFBtWrEEJsAAEfDi8EISKGdEM5yFnn/2+NM/mvpzc04ckIaE/u3IxNCmES0782ExcLhoKBmFtZt0AjAIdAodAoPxAccmyAAAAAQQLBpcQQgUH4tMNxecKs24ggDhSRQfkSCAbQOEj8gzjk8BAsDijYwECaAOAB3AcVhcXgOCA5CgckAOTgHKAA",
+                  "source_sha256": "2dbd01fa0b72d3c0e6d73a99ade2d2ad66a01fa331ecca386df4f40533802d15",
+                  "witness": [
+                    {
+                      "name": "OWNER",
+                      "source": "param:OWNER",
+                      "type": "Pubkey"
+                    },
+                    {
+                      "name": "COUNT",
+                      "source": "slot:COUNT",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "PATH",
+                      "source": "spender",
+                      "type": "bool"
+                    },
+                    {
+                      "label": "The next count",
+                      "name": "NEW_COUNT",
+                      "source": "spender",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "SIG",
+                      "source": "signature:sig_all_hash:OWNER",
+                      "type": "Signature"
+                    }
+                  ],
+                  "witness_nodes": [
+                    "OWNER",
+                    "COUNT",
+                    "PATH",
+                    "NEW_COUNT",
+                    "SIG"
+                  ]
+                }
+              },
+              {
+                "data": [
+                  "OWNER",
+                  "COUNT"
+                ],
+                "leaf": "state"
+              }
+            ]
+          },
+          "version": 1
+        },
+        "template_hash": "6ce2d69ce60a32e0c03cbce524767d7762ffb5cddd0f355f06f54d3a5c795468"
+      },
+      "source": "fn main() {\n    let owner: Pubkey = witness::OWNER;\n    let count: u32 = witness::COUNT;\n    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), owner);\n    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, count);\n    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), unwrap(jet::tappath(0))));\n    match witness::PATH {\n        false => {\n            let next: u32 = witness::NEW_COUNT;\n            let (carry, sum): (bool, u32) = jet::add_32(count, 1);\n            assert!(jet::eq_32(sum, next));\n        },\n        true => {\n            jet::bip_0340_verify((owner, jet::sig_all_hash()), witness::SIG);\n        },\n    }\n}\n"
+    },
+    {
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "vectors/counter-either",
+          "params": [
+            {
+              "label": "Owner",
+              "name": "OWNER",
+              "role": "pubkey",
+              "type": "Pubkey"
+            }
+          ],
+          "paths": [
+            {
+              "continues": {
+                "slots": {
+                  "COUNT": "witness:NEW_COUNT"
+                }
+              },
+              "effect": "Moves the counter on by one.",
+              "leaf": "main",
+              "name": "top_up",
+              "select": {
+                "branch": [
+                  "left"
+                ],
+                "witness": "PATH"
+              },
+              "who": "anyone"
+            },
+            {
+              "continues": {
+                "slots": {
+                  "COUNT": "witness:NEW_COUNT"
+                }
+              },
+              "effect": "Closes the counter.",
+              "leaf": "main",
+              "name": "withdraw",
+              "select": {
+                "branch": [
+                  "right"
+                ],
+                "witness": "PATH"
+              },
+              "who": "the owner"
+            }
+          ],
+          "slots": [
+            {
+              "label": "Count",
+              "name": "COUNT",
+              "role": "number",
+              "type": "u32"
+            }
+          ],
+          "summary": "A counter: anyone moves it on by one; its owner closes it.",
+          "tree": {
+            "branch": [
+              {
+                "leaf": "main",
+                "simplicity": {
+                  "cmr": "02488ca37716e629ed8d2bbf11f4c7f5607941cdb9b63ffd1f8047d50796a859",
+                  "compiler": {
+                    "name": "simplicityhl",
+                    "version": "0.7.2"
+                  },
+                  "max_cost_wu": 80,
+                  "program": "5SOgUOgUJ2dBCDDhYNVyBCBQgxBhwsGq0EIFBtWrEEJsAAEfDi8EISKGdEM5yFnn/2+NM/mvpzc04ckIaE/u3IxNCmES0782ExcLhoKBmFtZt0AjAIdAodAoPxAccmyAAAAAQQLBpcQQgUH4tMNxecKs24ggDhSRQfkSCAbQOEj8gzjk8BAsCDBVsYCBNIHAQ7wOLAuMAHBQchgOSIHJ0DlC",
+                  "source_sha256": "630e76e1891874a05c7fdd4164b4cea78fa157117b86f678c786c9813cb2b759",
+                  "witness": [
+                    {
+                      "name": "OWNER",
+                      "source": "param:OWNER",
+                      "type": "Pubkey"
+                    },
+                    {
+                      "name": "COUNT",
+                      "source": "slot:COUNT",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "PATH",
+                      "source": "spender",
+                      "type": "Either<(),Signature>"
+                    },
+                    {
+                      "label": "The next count",
+                      "name": "NEW_COUNT",
+                      "source": "spender",
+                      "type": "u32"
+                    }
+                  ],
+                  "witness_nodes": [
+                    "OWNER",
+                    "COUNT",
+                    "PATH",
+                    "NEW_COUNT"
+                  ]
+                }
+              },
+              {
+                "data": [
+                  "OWNER",
+                  "COUNT"
+                ],
+                "leaf": "state"
+              }
+            ]
+          },
+          "version": 1
+        },
+        "template_hash": "7434528ff5158feaca29a726a47173aa33624f71e72fe232961a60a834b24fb7"
+      },
+      "source": "fn main() {\n    let owner: Pubkey = witness::OWNER;\n    let count: u32 = witness::COUNT;\n    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), owner);\n    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, count);\n    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), unwrap(jet::tappath(0))));\n    match witness::PATH {\n        Left(u: ()) => {\n            let next: u32 = witness::NEW_COUNT;\n            let (carry, sum): (bool, u32) = jet::add_32(count, 1);\n            assert!(jet::eq_32(sum, next));\n        },\n        Right(sig: Signature) => {\n            jet::bip_0340_verify((owner, jet::sig_all_hash()), sig);\n        },\n    }\n}\n"
+    },
+    {
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "vectors/counter-late",
+          "params": [
+            {
+              "label": "Owner",
+              "name": "OWNER",
+              "role": "pubkey",
+              "type": "Pubkey"
+            }
+          ],
+          "paths": [
+            {
+              "continues": {
+                "slots": {
+                  "COUNT": "witness:NEW_COUNT"
+                }
+              },
+              "effect": "Moves the counter on by one.",
+              "leaf": "main",
+              "name": "top_up",
+              "select": {
+                "branch": [
+                  "false"
+                ],
+                "witness": "PATH"
+              },
+              "who": "anyone"
+            },
+            {
+              "continues": {
+                "slots": {
+                  "COUNT": "witness:NEW_COUNT"
+                }
+              },
+              "effect": "Closes the counter.",
+              "leaf": "main",
+              "name": "withdraw",
+              "select": {
+                "branch": [
+                  "true"
+                ],
+                "witness": "PATH"
+              },
+              "signer": "SIG",
+              "who": "the owner"
+            }
+          ],
+          "slots": [
+            {
+              "label": "Count",
+              "name": "COUNT",
+              "role": "number",
+              "type": "u32"
+            }
+          ],
+          "summary": "A counter: anyone moves it on by one; its owner closes it.",
+          "tree": {
+            "branch": [
+              {
+                "leaf": "main",
+                "simplicity": {
+                  "cmr": "da5c030f26d2b02bd8eaf323b242f9036441a99f68add3607e796e1e19707995",
+                  "compiler": {
+                    "name": "simplicityhl",
+                    "version": "0.7.2"
+                  },
+                  "max_cost_wu": 81,
+                  "program": "5TOgUOgUOgUJ2dBCDDjhYtVyBCBQgxBhxwsWq0EIFBterEEJsAAEfDi8EISKGdEM5yFnn/2+NM/mvpzc04ckIaE/u3IxNCmES0782ExcLh4KBmFtZt0AjAIdAoPw05NkAAAAAggWDS4ghAoPxUYbiw4444WTNuIIA4SkUH5GggHAB+QRx3AcMCpxRsYCBOIgNwdoHFAXFgDgQOQQHI4Dk2ByfA5RgA==",
+                  "source_sha256": "7c0d3f3a7b546472bae80a6ef45c7528f93210c6e8eafea737512b6541c4fe6f",
+                  "witness": [
+                    {
+                      "name": "OWNER",
+                      "source": "param:OWNER",
+                      "type": "Pubkey"
+                    },
+                    {
+                      "name": "COUNT",
+                      "source": "slot:COUNT",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "PATH",
+                      "source": "spender",
+                      "type": "bool"
+                    },
+                    {
+                      "label": "The next count",
+                      "name": "NEW_COUNT",
+                      "source": "spender",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "SIG",
+                      "source": "signature:sig_all_hash:OWNER",
+                      "type": "Signature"
+                    }
+                  ],
+                  "witness_nodes": [
+                    "OWNER",
+                    "COUNT",
+                    "NEW_COUNT",
+                    "PATH",
+                    "SIG"
+                  ]
+                }
+              },
+              {
+                "data": [
+                  "OWNER",
+                  "COUNT"
+                ],
+                "leaf": "state"
+              }
+            ]
+          },
+          "version": 1
+        },
+        "template_hash": "46fd64ab03a801b01046bcf92faf6f8b81997f93463eeabb59fb391249a15612"
+      },
+      "source": "fn main() {\n    let owner: Pubkey = witness::OWNER;\n    let count: u32 = witness::COUNT;\n    let next: u32 = witness::NEW_COUNT;\n    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), owner);\n    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, count);\n    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), unwrap(jet::tappath(0))));\n    match witness::PATH {\n        false => {\n            let (carry, sum): (bool, u32) = jet::add_32(count, 1);\n            assert!(jet::eq_32(sum, next));\n        },\n        true => {\n            jet::bip_0340_verify((owner, jet::sig_all_hash()), witness::SIG);\n        },\n    }\n}\n"
+    },
+    {
+      "built": "comp(pair(J, N), comp(comp(pair(drop iden, comp(unit, word 42)), eq_32), verify))",
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "vectors/merge",
+          "params": [],
+          "paths": [
+            {
+              "continues": {
+                "slots": {
+                  "COUNT": "witness:N"
+                }
+              },
+              "effect": "Moves the count to N.",
+              "leaf": "main",
+              "name": "move",
+              "who": "anyone"
+            }
+          ],
+          "slots": [
+            {
+              "label": "Count",
+              "name": "COUNT",
+              "role": "number",
+              "type": "u32"
+            }
+          ],
+          "summary": "A count anyone moves to 42; it never reads J.",
+          "tree": {
+            "branch": [
+              {
+                "leaf": "main",
+                "simplicity": {
+                  "cmr": "e990051f53f66298e8c9936bf7471259297c011766c0f2adc4d2d81f65beff16",
+                  "max_cost_wu": 2,
+                  "program": "3O4oQcmyAAAAKgQLBm3EEYBANYA=",
+                  "witness": [
+                    {
+                      "name": "J",
+                      "source": "spender",
+                      "type": "()"
+                    },
+                    {
+                      "name": "N",
+                      "source": "spender",
+                      "type": "u32"
+                    }
+                  ],
+                  "witness_nodes": [
+                    "J",
+                    "N"
+                  ]
+                }
+              },
+              {
+                "data": [
+                  "COUNT"
+                ],
+                "leaf": "state"
+              }
+            ]
+          },
+          "version": 1
+        },
+        "template_hash": "8694fb16c200a6ade278c69c27a17a407225a7bfd96fe5a02de1476336474488"
+      }
+    },
+    {
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "tb",
+            "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+            "name": "sequentia-testnet"
+          },
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "measured": {
+          "call_at_maturity": {
+            "budget_wu": 12234,
+            "cost_bound_wu": 1268,
+            "program_bytes": 2602,
+            "transaction": "as a liquidation, closing: the surplus to the borrower",
+            "vsize": 1338,
+            "weight": 5350,
+            "witness_bytes": 338
+          },
+          "liquidate_partial": {
+            "budget_wu": 13466,
+            "cost_bound_wu": 1653,
+            "program_bytes": 2910,
+            "transaction": "the vault, a beacon coin and the liquidator's coin; the successor, the lender, the beacon, the seizure, change",
+            "vsize": 1427,
+            "weight": 5706,
+            "witness_bytes": 338
+          },
+          "recover": {
+            "budget_wu": 5302,
+            "cost_bound_wu": 504,
+            "program_bytes": 983,
+            "transaction": "the vault and a fee coin; the collateral to the lender",
+            "vsize": 561,
+            "weight": 2242,
+            "witness_bytes": 226
+          },
+          "repay_full": {
+            "budget_wu": 5954,
+            "cost_bound_wu": 591,
+            "program_bytes": 1146,
+            "transaction": "the vault and a debt-asset coin; the collateral to the borrower, the lender's payment",
+            "vsize": 668,
+            "weight": 2671,
+            "witness_bytes": 226
+          },
+          "repay_partial": {
+            "budget_wu": 6758,
+            "cost_bound_wu": 751,
+            "program_bytes": 1347,
+            "transaction": "the vault and a debt-asset coin; the successor and the lender's payment",
+            "vsize": 730,
+            "weight": 2920,
+            "witness_bytes": 226
+          },
+          "source": "harness/records/l1.json",
+          "top_up": {
+            "budget_wu": 5178,
+            "cost_bound_wu": 501,
+            "program_bytes": 952,
+            "transaction": "the vault and a collateral coin; the vault again, holding more",
+            "vsize": 565,
+            "weight": 2259,
+            "witness_bytes": 226
+          }
+        },
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "pignus/vault",
+          "params": [
+            {
+              "label": "Collateral asset",
+              "name": "COLL",
+              "role": "asset",
+              "type": "u256"
+            },
+            {
+              "label": "Debt asset",
+              "name": "DEBT_ASSET",
+              "role": "asset",
+              "type": "u256"
+            },
+            {
+              "label": "Oracle key, whose format-2 attestations price the collateral in the debt asset",
+              "name": "ORACLE",
+              "role": "pubkey",
+              "type": "Pubkey"
+            },
+            {
+              "label": "The oracle's beacon asset",
+              "name": "BEACON_ASSET",
+              "role": "asset",
+              "type": "u256"
+            },
+            {
+              "label": "Precision of the oracle's price: price / 10^PRECISION debt atoms per collateral atom",
+              "name": "PRECISION",
+              "role": "number",
+              "type": "u8"
+            },
+            {
+              "label": "Liquidation threshold: the vault is unhealthy below this collateral ratio, in basis points",
+              "name": "LIQ_BP",
+              "role": "number",
+              "type": "u32"
+            },
+            {
+              "label": "Liquidation target: a liquidation restores the vault at most to this collateral ratio, in basis points",
+              "name": "TARGET_BP",
+              "role": "number",
+              "type": "u32"
+            },
+            {
+              "label": "Liquidation bonus: a liquidator seizes collateral worth at most this share of what it repays, in basis points",
+              "name": "BONUS_BP",
+              "role": "number",
+              "type": "u32"
+            },
+            {
+              "label": "Maturity: from this Unix time anyone may call the loan at an attested price",
+              "name": "MATURITY",
+              "role": "time",
+              "type": "u32"
+            },
+            {
+              "label": "Recovery: from this Unix time anyone may pay the whole collateral to the lender",
+              "name": "RECOVER_AFTER",
+              "role": "time",
+              "type": "u32"
+            },
+            {
+              "label": "Lender's payout script",
+              "name": "LENDER",
+              "role": "script_hash",
+              "type": "u256"
+            },
+            {
+              "label": "Borrower's payout script",
+              "name": "BORROWER",
+              "role": "script_hash",
+              "type": "u256"
+            }
+          ],
+          "paths": [
+            {
+              "effect": "Pays the lender at output 2k+1 at least one atom of DEBT_ASSET. Below DEBT_OUT, output 2k is this vault again, holding the same collateral, owing DEBT_OUT less the payment; at or above it, output 2k pays the borrower at least the whole collateral and the vault closes. This coin is input k.",
+              "leaf": "vault",
+              "name": "repay",
+              "select": {
+                "branch": [
+                  "left",
+                  "left"
+                ],
+                "witness": "PATH"
+              },
+              "who": "anyone"
+            },
+            {
+              "continues": {
+                "slots": {
+                  "DEBT_OUT": "same",
+                  "LAST_TIME": "same"
+                }
+              },
+              "effect": "Output 2k is this vault again, with its state unchanged, holding more collateral than this coin. This coin is input k.",
+              "leaf": "vault",
+              "name": "top_up",
+              "select": {
+                "branch": [
+                  "left",
+                  "right"
+                ],
+                "witness": "PATH"
+              },
+              "who": "anyone"
+            },
+            {
+              "effect": "With ORACLE's format-2 attestation of the price of COLL in DEBT_ASSET at PRECISION, newer than LAST_TIME, its time the transaction's lock time, its beacon live at an input of BEACON_ASSET: pays the lender at output 2k+1 and repays r, that payment up to DEBT_OUT. Before MATURITY the vault must be under LIQ_BP at that price and r no more than takes it to TARGET_BP; from MATURITY any r. The liquidator keeps collateral worth at most r * BONUS_BP / 10000 at that price. Below DEBT_OUT, output 2k is this vault again with the rest of the collateral, owing DEBT_OUT less r, LAST_TIME the attestation's time, and at or above LIQ_BP at that price; at DEBT_OUT the vault closes, and output 2k, which must exist and be explicit, counts as returned what it pays the borrower in COLL. This coin is input k.",
+              "leaf": "vault",
+              "name": "liquidate",
+              "select": {
+                "branch": [
+                  "right",
+                  "left"
+                ],
+                "witness": "PATH"
+              },
+              "who": "anyone"
+            },
+            {
+              "effect": "Once the lock time reaches RECOVER_AFTER, pays the lender at output 2k at least the whole collateral. This coin is input k.",
+              "leaf": "vault",
+              "name": "recover",
+              "select": {
+                "branch": [
+                  "right",
+                  "right"
+                ],
+                "witness": "PATH"
+              },
+              "who": "anyone"
+            }
+          ],
+          "slots": [
+            {
+              "label": "Debt outstanding, in the debt asset",
+              "name": "DEBT_OUT",
+              "role": "amount",
+              "type": "u64"
+            },
+            {
+              "label": "Time of the newest attestation a liquidation used, or of the loan's start",
+              "name": "LAST_TIME",
+              "role": "time",
+              "type": "u32"
+            }
+          ],
+          "summary": "A loan's collateral in one coin, with its terms and its debt beside the program: repaid in part or whole by anyone, topped up by anyone, liquidated in part under a fresh oracle price only while unhealthy, and recoverable by the lender only long after maturity.",
+          "tree": {
+            "branch": [
+              {
+                "leaf": "vault",
+                "simplicity": {
+                  "cmr": "5fbca220e82362f0896b29d49812f244ca0ac30209e3d74429700e75b9ed2649",
+                  "compiler": {
+                    "name": "simplicityhl",
+                    "version": "0.7.2"
+                  },
+                  "max_cost_wu": 1654,
+                  "program": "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",
+                  "source": "pignus_vault.simf",
+                  "source_sha256": "1278cf68cb29ba89a5f95e64c5552ddc5be35cd6755053f021653dc2a7e84ffd",
+                  "witness": [
+                    {
+                      "name": "COLL",
+                      "source": "param:COLL",
+                      "type": "u256"
+                    },
+                    {
+                      "name": "DEBT_ASSET",
+                      "source": "param:DEBT_ASSET",
+                      "type": "u256"
+                    },
+                    {
+                      "name": "ORACLE",
+                      "source": "param:ORACLE",
+                      "type": "Pubkey"
+                    },
+                    {
+                      "name": "BEACON_ASSET",
+                      "source": "param:BEACON_ASSET",
+                      "type": "u256"
+                    },
+                    {
+                      "name": "PRECISION",
+                      "source": "param:PRECISION",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "LIQ_BP",
+                      "source": "param:LIQ_BP",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "TARGET_BP",
+                      "source": "param:TARGET_BP",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "BONUS_BP",
+                      "source": "param:BONUS_BP",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "MATURITY",
+                      "source": "param:MATURITY",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "RECOVER_AFTER",
+                      "source": "param:RECOVER_AFTER",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "LENDER",
+                      "source": "param:LENDER",
+                      "type": "u256"
+                    },
+                    {
+                      "name": "BORROWER",
+                      "source": "param:BORROWER",
+                      "type": "u256"
+                    },
+                    {
+                      "name": "DEBT_OUT",
+                      "source": "slot:DEBT_OUT",
+                      "type": "u64"
+                    },
+                    {
+                      "name": "LAST_TIME",
+                      "source": "slot:LAST_TIME",
+                      "type": "u32"
+                    },
+                    {
+                      "name": "PATH",
+                      "source": "spender",
+                      "type": "Either<Either<(),()>,Either<(u64,u32,u256,Signature,u32,bool),()>>"
+                    }
+                  ],
+                  "witness_nodes": [
+                    "COLL",
+                    "DEBT_ASSET",
+                    "ORACLE",
+                    "BEACON_ASSET",
+                    "PRECISION",
+                    "LIQ_BP",
+                    "TARGET_BP",
+                    "BONUS_BP",
+                    "MATURITY",
+                    "RECOVER_AFTER",
+                    "LENDER",
+                    "BORROWER",
+                    "DEBT_OUT",
+                    "LAST_TIME",
+                    "PATH"
+                  ]
+                }
+              },
+              {
+                "data": [
+                  "COLL",
+                  "DEBT_ASSET",
+                  "ORACLE",
+                  "BEACON_ASSET",
+                  "PRECISION",
+                  "LIQ_BP",
+                  "TARGET_BP",
+                  "BONUS_BP",
+                  "MATURITY",
+                  "RECOVER_AFTER",
+                  "LENDER",
+                  "BORROWER",
+                  "DEBT_OUT",
+                  "LAST_TIME"
+                ],
+                "leaf": "terms"
+              }
+            ]
+          },
+          "version": 2
+        },
+        "template_hash": "89022987c8d3c4166d1c8dda2895e21e1c37f3513a7813ab97047193e16e6871"
+      },
+      "file": "templates/pignus_vault/descriptor.v3.json"
+    }
+  ],
+  "vectors": "continues"
+}

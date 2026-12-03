@@ -228,6 +228,9 @@ func applyEdit(t *testing.T, doc any, raw json.RawMessage) {
 		setIn(append(cur, op["append"]))
 	case hasKey(op, "suffix"):
 		setIn(step(target, last).(string) + op["suffix"].(string))
+	case hasKey(op, "repeat"):
+		n, _ := op["times"].(json.Number).Int64()
+		setIn(strings.Repeat(op["repeat"].(string), int(n)))
 	default:
 		t.Fatalf("unknown edit %s", raw)
 	}
@@ -238,8 +241,16 @@ func hasKey(m map[string]any, k string) bool {
 	return ok
 }
 
+// basePath is a case's base: a template directory's descriptor.json, or the file named.
+func basePath(base string) string {
+	if strings.HasSuffix(base, ".json") {
+		return filepath.Join("..", "..", base)
+	}
+	return filepath.Join("..", "..", base, "descriptor.json")
+}
+
 func refusalText(t *testing.T, c refusal) []byte {
-	raw := readFile(t, filepath.Join("..", "..", c.Base, "descriptor.json"))
+	raw := readFile(t, basePath(c.Base))
 	if len(c.Text) > 0 {
 		text := string(raw)
 		for _, r := range c.Text {
