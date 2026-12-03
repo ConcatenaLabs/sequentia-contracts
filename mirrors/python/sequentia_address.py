@@ -191,11 +191,13 @@ def _leaves(node, depth=0):
 
 
 def model(d):
-    """The tree a descriptor of either version describes. A version 1 template
+    """The tree a descriptor of any version describes. A version 1 template
     is branch(program, params): its program the leaf "program", its parameters
     in order the data leaf "params", and every path but the key path a spend
     of the program."""
     t = d["template"]
+    if d["descriptor"] == 3:
+        return _model3(d)
     if d["descriptor"] == 1:
         prog = dict(t["program"], max_cost_wu=0)
         paths = [dict(p, leaf=V1_PROGRAM_LEAF) if p["name"] != t.get("key_path") else dict(p)
@@ -360,8 +362,11 @@ def check_descriptor(descriptor):
     path that breaks a rule of the specification."""
     _integers(descriptor, "descriptor")
     version = descriptor.get("descriptor") if isinstance(descriptor, dict) else None
-    if type(version) is not int or version not in (1, 2):
-        raise ValueError("descriptor version %r is not 1 or 2" % (version,))
+    if type(version) is not int or version not in (1, 2, 3):
+        raise ValueError("descriptor version %r is not 1, 2 or 3" % (version,))
+    if version == 3:
+        check_v3(descriptor)
+        return
     _check(descriptor, _descriptor_shape(_TEMPLATE_V1 if version == 1 else _TEMPLATE_V2), "descriptor")
     t = descriptor["template"]
     _ascii(t, "template")
@@ -418,6 +423,8 @@ def parse_json(text):
 
 def loads(text):
     """Read a descriptor from JSON text, refusing what check_descriptor refuses."""
+    if len(text.encode()) > MAX_FILE_BYTES:
+        raise ValueError("the file is %d bytes, more than the limit of %d" % (len(text.encode()), MAX_FILE_BYTES))
     d = parse_json(text)
     check_descriptor(d)
     return d
@@ -660,6 +667,889 @@ def derive(descriptor, params, slots=None):
             "address": address,
         }
     return dict(x, address=address)
+
+
+# ---- Descriptor version 3 ---------------------------------------------------
+#
+# A version 3 template carries each Simplicity program compiled. The reader
+# decodes it with sequentia_simplicity (written from the node's C library) and
+# checks its root, the types of its witness nodes and its cost bound, and the
+# rules on names, paths, signers, tapscript stacks and continues.
+
+MAX_FILE_BYTES = 512 * 1024
+MAX_PROGRAM_BYTES = 256 * 1024
+MAX_WITNESSES = 64
+MAX_ARRAY = 1024
+MAX_TAPSCRIPT_ITEM = 80
+MAX_ANNEX = 100000
+ONE_KEY_ROOT = "c1a71ea2b1ccb88c315419a16ab142eab3864976863ee3c23ccb6bcaeee546fa"
+FORMS = ("key-alone-tapscript", "key-alone-simplicity", "lock-time-then-key", "relative-lock-then-key")
+
+
+def _simplicity():
+    import importlib
+    import os
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    return importlib.import_module("sequentia_simplicity")
+
+
+# Types (§3.3): ("word", n), ("bool",), ("Pubkey",), ("Signature",),
+# ("tuple", [..]), ("either", a, b), ("option", a), ("array", a, n).
+
+_WORDS = [("u256", 256), ("u128", 128), ("u64", 64), ("u32", 32), ("u16", 16), ("u8", 8),
+          ("u4", 4), ("u2", 2), ("u1", 1)]
+
+
+def parse_type(s):
+    """A witness type of the grammar; no whitespace anywhere."""
+    pos = [0]
+
+    def bad():
+        return ValueError("type %r is not in the grammar" % (s,))
+
+    def eat(lit):
+        if s.startswith(lit, pos[0]):
+            pos[0] += len(lit)
+            return True
+        return False
+
+    def expect(lit):
+        if not eat(lit):
+            raise bad()
+
+    def ty(depth):
+        if depth > 64:
+            raise bad()
+        for lit, n in _WORDS:
+            if eat(lit):
+                return ("word", n)
+        for lit in ("bool", "Pubkey", "Signature"):
+            if eat(lit):
+                return (lit,)
+        if eat("Either<"):
+            a = ty(depth + 1)
+            expect(",")
+            b = ty(depth + 1)
+            expect(">")
+            return ("either", a, b)
+        if eat("Option<"):
+            a = ty(depth + 1)
+            expect(">")
+            return ("option", a)
+        if eat("["):
+            a = ty(depth + 1)
+            expect(";")
+            start = pos[0]
+            while pos[0] < len(s) and s[pos[0]] in "0123456789":
+                pos[0] += 1
+            digits = s[start:pos[0]]
+            if not digits or digits[0] == "0" or len(digits) > 4 or not 1 <= int(digits) <= MAX_ARRAY:
+                raise bad()
+            expect("]")
+            return ("array", a, int(digits))
+        if eat("("):
+            if eat(")"):
+                return ("tuple", [])
+            first = ty(depth + 1)
+            if eat(",)"):
+                return ("tuple", [first])
+            items = [first]
+            while eat(","):
+                items.append(ty(depth + 1))
+            if len(items) < 2:
+                raise bad()
+            expect(")")
+            return ("tuple", items)
+        raise bad()
+    t = ty(0)
+    if pos[0] != len(s):
+        raise bad()
+    return t
+
+
+def type_text(t):
+    k = t[0]
+    if k == "word":
+        return "u%d" % t[1]
+    if k in ("bool", "Pubkey", "Signature"):
+        return k
+    if k == "tuple":
+        if not t[1]:
+            return "()"
+        if len(t[1]) == 1:
+            return "(%s,)" % type_text(t[1][0])
+        return "(%s)" % ",".join(type_text(x) for x in t[1])
+    if k == "either":
+        return "Either<%s,%s>" % (type_text(t[1]), type_text(t[2]))
+    if k == "option":
+        return "Option<%s>" % type_text(t[1])
+    return "[%s;%d]" % (type_text(t[1]), t[2])
+
+
+def structure(t):
+    """The type's structure, as sequentia_simplicity's types."""
+    S = _simplicity()
+
+    def fold(items):
+        if len(items) == 1:
+            return items[0]
+        n = len(items)
+        p = 1
+        while p < n:
+            p *= 2
+        h = n - p // 2
+        return S.ty("*", fold(items[:h]), fold(items[h:]))
+    k = t[0]
+    if k == "word":
+        return S.word_type(t[1])
+    if k == "bool":
+        return S.ty("+", S.UNIT, S.UNIT)
+    if k == "Pubkey":
+        return S.word_type(256)
+    if k == "Signature":
+        return S.word_type(512)
+    if k == "tuple":
+        return S.UNIT if not t[1] else fold([structure(x) for x in t[1]])
+    if k == "either":
+        return S.ty("+", structure(t[1]), structure(t[2]))
+    if k == "option":
+        return S.ty("+", S.UNIT, structure(t[1]))
+    one = structure(t[1])
+    return fold([one] * t[2])
+
+
+def value_bits(t, v):
+    """A JSON value of a type, as its bits in Simplicity's compact encoding."""
+    out = []
+
+    def bad():
+        return ValueError("%s is not a value of type %s" % (json.dumps(v), type_text(t)))
+
+    def put(t, v):
+        k = t[0]
+        if k == "word" and t[1] <= 4:
+            if type(v) is not int or not 0 <= v < 2 ** t[1]:
+                raise bad()
+            out.extend((v >> i) & 1 for i in range(t[1] - 1, -1, -1))
+        elif k in ("word", "Pubkey", "Signature"):
+            width = {"Pubkey": 32, "Signature": 64}.get(k) or t[1] // 8
+            try:
+                b = unhex(v, width)
+            except ValueError:
+                raise bad()
+            for byte in b:
+                out.extend((byte >> i) & 1 for i in range(7, -1, -1))
+        elif k == "bool":
+            if type(v) is not bool:
+                raise bad()
+            out.append(1 if v else 0)
+        elif k == "tuple" and not t[1]:
+            if v is not None:
+                raise bad()
+        elif k in ("tuple", "array"):
+            items = t[1] if k == "tuple" else [t[1]] * t[2]
+            if not isinstance(v, list) or len(v) != len(items):
+                raise bad()
+            for it, x in zip(items, v):
+                put(it, x)
+        else:
+            if not isinstance(v, dict) or len(v) != 1:
+                raise bad()
+            (key, x), = v.items()
+            if k == "either" and key in ("left", "right"):
+                out.append(0 if key == "left" else 1)
+                put(t[1] if key == "left" else t[2], x)
+            elif k == "option" and key == "none" and x is None:
+                out.append(0)
+            elif k == "option" and key == "some":
+                out.append(1)
+                put(t[1], x)
+            else:
+                raise bad()
+    put(t, v)
+    return out
+
+
+def bits_value(t, bits, at=0):
+    """Bits back into the JSON value of a type. Returns (value, next position)."""
+    def take(n):
+        nonlocal at
+        if at + n > len(bits):
+            raise ValueError("the bits run out")
+        v = bits[at:at + n]
+        at += n
+        return v
+
+    def to_hex(b):
+        return bytes(int("".join(map(str, b[i:i + 8])), 2) for i in range(0, len(b), 8)).hex()
+
+    def get(t):
+        k = t[0]
+        if k == "word" and t[1] <= 4:
+            return int("".join(map(str, take(t[1]))), 2)
+        if k == "word":
+            return to_hex(take(t[1]))
+        if k == "Pubkey":
+            return to_hex(take(256))
+        if k == "Signature":
+            return to_hex(take(512))
+        if k == "bool":
+            return take(1)[0] == 1
+        if k == "tuple":
+            return None if not t[1] else [get(x) for x in t[1]]
+        if k == "array":
+            return [get(t[1]) for _ in range(t[2])]
+        if k == "either":
+            return {"right": get(t[2])} if take(1)[0] else {"left": get(t[1])}
+        return {"some": get(t[1])} if take(1)[0] else {"none": None}
+    v = get(t)
+    return v, at
+
+
+def b64decode_strict(s):
+    """Standard, padded base64, refusing any spelling but the one its bytes give."""
+    import base64
+    import binascii
+    try:
+        b = base64.b64decode(s, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("program is not canonical base64")
+    if base64.b64encode(b).decode() != s:
+        raise ValueError("program is not canonical base64")
+    return b
+
+
+def _fields(v, at, required, optional=()):
+    if not isinstance(v, dict):
+        raise ValueError("%s is not an object" % at)
+    for k in v:
+        if k not in required and k not in optional:
+            raise ValueError("%s: unknown field %s" % (at, k))
+    for k in required:
+        if k not in v:
+            raise ValueError("%s: missing field %s" % (at, k))
+    return v
+
+
+def _str(o, k, at):
+    if not isinstance(o.get(k), str):
+        raise ValueError("%s.%s is not a string" % (at, k))
+    return o[k]
+
+
+def _int(o, k, at):
+    if type(o.get(k)) is not int:
+        raise ValueError("%s.%s is not an integer" % (at, k))
+    return o[k]
+
+
+def _list(o, k, at):
+    if not isinstance(o.get(k), list):
+        raise ValueError("%s.%s is not an array" % (at, k))
+    return o[k]
+
+
+def _witness3(w, at, tapscript):
+    if tapscript:
+        _fields(w, at, ("name", "source"), ("type", "role", "label"))
+    else:
+        _fields(w, at, ("name", "type", "source"), ("role", "label"))
+    for k in ("name", "source") + (() if tapscript else ("type",)):
+        _str(w, k, at)
+    for k in ("type", "role", "label"):
+        if k in w:
+            _str(w, k, at)
+    return w
+
+
+def _node3(v, depth, at):
+    """A version 3 tree node: ("branch", a, b), ("simplicity", name, leaf),
+    ("tapscript", name, (items, witness)), or ("data", name, names)."""
+    if depth > MAX_TREE_DEPTH:
+        raise ValueError("%s: the tree is deeper than %d" % (at, MAX_TREE_DEPTH))
+    if not isinstance(v, dict):
+        raise ValueError("%s is not an object" % at)
+    if "branch" in v:
+        _fields(v, at, ("branch",))
+        kids = v["branch"]
+        if not isinstance(kids, list) or len(kids) != 2:
+            raise ValueError("%s.branch is not an array of two nodes" % at)
+        return ("branch", _node3(kids[0], depth + 1, at + ".branch[0]"),
+                _node3(kids[1], depth + 1, at + ".branch[1]"))
+    kinds = [k for k in ("simplicity", "tapscript", "data") if k in v]
+    for k in v:
+        if k not in ("leaf", "simplicity", "tapscript", "data", "witness"):
+            raise ValueError("%s: unknown field %s" % (at, k))
+    if "leaf" not in v:
+        raise ValueError("%s: missing field leaf" % at)
+    if len(kinds) != 1:
+        raise ValueError("%s: a leaf has exactly one of simplicity, tapscript and data" % at)
+    if not isinstance(v["leaf"], str):
+        raise ValueError("%s.leaf is not a string" % at)
+    name = v["leaf"]
+    if kinds[0] == "simplicity":
+        _fields(v, at, ("leaf", "simplicity"))
+        sat = at + ".simplicity"
+        s = _fields(v["simplicity"], sat, ("program", "cmr", "max_cost_wu", "witness", "witness_nodes"),
+                    ("source", "source_sha256", "compiler"))
+        if "source" in s:
+            if not isinstance(s["source"], str) or not _source_name_ok(s["source"]):
+                raise ValueError("%s: source %r is not a file name of the form <name>.simf beside the descriptor"
+                                 % (sat, s["source"]))
+        if "source_sha256" in s:
+            unhex(_str(s, "source_sha256", sat), 32)
+        if "compiler" in s:
+            c = _fields(s["compiler"], sat + ".compiler", ("name", "version"))
+            _str(c, "name", sat)
+            _str(c, "version", sat)
+        _str(s, "program", sat)
+        unhex(_str(s, "cmr", sat), 32)
+        program = b64decode_strict(s["program"])
+        _int(s, "max_cost_wu", sat)
+        wits = [_witness3(w, "%s.witness[%d]" % (sat, i), False) for i, w in enumerate(_list(s, "witness", sat))]
+        nodes = _list(s, "witness_nodes", sat)
+        if not all(isinstance(x, str) for x in nodes):
+            raise ValueError("%s.witness_nodes holds a value that is not a name" % sat)
+        return ("simplicity", name, {"program": program, "cmr": s["cmr"], "max_cost_wu": s["max_cost_wu"],
+                                     "witness": wits, "witness_nodes": nodes})
+    if kinds[0] == "tapscript":
+        _fields(v, at, ("leaf", "tapscript", "witness"))
+        _, _, items = _node({"leaf": name, "tapscript": v["tapscript"]}, 0, at)
+        wits = [_witness3(w, "%s.witness[%d]" % (at, i), True) for i, w in enumerate(_list(v, "witness", at))]
+        return ("tapscript", name, (items, wits))
+    _fields(v, at, ("leaf", "data"))
+    if not isinstance(v["data"], list) or not all(isinstance(x, str) for x in v["data"]):
+        raise ValueError("%s.data holds a value that is not a name" % at)
+    return ("data", name, list(v["data"]))
+
+
+def _path3(p, at):
+    _fields(p, at, ("name", "who", "effect"), ("leaf", "select", "signer", "continues"))
+    for k in ("name", "who", "effect"):
+        _str(p, k, at)
+    for k in ("leaf", "signer"):
+        if k in p:
+            _str(p, k, at)
+    if "select" in p:
+        sat = at + ".select"
+        s = _fields(p["select"], sat, ("witness", "branch"))
+        _str(s, "witness", sat)
+        if not all(isinstance(x, str) for x in _list(s, "branch", sat)):
+            raise ValueError("%s.branch holds a value that is not a constructor" % sat)
+    if "continues" in p:
+        cat = at + ".continues"
+        c = _fields(p["continues"], cat, ("slots",))
+        if not isinstance(c["slots"], dict):
+            raise ValueError("%s.slots is not an object" % cat)
+        for k, x in c["slots"].items():
+            if not isinstance(x, str):
+                raise ValueError("%s.slots.%s is not a string" % (cat, k))
+    return p
+
+
+def _read3(d):
+    """The version 3 file read for its shape: (template, tree)."""
+    _fields(d, "descriptor", ("descriptor", "template", "template_hash", "chains"), ("measured",))
+    t = _fields(d["template"], "template",
+                ("name", "version", "summary", "internal_key", "params", "slots", "budget", "tree", "paths"),
+                ("key_path",))
+    _ascii(t, "template")
+    for k in ("name", "summary", "internal_key"):
+        _str(t, k, "template")
+    if "key_path" in t:
+        _str(t, "key_path", "template")
+    _int(t, "version", "template")
+    _check(d["chains"], _CHAINS, "chains")
+    for c in d["chains"]:
+        if c["genesis"] is not None:
+            unhex(c["genesis"], 32)
+    b = _fields(t["budget"], "template.budget", ("per_witness_byte", "offset", "max"))
+    for k in ("per_witness_byte", "offset", "max"):
+        _int(b, k, "template.budget")
+    for group in ("params", "slots"):
+        for i, p in enumerate(_list(t, group, "template")):
+            _check(p, _PARAM, "template.%s[%d]" % (group, i))
+    tree = _node3(t["tree"], 0, "template.tree")
+    paths = [_path3(p, "template.paths[%d]" % i) for i, p in enumerate(_list(t, "paths", "template"))]
+    if not isinstance(d["template_hash"], str):
+        raise ValueError("descriptor.template_hash is not a string")
+    if template_hash(t) != d["template_hash"]:
+        raise ValueError("template_hash does not match the template")
+    return t, tree, paths
+
+
+def _model3(d):
+    t = d["template"]
+
+    def v2(node):
+        if node[0] == "branch":
+            return ("branch", v2(node[1]), v2(node[2]))
+        kind, name, body = node
+        if kind == "simplicity":
+            return ("simplicity", name, {"cmr": body["cmr"], "witness": [], "source": "program.simf",
+                                         "source_sha256": "00" * 32})
+        if kind == "tapscript":
+            return ("tapscript", name, body[0])
+        return node
+    return {"internal_key": t["internal_key"], "key_path": t.get("key_path"), "params": t["params"],
+            "slots": t["slots"], "budget": t["budget"], "tree": v2(_node3(t["tree"], 0, "template.tree")),
+            "paths": [{k: p[k] for k in ("name", "who", "effect", "leaf") if k in p} for p in t["paths"]]}
+
+
+def _name_ok(s):
+    return isinstance(s, str) and 1 <= len(s) <= 64 and all(
+        c.isascii() and (c.isalnum() or c in "_-") for c in s)
+
+
+def _check_name(s, what):
+    if not _name_ok(s):
+        raise ValueError("%s name %r is not 1 to 64 of A-Z a-z 0-9 _ -" % (what, s))
+
+
+def _step(t, c):
+    k = t[0]
+    if k == "either" and c in ("left", "right"):
+        return t[1] if c == "left" else t[2]
+    if k == "option" and c == "none" or k == "bool" and c in ("false", "true"):
+        return ("tuple", [])
+    if k == "option" and c == "some":
+        return t[1]
+    return None
+
+
+def _constructors(t):
+    return {"either": ("left", "right"), "option": ("none", "some"), "bool": ("false", "true")}.get(t[0])
+
+
+def _partitions(t, prefixes):
+    if any(not p for p in prefixes):
+        return len(prefixes) == 1
+    cs = _constructors(t)
+    if cs is None:
+        return False
+    for c in cs:
+        tails = [p[1:] for p in prefixes if p[0] == c]
+        if not tails or not _partitions(_step(t, c), tails):
+            return False
+    return True
+
+
+def check_v3(d):
+    """Every rule of version 3, the programs included."""
+    S = _simplicity()
+    t, tree, paths = _read3(d)
+    check_model(_model3(d))
+    if t["budget"] != SEQUENTIA_BUDGET:
+        raise ValueError("budget %r is not the rule a Sequentia node applies" % (t["budget"],))
+    leaves = [n for n, _ in _leaves(tree)]
+    named = ([(p["name"], "parameter") for p in t["params"]] + [(p["name"], "slot") for p in t["slots"]]
+             + [(p["name"], "path") for p in paths] + [(n[1], "leaf") for n in leaves])
+    names = set()
+    for n, what in named:
+        _check_name(n, what)
+        if n in names:
+            raise ValueError("%s names two of the template's parameters, slots, paths and leaves" % n)
+        names.add(n)
+    params = {p["name"]: p for p in t["params"]}
+    slots = {p["name"]: p for p in t["slots"]}
+    seen = {}
+    for kind, lname, body in leaves:
+        if kind == "data":
+            continue
+        tap = kind == "tapscript"
+        wits = body[1] if tap else body["witness"]
+        if len(wits) > MAX_WITNESSES:
+            raise ValueError("leaf %s declares %d witnesses, more than %d" % (lname, len(wits), MAX_WITNESSES))
+        here = set()
+        for w in wits:
+            _check_name(w["name"], "witness")
+            if w["name"] in here:
+                raise ValueError("leaf %s: witness %s is named twice" % (lname, w["name"]))
+            here.add(w["name"])
+            if "role" in w and w["role"] not in ROLES:
+                raise ValueError("leaf %s: witness %s: role %s is not allowed" % (lname, w["name"], w["role"]))
+            _check_source3(params, slots, lname, w, wits, tap)
+            src = w["source"]
+            if not (src.startswith("param:") or src.startswith("slot:")) and w["name"] in names:
+                raise ValueError("leaf %s: witness %s is a name of the template" % (lname, w["name"]))
+            key = (w.get("type"), src)
+            if w["name"] in seen and seen[w["name"]] != key:
+                raise ValueError("witness %s differs between leaves in type or source" % w["name"])
+            seen[w["name"]] = key
+        if tap:
+            items = body[0]
+            for w in wits:
+                if w["source"].startswith("signature:bip341_default:"):
+                    k = w["source"][len("signature:bip341_default:"):]
+                    if not any(a == ("push", k) and b[0] == "bytes" and b[1][:1] in (b"\xac", b"\xad", b"\xba")
+                               for a, b in zip(items, items[1:])):
+                        raise ValueError("leaf %s: witness %s: %s is not pushed right before a signature opcode"
+                                         % (lname, w["name"], k))
+    for kind, lname, body in leaves:
+        if kind == "simplicity":
+            try:
+                _check_program(S, body)
+            except ValueError as e:
+                raise ValueError("leaf %s: %s" % (lname, e))
+    by_leaf = {}
+    for p in paths:
+        if "leaf" in p:
+            by_leaf.setdefault(p["leaf"], []).append(p)
+        elif any(k in p for k in ("select", "signer", "continues")):
+            raise ValueError("path %s: the key path has no select, signer or continues" % p["name"])
+    leaf_of = {n[1]: n for n in leaves}
+    for lname, ps in by_leaf.items():
+        kind, _, body = leaf_of[lname]
+        wits = body[1] if kind == "tapscript" else body["witness"]
+        _check_selects(lname, ps, wits)
+        for p in ps:
+            if "signer" in p:
+                _check_signer(p, kind, wits)
+            if "continues" in p:
+                _check_continues(t, p, wits)
+
+
+def _check_source3(params, slots, lname, w, wits, tap):
+    def bad(why):
+        return ValueError("leaf %s: witness %s: %s" % (lname, w["name"], why))
+    src = w["source"]
+    if tap:
+        if src.startswith("signature:bip341_default:"):
+            if "type" in w:
+                raise bad("a signature item has no type")
+            k = src[len("signature:bip341_default:"):]
+            if k not in params or params[k]["type"] != "Pubkey":
+                raise bad("%s is no Pubkey parameter" % k)
+            return
+        if src == "spender":
+            ty = w.get("type", "")
+            d = ty[6:-1] if ty.startswith("bytes<") and ty.endswith(">") else ""
+            if not d or d[0] == "0" or not d.isdigit() or not d.isascii():
+                raise bad("type %r is not bytes<n>" % ty)
+            if not 1 <= int(d) <= MAX_TAPSCRIPT_ITEM:
+                raise bad("bytes<%d> is over the limit of 80 bytes" % int(d))
+            return
+        raise bad("source %s is not one the specification lists" % src)
+    ty = parse_type(w["type"])
+    if w.get("role") == "pubkey" and ty != ("Pubkey",):
+        raise bad("a pubkey is of type Pubkey")
+    if w.get("role") == "sequence" and ty != ("word", 32):
+        raise bad("a sequence is of type u32")
+    for prefix, group, kind in (("param:", params, "parameter"), ("slot:", slots, "slot")):
+        if src.startswith(prefix):
+            n = src[len(prefix):]
+            if n not in group:
+                raise bad("%s is no %s" % (n, kind))
+            if w["name"] != n:
+                raise bad("it takes %s%s and so is named %s" % (prefix, n, n))
+            if group[n]["type"] != w["type"]:
+                raise bad("type %s is not the %s's %s" % (w["type"], kind, group[n]["type"]))
+            return
+    if src == "spender":
+        return
+    if src.startswith("signature:sig_all_hash:"):
+        if ty != ("Signature",):
+            raise bad("a signature is of type Signature, by a Pubkey parameter")
+        rest = src[len("signature:sig_all_hash:"):]
+        if rest.startswith("spender:"):
+            k = rest[len("spender:"):]
+            if not any(x["name"] == k and x["source"] == "spender" and x.get("type") == "Pubkey" for x in wits):
+                raise bad("%s is no spender witness of type Pubkey" % k)
+            return
+        if rest not in params:
+            raise bad("%s is no parameter" % rest)
+        if params[rest]["type"] != "Pubkey":
+            raise bad("a signature is of type Signature, by a Pubkey parameter")
+        return
+    raise bad("source %s is not one the specification lists" % src)
+
+
+def _check_program(S, leaf):
+    program = leaf["program"]
+    if len(program) > MAX_PROGRAM_BYTES:
+        raise ValueError("the program is %d bytes, more than the limit of %d" % (len(program), MAX_PROGRAM_BYTES))
+    try:
+        nodes = S.decode(program)
+    except S.DecodeError as e:
+        raise ValueError("the program does not decode: %s" % e)
+    cmr = S.root(nodes)
+    if cmr != leaf["cmr"]:
+        raise ValueError("cmr is %s, the program's commitment root is %s" % (leaf["cmr"], cmr))
+    wnodes = S.witness_nodes(nodes)
+    if len(wnodes) != len(leaf["witness_nodes"]):
+        raise ValueError("witness_nodes lists %d names, the program has %d witness nodes"
+                         % (len(leaf["witness_nodes"]), len(wnodes)))
+    declared = {w["name"]: w for w in leaf["witness"]}
+    for i, (n, node) in enumerate(zip(leaf["witness_nodes"], wnodes)):
+        if n not in declared:
+            raise ValueError("witness_nodes[%d] names %s, which is no declared witness" % (i, n))
+        want = structure(parse_type(declared[n]["type"]))
+        if want is not node.target:
+            raise ValueError("witness node %d (%s) is of type %s, not the structure of %s"
+                             % (i, n, S.structure_text(node.target), declared[n]["type"]))
+    for w in leaf["witness"]:
+        src = w["source"]
+        if not (src.startswith("param:") or src.startswith("slot:")) and w["name"] not in leaf["witness_nodes"]:
+            raise ValueError("witness %s is declared and names no witness node" % w["name"])
+    wu = -(-S.cost_milli(nodes) // 1000)
+    if wu != leaf["max_cost_wu"]:
+        raise ValueError("max_cost_wu is %d, the program's cost bound is %d" % (leaf["max_cost_wu"], wu))
+
+
+def _check_selects(lname, ps, wits):
+    if len(ps) == 1:
+        if "select" in ps[0]:
+            raise ValueError("path %s: select is refused on a path whose leaf has one path" % ps[0]["name"])
+        return
+    witness, wtype = None, None
+    for p in ps:
+        if "select" not in p:
+            raise ValueError("path %s: select is required, since leaf %s has more than one path" % (p["name"], lname))
+        s = p["select"]
+        w = [x for x in wits if x["name"] == s["witness"] and x["source"] == "spender" and "type" in x]
+        if not w:
+            raise ValueError("path %s: select names %s, which is no spender witness of leaf %s"
+                             % (p["name"], s["witness"], lname))
+        t = parse_type(w[0]["type"])
+        cur = t
+        for c in s["branch"]:
+            nxt = _step(cur, c)
+            if nxt is None:
+                raise ValueError("path %s: select step %s does not apply to type %s" % (p["name"], c, type_text(cur)))
+            cur = nxt
+        if witness is None:
+            witness, wtype = s["witness"], t
+        elif witness != s["witness"]:
+            raise ValueError("leaf %s: its paths select by more than one witness (%s, %s)"
+                             % (lname, witness, s["witness"]))
+    if not _partitions(wtype, [p["select"]["branch"] for p in ps]):
+        raise ValueError("leaf %s: the paths' selects do not partition the type of %s: some value matches none or two"
+                         % (lname, witness))
+
+
+def _check_signer(p, kind, wits):
+    s = p["signer"]
+    w = [x for x in wits if x["name"] == s]
+    if not w:
+        raise ValueError("path %s: signer %s names no witness of its leaf" % (p["name"], s))
+    src = w[0]["source"]
+    if kind == "simplicity":
+        if not src.startswith("signature:sig_all_hash:"):
+            raise ValueError("path %s: signer %s is not a signature witness (signature:sig_all_hash:...)"
+                             % (p["name"], s))
+    elif not src.startswith("signature:bip341_default:"):
+        raise ValueError("path %s: signer %s is not a signature item (signature:bip341_default:...)" % (p["name"], s))
+
+
+def _check_continues(t, p, wits):
+    c = p["continues"]["slots"]
+    want = sorted(s["name"] for s in t["slots"])
+    if sorted(c) != want:
+        raise ValueError("path %s: continues lists %s; it lists every slot of the template, %s"
+                         % (p["name"], sorted(c), want))
+    for slot, how in sorted(c.items()):
+        if how == "same":
+            continue
+        if not how.startswith("witness:"):
+            raise ValueError("path %s: continues %s: %s is not same or witness:W" % (p["name"], slot, how))
+        w = how[len("witness:"):]
+        decl = [x for x in wits if x["name"] == w]
+        if not decl:
+            raise ValueError("path %s: continues %s: %s is no witness of its leaf" % (p["name"], slot, w))
+        sty = [s["type"] for s in t["slots"] if s["name"] == slot][0]
+        wty = decl[0].get("type", "")
+        try:
+            same = parse_type(wty) == parse_type(sty)
+        except ValueError:
+            same = False
+        if not same:
+            raise ValueError("path %s: continues %s: witness %s is of type %s, not the slot's %s"
+                             % (p["name"], slot, w, wty, sty))
+
+
+def readable_form(d, leaf, values=None):
+    """The form (§3.6) a leaf is read in, or None when it is unreadable.
+    values, when given, are the instance's parameter values."""
+    t = d["template"]
+    tree = _node3(t["tree"], 0, "template.tree")
+    params = {p["name"]: p for p in t["params"]}
+
+    def is_key(k):
+        return k in params and params[k]["type"] == "Pubkey" and params[k]["role"] == "pubkey"
+    found = [n for n, _ in _leaves(tree) if n[1] == leaf]
+    if not found:
+        return None
+    kind, _, body = found[0]
+    if kind == "tapscript":
+        items = body[0]
+        if len(items) == 2 and items[0][0] == "push" and is_key(items[0][1]) and items[1] == ("bytes", b"\xac"):
+            return FORMS[0]
+        if (len(items) == 4 and items[0][0] == "num" and items[2][0] == "push" and is_key(items[2][1])
+                and items[3] == ("bytes", b"\xac") and items[1][0] == "bytes"):
+            p = params.get(items[0][1])
+            if p is None or p["type"] != "u32":
+                return None
+            if items[1][1] == b"\xb1\x75" and p["role"] in ("height", "time"):
+                if values is not None and p["name"] in values:
+                    x = int(values[p["name"]], 16)
+                    ok = x != 0 and (x < 500000000 if p["role"] == "height" else x >= 500000000)
+                    if not ok:
+                        return None
+                return FORMS[2]
+            if items[1][1] == b"\xb2\x75" and p["role"] == "sequence":
+                return FORMS[3]
+        return None
+    if kind == "simplicity":
+        if body["cmr"] != ONE_KEY_ROOT:
+            return None
+
+        def sibling(n):
+            if n[0] != "branch":
+                return None
+            a, b = n[1], n[2]
+            if a[0] != "branch" and a[1] == leaf:
+                return b
+            if b[0] != "branch" and b[1] == leaf:
+                return a
+            return sibling(a) or sibling(b)
+        s = sibling(tree)
+        if s is not None and s[0] == "data" and len(s[2]) == 1 and is_key(s[2][0]):
+            return FORMS[1]
+    return None
+
+
+def stack_size(items):
+    return len(compact_size(len(items))) + sum(len(compact_size(len(i))) + len(i) for i in items)
+
+
+def stack_budget(items):
+    b = SEQUENTIA_BUDGET
+    return min(b["per_witness_byte"] * stack_size(items) + b["offset"], b["max"])
+
+
+def annex_for(items, cost_wu):
+    """None when the stack covers the cost, else the smallest annex (0x50, then
+    zeros) that does."""
+    if stack_budget(items) >= cost_wu:
+        return None
+    for n in range(1, MAX_ANNEX + 1):
+        annex = b"\x50" + bytes(n - 1)
+        if stack_budget(list(items) + [annex]) >= cost_wu:
+            return annex
+    raise ValueError("a cost of %d weight units needs an annex longer than %d bytes" % (cost_wu, MAX_ANNEX))
+
+
+def pruned_cost(witness, program):
+    S = _simplicity()
+    try:
+        return S.cost_milli(S.decode(program, witness))
+    except S.DecodeError as e:
+        raise ValueError("the pruned program does not decode: %s" % e)
+
+
+def walk_stack(d, params, slots, stack):
+    """Reads a spend of an instance (§3.12). stack: witness values, pruned
+    program, root, control block (bytes), then an annex if any. Returns the
+    leaf's name and the values of the witnesses the spend reached."""
+    S = _simplicity()
+    if not (len(stack) == 4 or len(stack) == 5 and stack[4][:1] == b"\x50"):
+        raise ValueError("the spend's stack is not a Simplicity spend's")
+    x = derive_tree(model(d), params, slots)
+    tree = _node3(d["template"]["tree"], 0, "template.tree")
+    for (kind, name, body), _ in _leaves(tree):
+        if kind != "simplicity":
+            continue
+        if x["leaves"][name].get("control_block") == stack[3].hex() and stack[2].hex() == body["cmr"]:
+            return name, _walk(S, body, stack[0], stack[1])
+    raise ValueError("the spend's leaf is not a Simplicity leaf of the instance")
+
+
+def _walk(S, leaf, witness, program):
+    template = S.decode(leaf["program"])
+    try:
+        pruned = S.decode(program, witness)
+    except S.DecodeError as e:
+        raise ValueError("the pruned program does not decode: %s" % e)
+    if S.root(pruned) != leaf["cmr"]:
+        raise ValueError("the pruned program's root is %s, not the leaf's cmr %s" % (S.root(pruned), leaf["cmr"]))
+    try:
+        reached = S.walk(template, pruned)
+    except S.DecodeError as e:
+        raise ValueError(str(e))
+    declared = {w["name"]: w for w in leaf["witness"]}
+    out = {}
+    for k in sorted(reached):
+        name = leaf["witness_nodes"][k]
+        ty = parse_type(declared[name]["type"])
+        for node in reached[k]:
+            if node.target is not structure(ty):
+                raise ValueError("witness %s is of type %s in the spend, not the structure of %s"
+                                 % (name, S.structure_text(node.target), declared[name]["type"]))
+            v, at = bits_value(ty, node.value)
+            if at != len(node.value):
+                raise ValueError("witness %s's value is not of its type's width" % name)
+            if name in out and out[name] != v:
+                raise ValueError("witness %s carries two values in one spend" % name)
+            out[name] = v
+    return out
+
+
+def _matches(v, branch):
+    for c in branch:
+        if c in ("false", "true") and v is (c == "true"):
+            v = None
+        elif isinstance(v, dict) and list(v) == [c]:
+            v = v[c]
+        else:
+            return False
+    return True
+
+
+def follow_stack(d, params, slots, stack, outputs):
+    """Follows a spend (§3.11). Returns {"output": i, "slots": {...}} or
+    {"unknown": reason}."""
+    try:
+        leaf, reading = walk_stack(d, params, slots, stack)
+    except ValueError as e:
+        return {"unknown": "the walk failed: %s" % e}
+    ps = [p for p in d["template"]["paths"] if p.get("leaf") == leaf]
+    path = ps[0] if len(ps) == 1 else None
+    if path is None:
+        for p in ps:
+            w = p["select"]["witness"]
+            if w not in reading:
+                return {"unknown": "the selecting witness %s was not reached" % w}
+            if _matches(reading[w], p["select"]["branch"]):
+                path = p
+                break
+    if path is None:
+        return {"unknown": "no path's select matches the spend"}
+    if "continues" not in path:
+        return {"unknown": "path %s declares no continues" % path["name"]}
+    nxt = {}
+    for slot, how in path["continues"]["slots"].items():
+        if how == "same":
+            nxt[slot] = slots[slot]
+            continue
+        w = how[len("witness:"):]
+        if w not in reading:
+            return {"unknown": "witness %s, which continues names, was not reached by the spend" % w}
+        if not isinstance(reading[w], str):
+            return {"unknown": "witness %s's value is not a slot value" % w}
+        nxt[slot] = reading[w]
+    try:
+        spk = derive_tree(model(d), params, nxt)["script_pubkey"]
+    except ValueError as e:
+        return {"unknown": "the next state does not derive: %s" % e}
+    hits = [i for i, o in enumerate(outputs) if o == spk]
+    if len(hits) == 1:
+        return {"output": hits[0], "slots": nxt}
+    if not hits:
+        return {"unknown": "no output carries the derived script"}
+    return {"unknown": "more than one output carries the derived script"}
 
 
 # ---- The pool split covenant (templates/pool_split, pool_split_tap3) -------
