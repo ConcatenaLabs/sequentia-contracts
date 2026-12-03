@@ -1,4 +1,5 @@
-// Address derivation for contract descriptors, with no compiler.
+// Contract descriptors read with no compiler: address derivation, and the
+// checks of version 3.
 //
 // A version 2 descriptor describes a taproot tree of Simplicity leaves (version
 // 0xbe), tapscript leaves (0xc4) and hidden data leaves; an instance's output is
@@ -7,8 +8,10 @@
 //
 //     P2TR(internal_key, TapBranch(TapLeaf_0xbe(CMR), H_TapData(param_bytes)))
 //
-// and is read as that version 2 tree. This module needs only Node's built-in
-// crypto. docs/descriptor.md is the specification.
+// and is read as that version 2 tree. A version 3 descriptor is a version 2
+// tree that carries its Simplicity programs compiled; this module checks them
+// with sequentia-simplicity.mjs, beside it. This module needs only Node's
+// built-in modules. docs/descriptor.md is the specification.
 import { createHash } from 'node:crypto';
 import * as S from './sequentia-simplicity.mjs';
 

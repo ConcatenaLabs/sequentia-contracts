@@ -1,5 +1,5 @@
-// Package sequentiaaddress derives the address of a contract descriptor's
-// instance with no compiler.
+// Package sequentiaaddress reads contract descriptors with no compiler: it
+// derives an instance's address, and checks a version 3 template.
 //
 // A version 2 descriptor describes a taproot tree of Simplicity leaves
 // (version 0xbe), tapscript leaves (0xc4) and hidden data leaves; an
@@ -8,8 +8,11 @@
 //
 //	P2TR(internal_key, TapBranch(TapLeaf_0xbe(CMR), H_TapData(param_bytes)))
 //
-// and is read as that version 2 tree. The package uses only the standard
-// library. docs/descriptor.md is the specification.
+// and is read as that version 2 tree. A version 3 descriptor is a version 2
+// tree that carries its Simplicity programs compiled; the package checks them
+// with its own decoder (simplicity.go), which reads the jet table at JetsPath.
+// The package uses only the standard library. docs/descriptor.md is the
+// specification.
 package sequentiaaddress
 
 import (

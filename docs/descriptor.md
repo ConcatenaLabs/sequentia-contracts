@@ -7,17 +7,22 @@ them without parsing a program. A **descriptor** names a contract template; an
 by recomputing its script from the instance and comparing, never by parsing.
 
 This page is the specification. The reference implementation is
-`crates/sequentia-contracts/src/descriptor.rs`. The mirrors in `mirrors/` (Python,
-JavaScript and Go) derive an instance's address with no compiler. Every
-implementation is checked against the same golden vectors and refuses the same
-files (`mirrors/fixtures/refusals.json`).
+`crates/sequentia-contracts/src/descriptor.rs` for versions 1 and 2 and
+`src/descriptor3.rs` for version 3. The mirrors in `mirrors/` (Python,
+JavaScript and Go) read every version with no compiler: they derive an
+instance's address, and decode a version 3 template's programs with a Simplicity
+decoder of their own. Every implementation is checked against the same golden
+vectors and refuses the same files (`mirrors/fixtures/refusals.json`).
 
-There are two versions. **Version 2** describes any taproot tree: Simplicity
+There are three versions. **Version 2** describes any taproot tree: Simplicity
 leaves, tapscript leaves and hidden data leaves, each named, with parameters that
 are fixed for an instance and storage slots that change from coin to coin.
 **Version 1** has one layout, a program beside the data leaf that holds its
 parameters; it is the version 2 tree `branch(program, params)`, and every reader
-reads it as that tree.
+reads it as that tree. **Version 3** is version 2's tree carrying each Simplicity
+program compiled, with what a wallet needs to sign for the contract from the
+file alone; its outputs are derived exactly as version 2's. It is specified in
+[Version 3](#version-3).
 
 ## The output
 
@@ -131,7 +136,8 @@ derives an instance:
 ## The descriptor file
 
 A template directory under `templates/` holds `descriptor.json`, the program
-sources it names, and `vectors.json`.
+sources it names, and `vectors.json`. A template that is also written as version
+3 holds `descriptor.v3.json` and its vectors, `vectors.v3.json`, beside them.
 
 ```json
 {
@@ -145,7 +151,7 @@ sources it names, and `vectors.json`.
 
 | Field | Meaning |
 |---|---|
-| `descriptor` | `2`, or `1` for the layout below |
+| `descriptor` | `2`, `1` for the layout below, or `3` ([Version 3](#version-3)) |
 | `template` | The template. Immutable: any change is a new template |
 | `template_hash` | SHA-256 of the template's canonical JSON, hex. The template's identity |
 | `chains` | The chains an instance is addressed on: a name, the genesis hash (`null` for a local chain), the bech32 prefix |
@@ -270,6 +276,328 @@ system: it takes each leaf's source text with its includes already resolved
 (what `seqc expand` prints, and what `source_sha256` hashes), which is how a
 wallet in a browser checks a template it was handed.
 
+## Version 3
+
+A version 3 template is version 2's tree, leaves, data leaf, parameter values and
+derivation, with each Simplicity program carried compiled. A reader checks a
+template with no compiler: it decodes each program, checks that it commits to its
+leaf's root, that its witness nodes carry the names and types the template gives,
+and that its cost bound is the one the template gives. The template also says
+which value selects each way to spend, which witness is the wallet's signature,
+what each tapscript leaf's stack holds, and, if its author chooses, where a next
+state is found on the chain. Every rule below binds every reader.
+
+### The file and its hash
+
+```json
+{"descriptor": 3, "template": {...}, "template_hash": "<hex>", "chains": [...], "measured": {...}}
+```
+
+The file is read under the rules of [Reading a descriptor](#reading-a-descriptor):
+no field named twice and no field this page does not list, integers in [0, 2^53)
+with no sign, fraction or exponent, lowercase hex of exact width, printable ASCII,
+and nesting at most 300 levels. The template hash is SHA-256 of the canonical JSON
+of the `template` member alone; `chains` and `measured` are outside it. The
+descriptor file is the template's entry wherever it is stored or sent, and anyone
+checks it by recomputing the hash.
+
+The template has version 2's fields (`name`, `version`, `summary`,
+`internal_key`, `key_path` when there is one, `params`, `slots`, `budget`,
+`tree`, `paths`), with the leaves and paths below. `budget` is Sequentia's.
+
+### Names
+
+A reader refuses a template that breaks any of these:
+
+- parameters, slots, paths and leaves have names unique across all four sets;
+- within a leaf, witness names are unique;
+- a witness with source `param:P` or `slot:P` is named `P`;
+- any other witness name is none of the template's names;
+- a witness name used in two leaves has the same type and source in both;
+- a name is 1 to 64 characters of `A-Z a-z 0-9 _ -`.
+
+### A Simplicity leaf
+
+```json
+{"leaf": "<name>", "simplicity": {
+  "program": "<base64>", "cmr": "<hex>", "max_cost_wu": 0,
+  "witness": [{"name": "...", "type": "...", "source": "...", "role": "...", "label": "..."}],
+  "witness_nodes": ["<name>", ...],
+  "source": "<name>.simf", "source_sha256": "<hex>", "compiler": {"name": "...", "version": "..."}}}
+```
+
+`role` and `label` of a witness are optional; `source`, `source_sha256` and
+`compiler` are optional metadata, inside the hash, neither compiled nor checked.
+A reader:
+
+1. decodes `program`, standard padded base64 in the one spelling its bytes give,
+   as a Simplicity program without witness data, with the Elements jets. It
+   refuses a program that does not decode, that has a disconnect node, that is
+   not in canonical order, or whose sharing is not maximal (two nodes that are one
+   expression of one type, a witness node and the nodes above it excepted, since
+   a committed witness carries no value);
+2. checks that its commitment root equals `cmr`;
+3. takes the witness nodes in the order the program's encoding lists them, every
+   node after its children. `witness_nodes` has one entry per witness node, in
+   that order; each entry names a declared witness, and each declared witness
+   whose source is neither `param:` nor `slot:` is named at least once;
+4. checks that each witness node's inferred type is the structure of its name's
+   declared type (below);
+5. checks `max_cost_wu`.
+
+**`max_cost_wu`** is the static cost bound of the program with every branch kept,
+as the node's Simplicity library computes it (`simplicity_analyseBounds`, in the
+version the node carries in `src/simplicity`), in milli weight units, divided by
+1,000 and rounded up. A `fail` node costs nothing: only an arm of a case that no
+spend may take holds one (SimplicityHL's panic is `comp unit fail`), the library's
+decoder refuses one, and the library gives the hidden node that takes its place
+in a spend no cost either. `parity/check_costs.py` runs the node's library on
+every program this repository carries, with each panicking arm hidden, and
+requires the same bound.
+
+A witness node's type is what the program does with it: a part of a witness the
+program never reads is inferred as unit. So a witness's declared type is the type
+the program uses, with `()` for a part it never reads, not necessarily the type
+its source declares.
+
+The type and the bound depend on the library's jets: `mirrors/fixtures/elements-jets.json`
+is the node's jet table, which `parity/jet_table.py` extracts from the node's
+sources and CI compares with them.
+
+### Witness types and values
+
+```text
+type := "u1" | "u2" | "u4" | "u8" | "u16" | "u32" | "u64" | "u128" | "u256"
+      | "bool" | "Pubkey" | "Signature"
+      | "()" | "(" type ",)" | "(" type ("," type)+ ")"
+      | "Either<" type "," type ">" | "Option<" type ">"
+      | "[" type ";" n "]"          n a decimal integer from 1 to 1024, no leading zero
+```
+
+No whitespace is allowed inside a type. SimplicityHL's `List` and named enums are
+not types of this grammar.
+
+A type's **structure**, compared with the type a decoder infers:
+
+- `u1` and `bool` are `1 + 1`; `u2N` is `uN × uN`, up to `u256`;
+- `Pubkey` is `u256`; `Signature` is the 512-bit word;
+- `()` is unit; `Either<A,B>` is `A + B`; `Option<T>` is `1 + T`;
+- a tuple of k elements, or an array of k copies of one element, is the fold of
+  the k structures: one item folds to itself; n ≥ 2 items split at
+  `h = n − P/2`, `P` the smallest power of two ≥ n, as `fold(first h) × fold(rest)`.
+  So 3 items give `a × (b × c)`, 5 give `a × ((b × c) × (d × e))`, and 16 a
+  balanced tree;
+- `(T,)` is `T`.
+
+A **value** in a request or a vector:
+
+| Type | JSON | Simplicity value |
+|---|---|---|
+| `u1`, `u2`, `u4` | an integer from 0 to 2^N − 1 | the N-bit word, most significant bit first |
+| `u8` to `u256` | lowercase hex, exactly N/4 digits, big-endian | the word, most significant bit first |
+| `Pubkey` | 64 hex digits (an x-only key) | as `u256` |
+| `Signature` | 128 hex digits | as the 512-bit word, byte 0 first |
+| `bool` | `false` / `true` | left `()` / right `()` |
+| `()` | `null` | unit |
+| `Either<A,B>` | `{"left": a}` / `{"right": b}` | the left or right injection |
+| `Option<T>` | `{"none": null}` / `{"some": t}` | left `()` / right `t` |
+| tuple, array | an array, in element order | products as folded above |
+
+### Paths
+
+```json
+{"name": "repay", "leaf": "vault", "who": "...", "effect": "...",
+ "select": {"witness": "PATH", "branch": ["left", "left"]},
+ "signer": "SIG",
+ "continues": {"slots": {"COUNT": "witness:NEW_COUNT", "OWNER": "same"}}}
+```
+
+**`select`** says which value of a spender witness takes this path. `witness`
+names a witness of the leaf with source `spender`; `branch` lists constructors from
+the outside in: `left` and `right` for `Either`, `none` and `some` for `Option`,
+`false` and `true` for `bool`, each applying to the type it meets. A path whose
+leaf another path shares must have a `select`, all by one witness, and a path
+whose leaf has one path has none. The paths of one leaf partition the type: every
+value matches exactly one path's branch. A request's value for that witness must
+match its path's branch. This is a check of form; it says nothing about what else
+can spend.
+
+**`signer`** names the one witness that is the wallet's signature. Without one,
+the path takes no signature from the wallet. In a Simplicity leaf it is a witness
+of type `Signature` with source `signature:sig_all_hash:<PARAM>` (a `Pubkey`
+parameter) or `signature:sig_all_hash:spender:<NAME>` (a spender witness of type
+`Pubkey` in the same leaf). A key the spender names excludes no one, since anyone
+can name their own key; a wallet signs only with the key its record names for the
+contract. In a tapscript leaf, `signer` names an item of the leaf's `witness` list
+with source `signature:bip341_default:<PARAM>`. The key path has no `select`,
+`signer` or `continues`.
+
+**`continues`** says where the path's next state is, and is optional: see
+[Following a spent state](#following-a-spent-state).
+
+A contract key signs nothing but its input's own signature hash, `sig_all_hash`
+for a Simplicity leaf and the BIP341 default hash for a tapscript leaf or the key
+path, so a signature never commits to anything less than this transaction, input,
+leaf and chain. A partial commitment, such as a resting offer, is made with paths
+that take no signature.
+
+### A tapscript leaf
+
+```json
+{"leaf": "exit", "tapscript": [{"num": "EXIT_DELAY"}, "b275", {"push": "EXIT_KEY"}, "ac"],
+ "witness": [{"name": "EXIT_SIG", "source": "signature:bip341_default:EXIT_KEY"}]}
+```
+
+`witness` lists the leaf's stack items, bottom first, each `{"name", "source",
+"type"?, "role"?, "label"?}`. An item is a signature, 64 bytes, BIP340 over the
+BIP341 default hash, with source `signature:bip341_default:<PARAM>` (a `Pubkey`
+parameter) and no type; or a spender item of type `bytes<n>`, n from 1 to 80, the
+node's standard limit for a tapscript stack item, whose value is n bytes of
+lowercase hex put on the stack as those bytes. A reader checks that each
+signature's parameter is pushed right before a signature opcode (`OP_CHECKSIG`,
+`OP_CHECKSIGVERIFY` or `OP_CHECKSIGADD`). The script and the control block follow
+the items.
+
+### The forms a wallet reads
+
+A leaf is readable only in one of these four forms, with `K` a `Pubkey` parameter
+of role `pubkey`, and nothing before or after:
+
+| Form | The leaf |
+|---|---|
+| `key-alone-tapscript` | items `[{"push": "K"}, "ac"]` |
+| `key-alone-simplicity` | a Simplicity leaf whose root is `c1a71ea2b1ccb88c315419a16ab142eab3864976863ee3c23ccb6bcaeee546fa`, the program of `templates/one_key`, which checks its data leaf and a BIP340 signature by `K` over `sig_all_hash` and nothing else, in a branch with a data leaf whose only value is `K` |
+| `lock-time-then-key` | items `[{"num": "T"}, "b175", {"push": "K"}, "ac"]`, `T` a `u32` of role `height` (below 500,000,000) or `time` (at or above), not 0 |
+| `relative-lock-then-key` | items `[{"num": "S"}, "b275", {"push": "K"}, "ac"]`, `S` a `u32` of role `sequence` |
+
+Every other leaf is unreadable: a look-alike such as `[{"push": "K"}, "ac7551"]`,
+which a block accepts with no signature, `[{"push": "K"}, "ad"]`,
+`[{"push": "K"}, "ac", "51"]`, a form with a constant key, a form followed by
+`"75", "51"`, or a Simplicity leaf of any other root. `mirrors/fixtures/refusals.json`
+lists each in its `forms`, with the form every reader reads it in.
+
+### The witness stack and the annex
+
+This is the node's rule, as an algorithm:
+
+1. The witness of a Simplicity input is, in order: the satisfied witness values,
+   the pruned program, the commitment root, the control block, and only if
+   needed, the annex.
+2. The budget of a stack is `min(4 × size + 50, 4,000,050)` weight units, `size`
+   the stack as consensus serializes it: the item count, then each item's length
+   and bytes, the annex included.
+3. The cost is the cost bound of the pruned program, in weight units rounded up.
+   It is not `max_cost_wu`.
+4. No annex when the budget of the four items covers the cost.
+5. Otherwise the annex is `0x50` followed by zero bytes, of the smallest length L
+   for which the budget of the five items covers the cost. A node relays it only if
+   an annex of length L − 1 (or none, for L = 1) would not cover the cost; any
+   other annex is refused with "Simplicity annex is larger than the program's cost
+   needs".
+6. L is at most 100,000 bytes, so a pruned cost above about 400,000 weight units
+   cannot be relayed.
+7. Every signature on the input is made after the annex is fixed, because
+   `sig_all_hash` commits to it.
+
+### Following a spent state
+
+A path that continues the contract may declare where its next state is found:
+
+```json
+"continues": {"slots": {"COUNT": "witness:NEW_COUNT", "OWNER": "same"}}
+```
+
+The declaration lists every slot of the template: `same` keeps the spent state's
+value, and `witness:W` takes the value of the leaf's witness `W`, whose type is the
+slot's. A program that computes a slot (`COUNT + 1`) takes the new value as a
+witness and checks it. A path without `continues` is still signable; its next
+state is found only from a record, a file, or a published opening.
+
+**Reading a spent state's witness values.** A follower, given a spent state and
+the transaction that spent it:
+
+1. checks the leaf: the spend's control block and root are those of a Simplicity
+   leaf of the instance's tree;
+2. decodes the pruned program with its witness data, with the Elements jets, and
+   checks that its commitment root is the leaf's `cmr`;
+3. walks the template's program and the pruned program together, from the root.
+   At each position the pruned node is either the template's node, the same
+   combinator, jet or word, with the same children to walk; or a hidden node whose
+   hash is the commitment root of the template's subtree at that position, which
+   the walk does not enter;
+4. takes the template's witness nodes the walk reaches: `witness_nodes` gives their
+   names, and the pruned program's nodes at those positions their values. A
+   witness no reached node carries was pruned away, and has no value.
+
+The walk fails, and reads nothing, when the leaf is not one of the instance's or
+its root is not `cmr`; when the pruned program does not decode or its root
+differs; when at some position the pruned node is neither of the two above; when a
+reached witness's type in the decoded program is not the structure of the type the
+template gives that name, or its value is not of that type's width; or when one
+name carries two different values. A failed walk is never partial.
+
+Pruning hides a case's unused arm, and a type only that arm uses is inferred as
+unit in the spend. So a selecting witness whose arms carry data is read only in a
+spend that takes the arm with the data: a spend of `Either<(),Signature>` that
+takes `left` decodes it as `Either<(),()>`, and its walk fails.
+`docs/descriptor-vectors/walk.json` shows both. A template meant to be followed
+selects by a witness whose arms carry nothing (`bool`, `Option<()>`,
+`Either<(),()>`), and gives each path's data witnesses of their own.
+
+**Following.** The follower picks the path whose `select` matches the value read
+for the selecting witness (a leaf with one path needs none), builds the next slots
+from the declaration and the same parameters, derives the next script, and looks
+at the transaction's outputs. The next state is that output only when exactly one
+output carries the derived script and every witness the declaration names was
+reached; otherwise it is unknown. Following shows that the output carries the
+script the author's declaration yields from the spend. It does not show that the
+program forces every spender to make that output: the declaration is the author's
+word, and nothing checks it against the program.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| A descriptor file, programs included | 512 KiB |
+| One program's encoding | 256 KiB |
+| A spend's pruned cost | what a 100,000-byte annex buys |
+| Tree | 128 leaves deep, 300 nesting levels |
+| Witnesses per leaf | 64 |
+| Arrays | 1,024 elements |
+| A tapscript `bytes<n>` item | n ≤ 80 |
+
+Version 3 contracts hold explicit coins. The holder's choice of confidentiality
+applies to transfers into and out of them.
+
+### The carried templates
+
+The nine templates the wallets carry (`one_key`, `one_key_exit`, `faucet_drip`,
+`pignus_vault`, `pignus_offer`, `pignus_vault_threshold`, `pignus_offer_threshold`,
+`capped_sale`, `subscription_escrow`) are written as version 3 in
+`templates/<t>/descriptor.v3.json`: the same tree, programs and data leaf, so the
+same scripts and addresses as their version 2 files, with version 3's fields. In
+`one_key_exit`, `faucet_drip`, `capped_sale` and `subscription_escrow` a leaf
+shared its name with a path; the leaf takes the suffix `_leaf` (the path `exit`
+spends the leaf `exit_leaf`). Leaf names are in no script, so the addresses stay;
+the template hashes are the version 3 files' own. `vectors.v3.json` holds the same
+instances as `vectors.json`, and `cargo test` and every mirror require their
+scripts and addresses to be the version 2 ones.
+
+### Vectors and refusals
+
+[`docs/descriptor-vectors/`](descriptor-vectors/README.md) holds version 3's
+vectors, which every reader reproduces from their inputs alone: types and values,
+programs, witness stacks and annexes, `continues`, and the walk.
+`mirrors/fixtures/refusals.json` holds every file a reader refuses, with the
+reason, and the form of every leaf in its `forms`.
+
+The readers are `descriptor3::Descriptor3::parse` in the Rust crate,
+`loads` in the Python mirror, `parseDescriptor` in the JavaScript mirror and
+`ParseDescriptor` in the Go mirror, each with the forms (`readable_form`,
+`readableForm`, `ReadableForm`), the annex (`annex_for`, `annexFor`, `AnnexFor`),
+the walk (`walk_stack`, `walkStack`, `WalkStack`) and following (`follow_stack`,
+`followStack`, `FollowStack`).
+
 ## Instances
 
 An instance is the template hash, the parameter and slot values and the chain:
@@ -335,8 +663,25 @@ cargo run --bin seqc -- descriptor as-v2 templates/<t>     # a version 1 templat
 
 `check` compiles every source with the pinned compiler, so a descriptor whose
 source, compiler, root, witness or cost bound disagree fails, as does one whose
-source fails the lints. `cargo test` runs it over every template and fixture, and
-runs the refusals; the mirrors run their own checks:
+source fails the lints.
+
+A version 3 file is named by its path:
+
+```sh
+cargo run --bin seqc -- descriptor seal templates/<t>/descriptor.v3.json     # fill in programs, roots, witness nodes, cost bounds, template hash
+cargo run --bin seqc -- descriptor vectors templates/<t>/descriptor.v3.json  # rewrite vectors.v3.json's derived fields
+cargo run --bin seqc -- descriptor check templates/<t>/descriptor.v3.json    # read it; its sources compile to its programs; the vectors match
+cargo run --bin seqc -- descriptor vectors3 docs/descriptor-vectors [--check] # write, or compare, version 3's vectors
+python3 parity/check_costs.py --node <Sequentia>/src/simplicity              # every cost, by the node's own library
+```
+
+`seal` names each witness node from the compiler's own record of its names, and
+writes the witness types as the template gives them: a type must be the one the
+program uses (see [A Simplicity leaf](#a-simplicity-leaf)), and `seal` refuses a
+file whose types are not.
+
+`cargo test` runs `check` over every template and fixture, and runs the refusals
+and version 3's vectors; the mirrors run their own checks:
 
 ```sh
 python3 mirrors/python/test_sequentia_address.py
