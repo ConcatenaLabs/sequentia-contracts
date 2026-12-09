@@ -10,11 +10,23 @@ use std::path::{Path, PathBuf};
 
 use sequentia_contracts::descriptor::{parse_json, template_hash, VectorsV2};
 use sequentia_contracts::descriptor3::{
-    annex_for, base64_decode, bits_value, follow_stack, parse_type, read_program,
-    read_pruned_cost, readable_form, stack_budget, stack_size, structure, structure_text,
+    annex_for, base64_decode, bits_value, follow_stack, leaf_count, parse_type, read_program,
+    read_pruned_cost, readable_form, stack_budget, stack_size, structure, structure_brief, structure_text,
     value_bits, walk_stack, Descriptor3, Next,
 };
 use serde_json::Value;
+
+/// Runs `f` on a thread of its own and fails when it gives no answer within
+/// `secs` seconds, so that a reader that hangs fails its test rather than
+/// stalling the run.
+fn within<T: Send + 'static>(secs: u64, what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(secs))
+        .unwrap_or_else(|_| panic!("{what}: no answer within {secs} s"))
+}
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -113,7 +125,9 @@ fn types_and_values() {
     let v = load("docs/descriptor-vectors/types.json");
     for c in v["types"].as_array().unwrap() {
         let t = c["type"].as_str().unwrap();
-        let ty = parse_type(t).unwrap();
+        let owned = t.to_string();
+        let ty = within(5, t, move || parse_type(&owned)).unwrap();
+        assert_eq!(leaf_count(&ty), c["leaves"].as_u64().unwrap(), "{t}");
         assert_eq!(ty.to_string(), t);
         let s = structure(&ty);
         assert_eq!(structure_text(&s), c["structure"].as_str().unwrap(), "{t}");
@@ -130,6 +144,11 @@ fn types_and_values() {
     for t in v["refused_types"].as_array().unwrap() {
         assert!(parse_type(t.as_str().unwrap()).is_err(), "{t}");
     }
+    for t in v["over_limit"].as_array().unwrap() {
+        let owned = t.as_str().unwrap().to_string();
+        let err = within(5, t.as_str().unwrap(), move || parse_type(&owned)).expect_err("read");
+        assert!(err.contains("over the limit of 65536"), "{t}: {err}");
+    }
     for c in v["refused_values"].as_array().unwrap() {
         let ty = parse_type(c["type"].as_str().unwrap()).unwrap();
         assert!(value_bits(&ty, &c["json"]).is_err(), "{c}");
@@ -142,14 +161,20 @@ fn programs() {
     let ps = v["programs"].as_array().unwrap();
     for p in ps {
         let bytes = base64_decode(p["program"].as_str().unwrap()).unwrap();
+        let name = p["name"].as_str().unwrap();
+        let read = within(5, name, move || {
+            read_program(&bytes).map(|f| {
+                let types: Vec<String> = f.witness_types.iter().map(|t| structure_brief(t)).collect();
+                (f, types)
+            })
+        });
         if let Some(why) = p["refused"].as_str() {
-            let err = read_program(&bytes).map(|_| ()).expect_err(p["name"].as_str().unwrap());
-            assert!(err.contains(why), "{}: {err}", p["name"]);
+            let err = read.map(|_| ()).expect_err(name);
+            assert!(err.contains(why), "{name}: {err}");
             continue;
         }
-        let facts = read_program(&bytes).unwrap_or_else(|e| panic!("{}: {e}", p["name"]));
+        let (facts, got) = read.unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(facts.cmr, p["cmr"].as_str().unwrap());
-        let got: Vec<String> = facts.witness_types.iter().map(|t| structure_text(t)).collect();
         let want: Vec<&str> = p["witness_nodes"]
             .as_array()
             .unwrap()

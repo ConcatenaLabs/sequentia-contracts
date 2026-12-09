@@ -609,7 +609,17 @@ word, and nothing checks it against the program.
 | Tree | 128 leaves deep, 300 nesting levels |
 | Witnesses per leaf | 64 |
 | Arrays | 1,024 elements |
+| A written type | 65,536 leaves in all |
 | A tapscript `bytes<n>` item | n ≤ 80 |
+
+A type's leaves are counted through arrays and tuples: a word (`u1` to `u256`),
+`bool`, `Pubkey`, `Signature` and `()` count one; a tuple counts the sum of its
+elements, so `(T,)` counts as `T`; `[T;n]` counts `n` times `T`; `Either<A,B>`
+counts `A` and `B`; `Option<T>` counts one more than `T`. `[[u8;256];256]` is at
+the limit; `([[u8;256];256],())` and `[[u8;256];257]` are over it. A reader
+refuses a type over the limit wherever a descriptor writes one, before it
+compares anything with it or reads anything under it, and stops counting once
+the count passes the limit.
 
 Version 3 contracts hold explicit coins. The holder's choice of confidentiality
 applies to transfers into and out of them.

@@ -768,7 +768,32 @@ export function parseType(s) {
   };
   const t = type(0);
   if (pos !== s.length) throw bad();
+  if (leafCount(t) > MAX_TYPE_LEAVES) {
+    throw new Error(`type ${JSON.stringify(s)} has more than ${MAX_TYPE_LEAVES} leaves, over the limit of ${MAX_TYPE_LEAVES}`);
+  }
   return t;
+}
+
+export const MAX_TYPE_LEAVES = 65536;
+
+// A type's leaf count: 1 for a word, bool, Pubkey, Signature and (); the sum
+// of its elements' for a tuple; n times its element's for [T; n]; both arms'
+// for Either; one more than its arm's for Option. The count stops at one past
+// MAX_TYPE_LEAVES.
+export function leafCount(t) {
+  const over = MAX_TYPE_LEAVES + 1;
+  switch (t.k) {
+    case 'tuple': {
+      if (t.items.length === 0) return 1;
+      let n = 0;
+      for (const x of t.items) n = Math.min(n + leafCount(x), over);
+      return n;
+    }
+    case 'either': return Math.min(leafCount(t.a) + leafCount(t.b), over);
+    case 'option': return Math.min(1 + leafCount(t.a), over);
+    case 'array': return Math.min(leafCount(t.a) * t.n, over);
+    default: return 1;
+  }
 }
 
 export function typeText(t) {
@@ -1199,7 +1224,7 @@ function checkProgram(leaf) {
     if (!declared.has(n)) throw new Error(`witness_nodes[${i}] names ${n}, which is no declared witness`);
     const want = structure(parseType(declared.get(n).type));
     if (want !== wnodes[i].target) {
-      throw new Error(`witness node ${i} (${n}) is of type ${S.structureText(wnodes[i].target)}, not the structure of ${declared.get(n).type}`);
+      throw new Error(`witness node ${i} (${n}) is of type ${S.structureBrief(wnodes[i].target)}, not the structure of ${declared.get(n).type}`);
     }
   });
   for (const w of leaf.witness) {
@@ -1385,7 +1410,7 @@ function walk3(leaf, witness, program) {
     const ty = parseType(declared.get(name).type);
     for (const node of reached.get(k)) {
       if (!narrows(node.target, structure(ty))) {
-        throw new Error(`witness ${name} is of type ${S.structureText(node.target)} in the spend, which does not narrow the structure of ${declared.get(name).type}`);
+        throw new Error(`witness ${name} is of type ${S.structureBrief(node.target)} in the spend, which does not narrow the structure of ${declared.get(name).type}`);
       }
       const [v, at] = readUnder(ty, node.target, node.value, 0);
       if (at !== node.value.length) throw new Error(`witness ${name}'s value is not of its type's width`);
@@ -1426,15 +1451,27 @@ function join(a, b) {
 // spend; unit in the declaration, whatever the spend's; or both sums, or both
 // products, part by part.
 export function narrows(s, t) {
-  if (s === t || s === S.UNIT || t === S.UNIT) return true;
-  if (s.k === t.k && s.k !== '1') return narrows(s.a, t.a) && narrows(s.b, t.b);
-  return false;
+  // Each pair of parts is looked at once: the types are shared, and walking
+  // them as trees could take time exponential in their size.
+  const seen = new Map();
+  const stack = [[s, t]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    if (a === b || a === S.UNIT || b === S.UNIT) continue;
+    if (!seen.has(a)) seen.set(a, new Set());
+    if (seen.get(a).has(b)) continue;
+    seen.get(a).add(b);
+    if (a.k !== b.k || a.k === '1') return false;
+    stack.push([a.b, b.b], [a.a, b.a]);
+  }
+  return true;
 }
 
 function skip(s, bits, at) {
   const stack = [s];
   while (stack.length) {
     const x = stack.pop();
+    if (S.bitWidth(x) === 0) continue; // a part of no width holds no bits, however large
     if (x.k === '+') {
       if (at >= bits.length) throw new Error('the bits run out');
       const b = bits[at++];

@@ -123,15 +123,41 @@ impl std::fmt::Display for Ty {
     }
 }
 
+/// The most leaves a written type may have.
+pub const MAX_TYPE_LEAVES: u64 = 65_536;
+
+/// A type's leaf count: 1 for a word, `bool`, `Pubkey`, `Signature` and `()`;
+/// the sum of its elements' for a tuple; `n` times its element's for `[T; n]`;
+/// both arms' for `Either`; one more than its arm's for `Option`. The count
+/// stops at one past [`MAX_TYPE_LEAVES`].
+#[must_use]
+pub fn leaf_count(t: &Ty) -> u64 {
+    let over = MAX_TYPE_LEAVES + 1;
+    match t {
+        Ty::Word(_) | Ty::Bool | Ty::Pubkey | Ty::Signature => 1,
+        Ty::Tuple(items) if items.is_empty() => 1,
+        Ty::Tuple(items) => items.iter().fold(0, |n, x| (n + leaf_count(x)).min(over)),
+        Ty::Either(a, b) => (leaf_count(a) + leaf_count(b)).min(over),
+        Ty::Option(a) => (1 + leaf_count(a)).min(over),
+        Ty::Array(a, n) => (leaf_count(a) * *n as u64).min(over),
+    }
+}
+
 /// Reads a type string. No whitespace is allowed anywhere in it.
 ///
 /// # Errors
-/// When the string is not a type of the grammar.
+/// When the string is not a type of the grammar, or has more than
+/// [`MAX_TYPE_LEAVES`] leaves.
 pub fn parse_type(s: &str) -> Result<Ty, String> {
     let mut p = TyParser { s: s.as_bytes(), i: 0, depth: 0 };
     let t = p.ty()?;
     if p.i != p.s.len() {
         return Err(format!("type {s:?} is not in the grammar"));
+    }
+    if leaf_count(&t) > MAX_TYPE_LEAVES {
+        return Err(format!(
+            "type {s:?} has more than {MAX_TYPE_LEAVES} leaves, over the limit of {MAX_TYPE_LEAVES}"
+        ));
     }
     Ok(t)
 }
@@ -358,6 +384,35 @@ pub fn structure_text(f: &Final) -> String {
         s
     }
     go(f, &mut HashMap::new())
+}
+
+/// A structure for a message or a vector: its text when that is at most 256
+/// characters, else its type root, so that nothing written outgrows its
+/// input. Every reader writes it alike.
+#[must_use]
+pub fn structure_brief(f: &Final) -> String {
+    fn len(f: &Final, memo: &mut HashMap<[u8; 32], u64>) -> u64 {
+        let key: [u8; 32] = f.tmr().to_byte_array();
+        if let Some(n) = memo.get(&key) {
+            return *n;
+        }
+        let n = if f.is_unit() {
+            1
+        } else if let Some(n) = f.as_word() {
+            1 + (1u64 << n).to_string().len() as u64
+        } else if let Some((a, b)) = f.as_sum().or_else(|| f.as_product()) {
+            (3 + len(a, memo) + len(b, memo)).min(1 << 40)
+        } else {
+            unreachable!("a type is unit, a sum or a product")
+        };
+        memo.insert(key, n);
+        n
+    }
+    if len(f, &mut HashMap::new()) <= 256 {
+        structure_text(f)
+    } else {
+        format!("the type of root {}", f.tmr())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1736,7 +1791,7 @@ fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
         if want.tmr() != ty.tmr() {
             return Err(format!(
                 "witness node {i} ({n}) is of type {}, not the structure of {}",
-                structure_text(ty),
+                structure_brief(ty),
                 w.ty.as_deref().unwrap_or("")
             ));
         }
@@ -2009,7 +2064,7 @@ pub fn walk(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Re
                 if !narrows(spend, &structure(&ty)) {
                     return Err(format!(
                         "witness {name} is of type {} in the spend, which does not narrow the structure of {}",
-                        structure_text(spend),
+                        structure_brief(spend),
                         w.ty.as_deref().unwrap_or("")
                     ));
                 }
@@ -2144,20 +2199,30 @@ fn merge(a: &Value, b: &Value) -> Option<Value> {
 /// both products, part by part.
 #[must_use]
 pub fn narrows(s: &Final, t: &Final) -> bool {
-    if s.tmr() == t.tmr() || s.is_unit() || t.is_unit() {
-        return true;
+    // Each pair of parts is looked at once: the types are shared, and walking
+    // them as trees could take time exponential in their size.
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![(s, t)];
+    while let Some((a, b)) = stack.pop() {
+        if a.tmr() == b.tmr() || a.is_unit() || b.is_unit() || !seen.insert((a.tmr(), b.tmr())) {
+            continue;
+        }
+        let parts = match (a.as_sum(), b.as_sum(), a.as_product(), b.as_product()) {
+            (Some(x), Some(y), _, _) | (_, _, Some(x), Some(y)) => (x, y),
+            _ => return false,
+        };
+        let ((aa, ab), (ba, bb)) = parts;
+        stack.push((ab, bb));
+        stack.push((aa, ba));
     }
-    if let (Some((sa, sb)), Some((ta, tb))) = (s.as_sum(), t.as_sum()) {
-        return narrows(sa, ta) && narrows(sb, tb);
-    }
-    if let (Some((sa, sb)), Some((ta, tb))) = (s.as_product(), t.as_product()) {
-        return narrows(sa, ta) && narrows(sb, tb);
-    }
-    false
+    true
 }
 
 fn skip(s: &Final, bits: &[bool], at: &mut usize) -> Result<(), String> {
-    if let Some((a, b)) = s.as_sum() {
+    if s.bit_width() == 0 {
+        // A part of no width holds no bits, however large.
+        Ok(())
+    } else if let Some((a, b)) = s.as_sum() {
         let bit = *bits.get(*at).ok_or("the bits run out")?;
         *at += 1;
         skip(if bit { b } else { a }, bits, at)

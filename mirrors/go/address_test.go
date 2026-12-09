@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 func descriptorDirs(t *testing.T) []string {
@@ -289,6 +290,22 @@ func refusalText(t *testing.T, c refusal) []byte {
 
 // TestRefusals reads every case of mirrors/fixtures/refusals.json and requires
 // each to be refused for its reason.
+// within runs f on a goroutine of its own and fails the test when it gives
+// no answer within the time, so that a reader that hangs fails its test
+// rather than stalling the run.
+func within[T any](t *testing.T, d time.Duration, what string, f func() T) T {
+	t.Helper()
+	done := make(chan T, 1)
+	go func() { done <- f() }()
+	select {
+	case v := <-done:
+		return v
+	case <-time.After(d):
+		t.Fatalf("%s: no answer within %s", what, d)
+	}
+	panic("unreachable")
+}
+
 func TestRefusals(t *testing.T) {
 	var doc struct {
 		Cases []refusal `json:"cases"`
@@ -302,7 +319,15 @@ func TestRefusals(t *testing.T) {
 	refusals := 0
 	for _, c := range doc.Cases {
 		raw := refusalText(t, c)
-		d, err := ParseDescriptor(raw)
+		type read struct {
+			d   Descriptor
+			err error
+		}
+		r := within(t, 10*time.Second, c.Name, func() read {
+			d, err := ParseDescriptor(raw)
+			return read{d, err}
+		})
+		d, err := r.d, r.err
 		if c.Accept {
 			if err != nil {
 				t.Errorf("%s: refused: %v", c.Name, err)

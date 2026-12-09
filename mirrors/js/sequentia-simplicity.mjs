@@ -151,6 +151,24 @@ export function typeRoot(t) {
   return tmrMemo.get(t);
 }
 
+const textLenMemo = new Map();
+function textLen(t) {
+  if (!textLenMemo.has(t)) {
+    let n;
+    if (t === UNIT) n = 1;
+    else if (wordBits(t)) n = 1 + String(wordBits(t)).length;
+    else n = Math.min(3 + textLen(t.a) + textLen(t.b), 2 ** 40);
+    textLenMemo.set(t, n);
+  }
+  return textLenMemo.get(t);
+}
+
+// A type for a message or a vector: its structure text when that is at most
+// 256 characters, else its root, so that nothing written outgrows its input.
+export function structureBrief(t) {
+  return textLen(t) <= 256 ? structureText(t) : `the type of root ${hexOf(typeRoot(t))}`;
+}
+
 // ---------------------------------------------------------------------------
 // The jets.
 
@@ -351,6 +369,7 @@ function readValue(t, bits) {
   const stack = [t];
   while (stack.length) {
     const x = stack.pop();
+    if (bitWidth(x) === 0) continue; // a part of no width holds no bits, however large
     if (x.k === '+') {
       const b = bits.bit();
       out.push(b);

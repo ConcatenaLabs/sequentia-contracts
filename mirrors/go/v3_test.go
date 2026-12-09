@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func load(t *testing.T, path string) map[string]any {
@@ -143,9 +144,20 @@ func TestTypesAndValues(t *testing.T) {
 	v := vectors3(t, "types.json")
 	for _, ci := range v["types"].([]any) {
 		c := ci.(map[string]any)
-		ty, err := ParseType(c["type"].(string))
+		type parsed struct {
+			ty  *Ty
+			err error
+		}
+		r := within(t, 5*time.Second, c["type"].(string), func() parsed {
+			ty, err := ParseType(c["type"].(string))
+			return parsed{ty, err}
+		})
+		ty, err := r.ty, r.err
 		if err != nil {
 			t.Fatal(err)
+		}
+		if int64(leafCount(ty)) != num(c["leaves"]) {
+			t.Errorf("%s: %d leaves", c["type"], leafCount(ty))
 		}
 		if ty.String() != c["type"] || StructureText(ty) != c["structure"] || int64(BitWidth(ty)) != num(c["bit_width"]) {
 			t.Errorf("%s: %s %s %d", c["type"], ty, StructureText(ty), BitWidth(ty))
@@ -174,6 +186,15 @@ func TestTypesAndValues(t *testing.T) {
 			t.Errorf("type %q was read", s)
 		}
 	}
+	for _, s := range v["over_limit"].([]any) {
+		err := within(t, 5*time.Second, s.(string), func() error {
+			_, err := ParseType(s.(string))
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "over the limit of 65536") {
+			t.Errorf("type %q: %v", s, err)
+		}
+	}
 	for _, ci := range v["refused_values"].([]any) {
 		c := ci.(map[string]any)
 		ty, _ := ParseType(c["type"].(string))
@@ -191,38 +212,48 @@ func TestPrograms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if why, ok := p["refused"].(string); ok {
+		type answer struct {
+			nodes      []*sNode
+			got        []string
+			cost, zero uint64
+			err        error
+		}
+		a := within(t, 5*time.Second, p["name"].(string), func() answer {
 			nodes, err := decodeProgram(b, nil)
-			if err == nil {
-				_, err = costProgram(nodes)
+			if err != nil {
+				return answer{err: err}
 			}
-			if err == nil || !strings.Contains(err.Error(), why) {
-				t.Errorf("%s: %v", p["name"], err)
+			cp, err := costProgram(nodes)
+			if err != nil {
+				return answer{err: err}
+			}
+			var got []string
+			for _, n := range witnessNodeList(nodes) {
+				got = append(got, structureBrief(n.target))
+			}
+			return answer{nodes, got, costMilli(cp), costMilli(nodes), nil}
+		})
+		if why, ok := p["refused"].(string); ok {
+			if a.err == nil || !strings.Contains(a.err.Error(), why) {
+				t.Errorf("%s: %v", p["name"], a.err)
 			}
 			continue
 		}
-		nodes, err := decodeProgram(b, nil)
-		if err != nil {
-			t.Fatalf("%s: %v", p["name"], err)
+		if a.err != nil {
+			t.Fatalf("%s: %v", p["name"], a.err)
 		}
-		cp, err := costProgram(nodes)
-		if err != nil {
-			t.Fatalf("%s: %v", p["name"], err)
-		}
-		var got, want []string
-		for _, n := range witnessNodeList(nodes) {
-			got = append(got, structureText(n.target))
-		}
+		nodes, got := a.nodes, a.got
+		var want []string
 		for _, w := range p["witness_nodes"].([]any) {
 			want = append(want, w.(map[string]any)["structure"].(string))
 		}
-		c := costMilli(cp)
+		c := a.cost
 		if programRoot(nodes) != p["cmr"] || !reflect.DeepEqual(got, want) || int64(c) != num(p["cost_milli"]) ||
 			int64((c+999)/1000) != num(p["max_cost_wu"]) {
 			t.Errorf("%s: root %s, nodes %v, cost %d", p["name"], programRoot(nodes), got, c)
 		}
-		if z, ok := p["fail_at_zero_milli"]; ok && int64(costMilli(nodes)) != num(z) {
-			t.Errorf("%s: fail at zero %d", p["name"], costMilli(nodes))
+		if z, ok := p["fail_at_zero_milli"]; ok && int64(a.zero) != num(z) {
+			t.Errorf("%s: fail at zero %d", p["name"], a.zero)
 		}
 	}
 	a, b := ps[0].(map[string]any), ps[1].(map[string]any)

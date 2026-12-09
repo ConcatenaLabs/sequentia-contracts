@@ -770,7 +770,33 @@ def parse_type(s):
     t = ty(0)
     if pos[0] != len(s):
         raise bad()
+    if leaf_count(t) > MAX_TYPE_LEAVES:
+        raise ValueError("type %r has more than %d leaves, over the limit of %d" % (s, MAX_TYPE_LEAVES, MAX_TYPE_LEAVES))
     return t
+
+
+MAX_TYPE_LEAVES = 65536
+
+
+def leaf_count(t):
+    """A type's leaf count: 1 for a word, bool, Pubkey, Signature and (); the
+    sum of its elements' for a tuple; n times its element's for [T; n]; both
+    arms' for Either; one more than its arm's for Option. The count stops at
+    one past MAX_TYPE_LEAVES."""
+    over = MAX_TYPE_LEAVES + 1
+    k = t[0]
+    if k == "tuple":
+        n = 0
+        for x in t[1]:
+            n = min(n + leaf_count(x), over)
+        return n or 1
+    if k == "either":
+        return min(leaf_count(t[1]) + leaf_count(t[2]), over)
+    if k == "option":
+        return min(1 + leaf_count(t[1]), over)
+    if k == "array":
+        return min(leaf_count(t[1]) * t[2], over)
+    return 1
 
 
 def type_text(t):
@@ -1292,7 +1318,7 @@ def _check_program(S, leaf):
         want = structure(parse_type(declared[n]["type"]))
         if want is not node.target:
             raise ValueError("witness node %d (%s) is of type %s, not the structure of %s"
-                             % (i, n, S.structure_text(node.target), declared[n]["type"]))
+                             % (i, n, S.structure_brief(node.target), declared[n]["type"]))
     for w in leaf["witness"]:
         src = w["source"]
         if not (src.startswith("param:") or src.startswith("slot:")) and w["name"] not in leaf["witness_nodes"]:
@@ -1493,7 +1519,7 @@ def _walk(S, leaf, witness, program):
         for node in reached[k]:
             if not narrows(node.target, structure(ty)):
                 raise ValueError("witness %s is of type %s in the spend, which does not narrow the structure of %s"
-                                 % (name, S.structure_text(node.target), declared[name]["type"]))
+                                 % (name, S.structure_brief(node.target), declared[name]["type"]))
             v, at = read_under(ty, node.target, node.value, 0)
             if at != len(node.value):
                 raise ValueError("witness %s's value is not of its type's width" % name)
@@ -1547,17 +1573,29 @@ def narrows(s, t):
     the spend; unit in the declaration, whatever the spend's; or both sums, or
     both products, part by part."""
     S = _simplicity()
-    if s is t or s is S.UNIT or t is S.UNIT:
-        return True
-    if s[0] == t[0] and s[0] in "+*":
-        return narrows(s[1], t[1]) and narrows(s[2], t[2])
-    return False
+    # Each pair of parts is looked at once: the types are shared, and walking
+    # them as trees could take time exponential in their size.
+    seen = set()
+    stack = [(s, t)]
+    while stack:
+        a, b = stack.pop()
+        if a is b or a is S.UNIT or b is S.UNIT or (id(a), id(b)) in seen:
+            continue
+        seen.add((id(a), id(b)))
+        if a[0] != b[0] or a[0] not in "+*":
+            return False
+        stack.append((a[2], b[2]))
+        stack.append((a[1], b[1]))
+    return True
 
 
 def _skip(s, bits, at):
+    S = _simplicity()
     stack = [s]
     while stack:
         x = stack.pop()
+        if S.bit_width(x) == 0:
+            continue  # a part of no width holds no bits, however large
         if x[0] == "+":
             if at >= len(bits):
                 raise ValueError("the bits run out")

@@ -274,6 +274,43 @@
       ]
     },
     {
+      "cmr": "694bb63a8590d9c4c08af6c7a7e763da79f9ef1999c64e41f26fe379adcaf125",
+      "cost_milli": 702,
+      "fail_at_zero_milli": 1583,
+      "max_cost_wu": 1,
+      "name": "the failing arm alone gives W's left arm a field element: the cost program, its types inferred again, costs 702; with the committed types and a fail at 0 it costs 1,583",
+      "program": "1OkUGmw4rMUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgOIGYA=",
+      "witness_nodes": [
+        {
+          "name": "W",
+          "structure": "(1+w256)"
+        }
+      ]
+    },
+    {
+      "cmr": "2db95983330363179aa922ef1959f384fdcc98753212e63e0d25a46456b2230e",
+      "cost_milli": 4294967295,
+      "fail_at_zero_milli": 4294967295,
+      "max_cost_wu": 4294968,
+      "name": "33 nodes whose type doubles 30 times: the cost saturates at 4,294,967,295",
+      "program": "4htIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADiBAgQIECBAgQIECBAgQIECBAgQIECBAgQIEJBA",
+      "witness_nodes": []
+    },
+    {
+      "cmr": "1bcc889cf88a0ccc5d733c5d0ffe402b570b38e0e14e81a340ffe804e794aa88",
+      "cost_milli": 4294967295,
+      "fail_at_zero_milli": 4294967295,
+      "max_cost_wu": 4294968,
+      "name": "a witness of 2^30 units from about 90 nodes: its structure is written by its root",
+      "program": "5Qv8OMEggw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgHJ4kEA==",
+      "witness_nodes": [
+        {
+          "name": "T",
+          "structure": "the type of root 2c8d3ed5035d9506a5b4428da16b25efa0f90121c36531fef105860000abf0a5"
+        }
+      ]
+    },
+    {
       "name": "a root that cannot succeed: there is no cost program, and the program is refused",
       "program": "1OkUKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQKlQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECA4AZgA==",
       "refused": "cannot succeed"

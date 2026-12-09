@@ -102,16 +102,26 @@ func init() {
 	for _, n := range []string{"unit", "sum", "prod"} {
 		typeIV[n] = tagIV("Simplicity\x1fType\x1f" + n)
 	}
+	// The unit type is interned before this runs, as a package variable.
+	unitType.root = typeIV["unit"]
 }
 
 // ---------------------------------------------------------------------------
 // Types: one value per type, so that equal types are the same pointer.
 
 // sType is a Simplicity type: k is '1' (unit), '+' (sum) or '*' (product).
+// Everything computed per type is held on the one value of that type, from
+// its parts' when it is interned: its width, word size, root and text
+// length. Nothing walks a type as a tree, which a type shared at every
+// level would make exponential.
 type sType struct {
-	k    byte
-	a, b *sType
-	id   int
+	k       byte
+	a, b    *sType
+	id      int
+	width   uint64
+	word    int
+	root    []byte
+	textLen int
 }
 
 var (
@@ -131,24 +141,40 @@ func internType(k byte, a, b *sType) *sType {
 		return t
 	}
 	t := &sType{k: k, a: a, b: b, id: len(typeTable)}
+	switch k {
+	case '+':
+		w := a.width
+		if b.width > w {
+			w = b.width
+		}
+		t.width = capped(1 + w)
+		if a.k == '1' && b.k == '1' {
+			t.word = 1
+		}
+	case '*':
+		t.width = capped(a.width + b.width)
+		if a == b && a.word > 0 {
+			t.word = 2 * a.word
+		}
+	}
+	t.root, t.textLen = typeIV["unit"], 1
+	if k != '1' {
+		iv := typeIV["sum"]
+		if k == '*' {
+			iv = typeIV["prod"]
+		}
+		t.root = compress(iv, cat(a.root, b.root))
+		if t.word > 0 {
+			t.textLen = 1 + len(fmt.Sprint(t.word))
+		} else if t.textLen = 3 + a.textLen + b.textLen; t.textLen > 1<<30 {
+			t.textLen = 1 << 30
+		}
+	}
 	typeTable[key] = t
 	return t
 }
 
-func bitWidth(t *sType) uint64 {
-	switch t.k {
-	case '1':
-		return 0
-	case '+':
-		w := bitWidth(t.a)
-		if x := bitWidth(t.b); x > w {
-			w = x
-		}
-		return capped(1 + w)
-	default:
-		return capped(bitWidth(t.a) + bitWidth(t.b))
-	}
-}
+func bitWidth(t *sType) uint64 { return t.width }
 
 func capped(x uint64) uint64 {
 	if x > 0xffffffff {
@@ -166,17 +192,7 @@ func wordType(bits int) *sType {
 	return internType('*', h, h)
 }
 
-func wordBits(t *sType) int {
-	if t.k == '+' && t.a == unitType && t.b == unitType {
-		return 1
-	}
-	if t.k == '*' && t.a == t.b {
-		if m := wordBits(t.a); m > 0 {
-			return 2 * m
-		}
-	}
-	return 0
-}
+func wordBits(t *sType) int { return t.word }
 
 // structureText writes a type out: 1, wN for the N-bit word, (A+B), (A*B).
 func structureText(t *sType) string {
@@ -201,15 +217,16 @@ func structureText(t *sType) string {
 	return f(t)
 }
 
-func typeRoot(t *sType) []byte {
-	if t.k == '1' {
-		return typeIV["unit"]
+func typeRoot(t *sType) []byte { return t.root }
+
+// structureBrief writes a type for a message: its structure text when that
+// is at most 256 characters, else its root, so that no message outgrows its
+// input.
+func structureBrief(t *sType) string {
+	if t.textLen <= 256 {
+		return structureText(t)
 	}
-	iv := typeIV["sum"]
-	if t.k == '*' {
-		iv = typeIV["prod"]
-	}
-	return compress(iv, cat(typeRoot(t.a), typeRoot(t.b)))
+	return fmt.Sprintf("the type of root %x", typeRoot(t))
 }
 
 // ---------------------------------------------------------------------------
@@ -684,6 +701,9 @@ func readValue(t *sType, r *bitReader) ([]byte, error) {
 	for len(stack) > 0 {
 		x := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
+		if x.width == 0 {
+			continue // a part of no width holds no bits, however large
+		}
 		switch x.k {
 		case '+':
 			b, err := r.bit()

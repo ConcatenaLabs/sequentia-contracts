@@ -108,6 +108,33 @@ def refusal_text(case):
     return json.dumps(d, indent=2)
 
 
+def within(seconds, f):
+    """f() run in a child process: its answer, or its exception raised here,
+    or TimeoutError when it gives none within the time. A reader that hangs
+    (even inside the interpreter's own code, which no signal interrupts) fails
+    its test rather than stalling the run."""
+    import multiprocessing
+    ctx = multiprocessing.get_context("fork")
+    got, put = ctx.Pipe(duplex=False)
+
+    def run():
+        try:
+            put.send((True, f()))
+        except BaseException as e:  # noqa: BLE001 -- carried to the parent
+            put.send((False, e))
+    child = ctx.Process(target=run)
+    child.start()
+    if not got.poll(seconds):
+        child.kill()
+        child.join()
+        raise TimeoutError("no answer within %s s" % seconds)
+    ok, value = got.recv()
+    child.join()
+    if not ok:
+        raise value
+    return value
+
+
 class Refusals(unittest.TestCase):
     def test_every_refusal(self):
         cases = json.loads(read(os.path.join(FIXTURES, "refusals.json")))["cases"]
@@ -116,15 +143,15 @@ class Refusals(unittest.TestCase):
             text = refusal_text(case)
             with self.subTest(case["name"]):
                 if case.get("accept"):
-                    sa.loads(text)
+                    within(10, lambda: sa.loads(text) and None)
                     continue
                 if "derive" in case:
-                    d = sa.loads(text)
+                    d = within(10, lambda: sa.loads(text))
                     with self.assertRaises(ValueError) as e:
                         sa.derive(d, case["derive"]["params"], case["derive"]["slots"])
                 else:
                     with self.assertRaises(ValueError) as e:
-                        sa.loads(text)
+                        within(10, lambda: sa.loads(text) and None)
                 self.assertIn(case["expect"], str(e.exception), case["name"])
 
     def test_the_unedited_bases_are_read(self):
@@ -165,6 +192,7 @@ class Version3(unittest.TestCase):
         v = self.load("types.json")
         for c in v["types"]:
             with self.subTest(c["type"]):
+                self.assertEqual(within(5, lambda: sa.leaf_count(sa.parse_type(c["type"]))), c["leaves"])
                 t = sa.parse_type(c["type"])
                 self.assertEqual(sa.type_text(t), c["type"])
                 st = sa.structure(t)
@@ -177,6 +205,11 @@ class Version3(unittest.TestCase):
         for bad in v["refused_types"]:
             with self.subTest(bad):
                 self.assertRaises(ValueError, sa.parse_type, bad)
+        for bad in v["over_limit"]:
+            with self.subTest(bad):
+                with self.assertRaises(ValueError) as e:
+                    within(5, lambda: sa.parse_type(bad))
+                self.assertIn("over the limit of 65536", str(e.exception))
         for c in v["refused_values"]:
             with self.subTest(c):
                 self.assertRaises(ValueError, sa.value_bits, sa.parse_type(c["type"]), c["json"])
@@ -187,19 +220,23 @@ class Version3(unittest.TestCase):
         for p in v["programs"]:
             with self.subTest(p["name"]):
                 raw = base64.b64decode(p["program"])
+
+                def answer():
+                    nodes = ss.decode(raw)
+                    return (ss.root(nodes), [ss.structure_brief(n.target) for n in ss.witness_nodes(nodes)],
+                            ss.cost_milli(ss.cost_program(nodes)), ss.cost_milli(nodes))
                 if "refused" in p:
                     with self.assertRaises(ss.DecodeError) as e:
-                        ss.cost_program(ss.decode(raw))
+                        within(5, answer)
                     self.assertIn(p["refused"], str(e.exception))
                     continue
-                nodes = ss.decode(raw)
-                self.assertEqual(ss.root(nodes), p["cmr"])
-                self.assertEqual([ss.structure_text(n.target) for n in ss.witness_nodes(nodes)],
-                                 [w["structure"] for w in p["witness_nodes"]])
-                self.assertEqual(ss.cost_milli(ss.cost_program(nodes)), p["cost_milli"])
+                root, types, cost, at_zero = within(5, answer)
+                self.assertEqual(root, p["cmr"])
+                self.assertEqual(types, [w["structure"] for w in p["witness_nodes"]])
+                self.assertEqual(cost, p["cost_milli"])
                 self.assertEqual(-(-p["cost_milli"] // 1000), p["max_cost_wu"])
                 if "fail_at_zero_milli" in p:
-                    self.assertEqual(ss.cost_milli(nodes), p["fail_at_zero_milli"])
+                    self.assertEqual(at_zero, p["fail_at_zero_milli"])
         a, b = v["programs"][0], v["programs"][1]
         self.assertEqual((a["program"], a["cmr"]), (b["program"], b["cmr"]))
         self.assertNotEqual(a["witness_nodes"], b["witness_nodes"])

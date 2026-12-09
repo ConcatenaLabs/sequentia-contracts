@@ -143,7 +143,39 @@ func ParseType(s string) (*Ty, error) {
 	if pos != len(s) {
 		return nil, bad
 	}
+	if leafCount(t) > maxTypeLeaves {
+		return nil, fmt.Errorf("type %q has more than %d leaves, over the limit of %d", s, maxTypeLeaves, maxTypeLeaves)
+	}
 	return t, nil
+}
+
+// maxTypeLeaves is the most leaves a written type may have.
+const maxTypeLeaves = 65536
+
+// leafCount is a type's leaf count: 1 for a word, bool, Pubkey, Signature
+// and (); the sum of its elements' for a tuple; n times its element's for
+// [T; n]; both arms' for Either; one more than its arm's for Option. The
+// count stops at one past maxTypeLeaves.
+func leafCount(t *Ty) int {
+	over := maxTypeLeaves + 1
+	switch t.K {
+	case "tuple":
+		if len(t.Items) == 0 {
+			return 1
+		}
+		n := 0
+		for _, x := range t.Items {
+			n = min(n+leafCount(x), over)
+		}
+		return n
+	case "either":
+		return min(leafCount(t.A)+leafCount(t.B), over)
+	case "option":
+		return min(1+leafCount(t.A), over)
+	case "array":
+		return min(leafCount(t.A)*t.N, over)
+	}
+	return 1
 }
 
 // String writes the type in the grammar.
@@ -1213,7 +1245,7 @@ func checkProgram3(l *leaf3) error {
 			return err
 		}
 		if structure(ty) != wnodes[i].target {
-			return fmt.Errorf("witness node %d (%s) is of type %s, not the structure of %s", i, n, structureText(wnodes[i].target), w.ty)
+			return fmt.Errorf("witness node %d (%s) is of type %s, not the structure of %s", i, n, structureBrief(wnodes[i].target), w.ty)
 		}
 	}
 	for _, w := range l.witness {
@@ -1558,7 +1590,7 @@ func walkLeaf(l *leaf3, witness, program []byte) (map[string]any, error) {
 		}
 		for _, n := range reached[k] {
 			if !narrows(n.target, structure(ty)) {
-				return nil, fmt.Errorf("witness %s is of type %s in the spend, which does not narrow the structure of %s", name, structureText(n.target), declared[name].ty)
+				return nil, fmt.Errorf("witness %s is of type %s in the spend, which does not narrow the structure of %s", name, structureBrief(n.target), declared[name].ty)
 			}
 			v, at, err := readUnder(ty, n.target, n.value, 0)
 			if err != nil {
@@ -1665,13 +1697,24 @@ func join(a, b any) (any, bool) {
 // equal; unit in the spend; unit in the declaration, whatever the spend's; or
 // both sums, or both products, part by part.
 func narrows(s, t *sType) bool {
-	if s == t || s == unitType || t == unitType {
-		return true
+	// Each pair of parts is looked at once: the types are shared, and walking
+	// them as trees could take time exponential in their size.
+	type pair struct{ a, b *sType }
+	seen := map[pair]bool{}
+	stack := []pair{{s, t}}
+	for len(stack) > 0 {
+		p := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if p.a == p.b || p.a == unitType || p.b == unitType || seen[p] {
+			continue
+		}
+		seen[p] = true
+		if p.a.k != p.b.k || p.a.k == '1' {
+			return false
+		}
+		stack = append(stack, pair{p.a.b, p.b.b}, pair{p.a.a, p.b.a})
 	}
-	if s.k == t.k && s.k != '1' {
-		return narrows(s.a, t.a) && narrows(s.b, t.b)
-	}
-	return false
+	return true
 }
 
 func skipBits(s *sType, bits []byte, at int) (int, error) {
@@ -1679,6 +1722,9 @@ func skipBits(s *sType, bits []byte, at int) (int, error) {
 	for len(stack) > 0 {
 		x := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
+		if x.width == 0 {
+			continue // a part of no width holds no bits, however large
+		}
 		switch x.k {
 		case '+':
 			if at >= len(bits) {

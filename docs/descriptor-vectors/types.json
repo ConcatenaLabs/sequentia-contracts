@@ -1,5 +1,13 @@
 {
-  "about": "Version 3's witness types (docs/descriptor.md). For each type: its structure (1 unit, wN the N-bit word, (A+B) a sum, (A*B) a product), its bit width, and for each JSON value the value's bits in Simplicity's compact encoding (a sum: 0 for left or 1 for right, then the arm; a product: its first element, then its second; unit: nothing). Every reader reads each type and value to these results, and refuses every type in refused_types and every value in refused_values.",
+  "about": "Version 3's witness types (docs/descriptor.md). For each type: its structure (1 unit, wN the N-bit word, (A+B) a sum, (A*B) a product), its bit width, and for each JSON value the value's bits in Simplicity's compact encoding (a sum: 0 for left or 1 for right, then the arm; a product: its first element, then its second; unit: nothing). Every reader reads each type and value to these results, and refuses every type in refused_types and every value in refused_values. leaves is the type's leaf count; a type of more than 65,536 leaves is refused, every type in over_limit for that reason, at once.",
+  "over_limit": [
+    "([[u8;256];256],())",
+    "[[u8;256];257]",
+    "Either<[[u8;256];255],[u8;257]>",
+    "Option<[[u8;256];256]>",
+    "[[[();1024];1024];1024]",
+    "[[[[[[();1024];1024];1024];1024];1024];1024]"
+  ],
   "refused_types": [
     "u3",
     "u512",
@@ -106,6 +114,7 @@
   "types": [
     {
       "bit_width": 1,
+      "leaves": 1,
       "structure": "w1",
       "type": "u1",
       "values": [
@@ -121,6 +130,7 @@
     },
     {
       "bit_width": 2,
+      "leaves": 1,
       "structure": "w2",
       "type": "u2",
       "values": [
@@ -140,6 +150,7 @@
     },
     {
       "bit_width": 4,
+      "leaves": 1,
       "structure": "w4",
       "type": "u4",
       "values": [
@@ -155,6 +166,7 @@
     },
     {
       "bit_width": 8,
+      "leaves": 1,
       "structure": "w8",
       "type": "u8",
       "values": [
@@ -170,6 +182,7 @@
     },
     {
       "bit_width": 16,
+      "leaves": 1,
       "structure": "w16",
       "type": "u16",
       "values": [
@@ -181,6 +194,7 @@
     },
     {
       "bit_width": 32,
+      "leaves": 1,
       "structure": "w32",
       "type": "u32",
       "values": [
@@ -192,6 +206,7 @@
     },
     {
       "bit_width": 64,
+      "leaves": 1,
       "structure": "w64",
       "type": "u64",
       "values": [
@@ -203,6 +218,7 @@
     },
     {
       "bit_width": 128,
+      "leaves": 1,
       "structure": "w128",
       "type": "u128",
       "values": [
@@ -214,6 +230,7 @@
     },
     {
       "bit_width": 256,
+      "leaves": 1,
       "structure": "w256",
       "type": "u256",
       "values": [
@@ -225,6 +242,7 @@
     },
     {
       "bit_width": 1,
+      "leaves": 1,
       "structure": "w1",
       "type": "bool",
       "values": [
@@ -240,6 +258,7 @@
     },
     {
       "bit_width": 256,
+      "leaves": 1,
       "structure": "w256",
       "type": "Pubkey",
       "values": [
@@ -251,6 +270,7 @@
     },
     {
       "bit_width": 512,
+      "leaves": 1,
       "structure": "w512",
       "type": "Signature",
       "values": [
@@ -262,6 +282,7 @@
     },
     {
       "bit_width": 0,
+      "leaves": 1,
       "structure": "1",
       "type": "()",
       "values": [
@@ -273,6 +294,7 @@
     },
     {
       "bit_width": 8,
+      "leaves": 1,
       "structure": "w8",
       "type": "(u8,)",
       "values": [
@@ -286,6 +308,7 @@
     },
     {
       "bit_width": 7,
+      "leaves": 3,
       "structure": "(w1*(w2*w4))",
       "type": "(u1,u2,u4)",
       "values": [
@@ -301,6 +324,7 @@
     },
     {
       "bit_width": 248,
+      "leaves": 5,
       "structure": "(w8*((w16*w32)*(w64*w128)))",
       "type": "(u8,u16,u32,u64,u128)",
       "values": [
@@ -318,6 +342,7 @@
     },
     {
       "bit_width": 24,
+      "leaves": 3,
       "structure": "(w8*w16)",
       "type": "[u8;3]",
       "values": [
@@ -333,6 +358,7 @@
     },
     {
       "bit_width": 8,
+      "leaves": 1,
       "structure": "w8",
       "type": "[u8;1]",
       "values": [
@@ -346,6 +372,7 @@
     },
     {
       "bit_width": 4112,
+      "leaves": 32,
       "structure": "(((((w256*w1)*(w256*w1))*((w256*w1)*(w256*w1)))*(((w256*w1)*(w256*w1))*((w256*w1)*(w256*w1))))*((((w256*w1)*(w256*w1))*((w256*w1)*(w256*w1)))*(((w256*w1)*(w256*w1))*((w256*w1)*(w256*w1)))))",
       "type": "[(u256,bool);16]",
       "values": [
@@ -422,6 +449,7 @@
     },
     {
       "bit_width": 66,
+      "leaves": 3,
       "structure": "(1+(w64+1))",
       "type": "Option<Either<u64,()>>",
       "values": [
@@ -451,6 +479,7 @@
     },
     {
       "bit_width": 899,
+      "leaves": 9,
       "structure": "(w1+(((w64*w32)*((w256*w512)*(w32*w1)))+1))",
       "type": "Either<Either<(),()>,Either<(u64,u32,u256,Signature,u32,bool),()>>",
       "values": [
@@ -497,6 +526,7 @@
     },
     {
       "bit_width": 801,
+      "leaves": 4,
       "structure": "(1+(w512*(w256*w32)))",
       "type": "Option<(Signature,u256,u32)>",
       "values": [
@@ -510,6 +540,7 @@
     },
     {
       "bit_width": 2403,
+      "leaves": 12,
       "structure": "((1+(w512*(w256*w32)))*((1+(w512*(w256*w32)))*(1+(w512*(w256*w32)))))",
       "type": "[Option<(Signature,u256,u32)>;3]",
       "values": [
@@ -531,6 +562,7 @@
     },
     {
       "bit_width": 1024,
+      "leaves": 1024,
       "structure": "w1024",
       "type": "[bool;1024]",
       "values": [
@@ -1564,6 +1596,27 @@
           ]
         }
       ]
+    },
+    {
+      "bit_width": 524288,
+      "leaves": 65536,
+      "structure": "w524288",
+      "type": "[[u8;256];256]",
+      "values": []
+    },
+    {
+      "bit_width": 522241,
+      "leaves": 65536,
+      "structure": "((((((((w2048*w4096)*w8192)*w16384)*w32768)*w65536)*w131072)*w262144)+w2048)",
+      "type": "Either<[[u8;256];255],[u8;256]>",
+      "values": []
+    },
+    {
+      "bit_width": 524281,
+      "leaves": 65536,
+      "structure": "(1+((((((((w2048*w4096)*w8192)*w16384)*w32768)*w65536)*w131072)*w262144)*(((((((w8*w16)*w32)*w64)*w128)*w256)*w512)*w1024)))",
+      "type": "Option<([[u8;256];255],[u8;255])>",
+      "values": []
     }
   ],
   "vectors": "types"

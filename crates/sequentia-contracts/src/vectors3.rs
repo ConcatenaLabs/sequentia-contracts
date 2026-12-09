@@ -29,7 +29,7 @@ use simplicityhl::{Arguments, WitnessValues};
 
 use crate::descriptor3::{
     annex_for, base64_encode, bits_value, follow_stack, parse_type, read_program,
-    stack_budget, stack_size, structure, structure_text, value_bits, walk_stack,
+    stack_budget, stack_size, structure, structure_brief, structure_text, value_bits, walk_stack,
     Descriptor3, Next,
 };
 use crate::hex;
@@ -76,6 +76,10 @@ fn types() -> Result<Value, String> {
         ("Option<(Signature,u256,u32)>", vec![json!({"none": null})]),
         ("[Option<(Signature,u256,u32)>;3]", vec![json!([{"none": null}, {"none": null}, {"none": null}])]),
         ("[bool;1024]", vec![json!((0..1024).map(|i| i % 2 == 0).collect::<Vec<_>>())]),
+        // At the limit of 65,536 leaves: through arrays, Either and Option.
+        ("[[u8;256];256]", vec![]),
+        ("Either<[[u8;256];255],[u8;256]>", vec![]),
+        ("Option<([[u8;256];255],[u8;255])>", vec![]),
     ];
     let mut out = Vec::new();
     for (t, values) in cases {
@@ -96,6 +100,7 @@ fn types() -> Result<Value, String> {
         }
         out.push(json!({
             "type": t,
+            "leaves": crate::descriptor3::leaf_count(&ty),
             "structure": structure_text(&s),
             "bit_width": s.bit_width(),
             "values": vs,
@@ -109,6 +114,21 @@ fn types() -> Result<Value, String> {
     for t in refused_types {
         if parse_type(t).is_ok() {
             return Err(format!("type {t:?} was read"));
+        }
+    }
+    // One past the limit, and far past it: refused before anything is built.
+    let over_limit = [
+        "([[u8;256];256],())",
+        "[[u8;256];257]",
+        "Either<[[u8;256];255],[u8;257]>",
+        "Option<[[u8;256];256]>",
+        "[[[();1024];1024];1024]",
+        "[[[[[[();1024];1024];1024];1024];1024];1024]",
+    ];
+    for t in over_limit {
+        match parse_type(t) {
+            Err(e) if e.contains("over the limit of 65536") => {}
+            other => return Err(format!("type {t:?}: {other:?}")),
         }
     }
     let refused_values: Vec<(&str, Value)> = vec![
@@ -145,9 +165,11 @@ fn types() -> Result<Value, String> {
                   0 for left or 1 for right, then the arm; a product: its first element, then \
                   its second; unit: nothing). Every reader reads each type and value to these \
                   results, and refuses every type in refused_types and every value in \
-                  refused_values.",
+                  refused_values. leaves is the type's leaf count; a type of more than 65,536 \
+                  leaves is refused, every type in over_limit for that reason, at once.",
         "types": out,
         "refused_types": refused_types,
+        "over_limit": over_limit,
         "refused_values": rv,
     }))
 }
@@ -284,6 +306,44 @@ fn shape<'b>(kind: &str, ctx: &simplicityhl::simplicity::types::Context<'b>) -> 
             let x = CNode::comp(&CNode::pair(&w(), &unit()).map_err(e)?, &a).map_err(e)?;
             sel(w(), CNode::comp(&unit(), &x).map_err(e)?, unit())?
         }
+        // comp(pair(pair(... pair(x, x) ...)), unit) with x a 256-bit word:
+        // 33 nodes whose type doubles 30 times, past 2^32 bits.
+        "doubling" => {
+            let mut bytes = [0u8; 32];
+            bytes[31] = 7;
+            let mut x = CNode::const_word(ctx, simplicityhl::simplicity::Word::u256(bytes));
+            for _ in 0..30 {
+                x = CNode::pair(&x, &x).map_err(e)?;
+            }
+            then_unit(x)?
+        }
+        // A witness of 2^30 units: d(0) = comp(version, unit) takes unit, and
+        // d(k) = pair(take d(k-1), drop d(k-1)) takes two of what d(k-1) takes.
+        "units" => {
+            let version = CNode::jet(ctx, &simplicityhl::simplicity::jet::Elements::Version);
+            let mut d = then_unit(version)?;
+            for _ in 0..30 {
+                d = CNode::pair(&CNode::take(&d), &CNode::drop_(&d)).map_err(e)?;
+            }
+            then_unit(CNode::comp(&w(), &d).map_err(e)?)?
+        }
+        // The failing arm alone fixes the type W chooses with to carry a field
+        // element: the cost program hides that arm and infers the type again.
+        "narrowing" => {
+            let zero = CNode::jet(ctx, &simplicityhl::simplicity::jet::Elements::FeIsZero);
+            let failing = CNode::comp(&CNode::take(&zero), &CNode::fail(ctx, FailEntropy::ZERO)).map_err(e)?;
+            sel(w(), CNode::take(&unit()), failing)?
+        }
+        // Two bool witnesses, each read by a case of its own.
+        "two-bools" => {
+            let q = CNode::case(&unit(), &unit()).map_err(e)?;
+            let dq = CNode::drop_(&q);
+            CNode::comp(
+                &CNode::pair(&w(), &CNode::pair(&w(), &unit()).map_err(e)?).map_err(e)?,
+                &CNode::case(&dq, &dq).map_err(e)?,
+            )
+            .map_err(e)?
+        }
         _ => return Err(format!("no shape {kind}")),
     })
 }
@@ -316,7 +376,7 @@ fn bytes_vector(name: &str, program: &[u8], names: &[&str], refused: Option<&str
     let nodes: Vec<Value> = names
         .iter()
         .zip(&facts.witness_types)
-        .map(|(n, t)| json!({"name": n, "structure": structure_text(t)}))
+        .map(|(n, t)| json!({"name": n, "structure": structure_brief(t)}))
         .collect();
     Ok(json!({
         "name": name,
@@ -365,6 +425,29 @@ fn cost_and_hidden_vectors() -> Result<Vec<Value>, String> {
         return Err("the costlier arm does not cost more at 0".into());
     }
     out.push(costlier);
+    let narrowing = bytes_vector(
+        "the failing arm alone gives W's left arm a field element: the cost program, its types \
+         inferred again, costs 702; with the committed types and a fail at 0 it costs 1,583",
+        &built_program("narrowing")?,
+        &["W"],
+        None,
+    )?;
+    if narrowing["cost_milli"] != 702 || narrowing["fail_at_zero_milli"] != 1583 {
+        return Err(format!("the narrowing program costs {narrowing}"));
+    }
+    out.push(narrowing);
+    out.push(bytes_vector(
+        "33 nodes whose type doubles 30 times: the cost saturates at 4,294,967,295",
+        &built_program("doubling")?,
+        &[],
+        None,
+    )?);
+    out.push(bytes_vector(
+        "a witness of 2^30 units from about 90 nodes: its structure is written by its root",
+        &built_program("units")?,
+        &["T"],
+        None,
+    )?);
     out.push(bytes_vector(
         "a root that cannot succeed: there is no cost program, and the program is refused",
         &built_program("root")?,
@@ -1228,7 +1311,52 @@ pub fn generate() -> Result<BTreeMap<&'static str, Value>, String> {
     out.insert("stacks.json", stacks()?);
     out.insert("continues.json", continues);
     out.insert("walk.json", walk);
+    out.insert("selectors.json", selectors()?);
     Ok(out)
+}
+
+/// A descriptor whose one leaf reads two `bool` spender witnesses, A and B,
+/// and whose two paths both select by A. The refusal corpus moves one path's
+/// select to B: a leaf's paths select by one witness.
+fn selectors() -> Result<Value, String> {
+    let program = built_program("two-bools")?;
+    let facts = read_program(&program)?;
+    let mut d = json!({
+        "descriptor": 3,
+        "template": {
+            "name": "vectors/selectors",
+            "version": 1,
+            "summary": "Two bool witnesses; the paths select by A.",
+            "internal_key": crate::descriptor::NUMS_KEY,
+            "params": [], "slots": [],
+            "budget": {"per_witness_byte": 4, "offset": 50, "max": 4000050},
+            "tree": {"leaf": "main", "simplicity": {
+                "program": base64_encode(&program), "cmr": facts.cmr,
+                "max_cost_wu": facts.cost_milli.div_ceil(1000),
+                "witness": [
+                    {"name": "A", "type": "bool", "source": "spender"},
+                    {"name": "B", "type": "bool", "source": "spender"},
+                ],
+                "witness_nodes": ["A", "B"]}},
+            "paths": [
+                {"name": "first", "leaf": "main", "who": "anyone", "effect": "Spends it.",
+                 "select": {"witness": "A", "branch": ["false"]}},
+                {"name": "second", "leaf": "main", "who": "anyone", "effect": "Spends it.",
+                 "select": {"witness": "A", "branch": ["true"]}},
+            ],
+        },
+        "template_hash": "",
+        "chains": [{"name": "elementsregtest", "genesis": null, "bech32_hrp": "ert"}],
+    });
+    d["template_hash"] = crate::descriptor::template_hash(&d["template"]).into();
+    Descriptor3::from_value(&d)?;
+    let mut two = d.clone();
+    two["template"]["paths"][1]["select"]["witness"] = "B".into();
+    two["template_hash"] = crate::descriptor::template_hash(&two["template"]).into();
+    match Descriptor3::from_value(&two) {
+        Err(e) if e.contains("select by more than one witness") => Ok(d),
+        other => Err(format!("two selecting witnesses: {other:?}")),
+    }
 }
 
 /// Writes every vector file into `dir`, or with `check` compares them.

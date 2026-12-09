@@ -5,8 +5,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   derive, templateHash, segwitV1Address, parseDescriptor, tagged, paramBytes, model, scriptNum,
   checkDescriptor, parseType, typeText, structure, valueBits, bitsValue, readableForm, stackSize,
@@ -17,6 +18,24 @@ import * as S from './sequentia-simplicity.mjs';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const fixtures = join(root, 'mirrors', 'fixtures');
 const read = (p) => readFileSync(p, 'utf8');
+
+// Runs `code` (a function body over A, the address module, S, the Simplicity
+// module, and args) in a child process, and fails when it gives no answer
+// within `ms` milliseconds: a reader that hangs fails its test rather than
+// stalling the run.
+const within = (ms, what, code, args) => {
+  const url = (f) => JSON.stringify(pathToFileURL(join(root, 'mirrors', 'js', f)).href);
+  const script = `import * as A from ${url('sequentia-address.mjs')};
+import * as S from ${url('sequentia-simplicity.mjs')};
+import { readFileSync } from 'node:fs';
+const args = JSON.parse(readFileSync(0, 'utf8'));
+const run = () => { ${code} };
+process.stdout.write(JSON.stringify(run()));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script],
+    { input: JSON.stringify(args), timeout: ms, encoding: 'utf8', maxBuffer: 1 << 28 });
+  assert.ok(!r.error && r.status === 0, `${what}: no answer within ${ms} ms ${r.error ?? ''} ${r.stderr}`);
+  return JSON.parse(r.stdout);
+};
 
 const descriptorDirs = () => [join(root, 'templates'), fixtures]
   .flatMap((base) => readdirSync(base).map((d) => join(base, d)))
@@ -100,23 +119,19 @@ function refusalText(c) {
 test('every refusal is made, for its reason', () => {
   const { cases } = JSON.parse(read(join(fixtures, 'refusals.json')));
   assert.ok(cases.length > 50);
-  for (const c of cases) {
-    const text = refusalText(c);
-    if (c.accept) {
-      parseDescriptor(text);
-      continue;
-    }
-    let error;
-    try {
-      const d = parseDescriptor(text);
-      if (!c.derive) throw new Error(`${c.name}: ACCEPTED`);
-      derive(d, c.derive.params, c.derive.slots);
-      throw new Error(`${c.name}: derived`);
-    } catch (e) {
-      error = e.message;
-    }
-    assert.ok(error.includes(c.expect), `${c.name}: ${error}`);
-  }
+  const errors = within(60000, 'the refusal corpus', `
+    return args.map((c) => {
+      if (c.accept) { A.parseDescriptor(c.text); return null; }
+      try {
+        const d = A.parseDescriptor(c.text);
+        if (!c.derive) return c.name + ': ACCEPTED';
+        A.derive(d, c.derive.params, c.derive.slots);
+        return c.name + ': derived';
+      } catch (e) { return e.message; }
+    });`, cases.map((c) => ({ ...c, text: refusalText(c) })));
+  cases.forEach((c, i) => {
+    if (!c.accept) assert.ok(errors[i].includes(c.expect), `${c.name}: ${errors[i]}`);
+  });
 });
 
 const X_OF_G = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
@@ -312,6 +327,14 @@ test('version 3: the re-seals keep their version 2 outputs', () => {
 
 test('version 3: types and values', () => {
   const v = vectors3('types.json');
+  const got = within(5000, 'the types', `
+    return {
+      types: args.types.map((c) => { const t = A.parseType(c.type); const st = A.structure(t);
+        return [A.leafCount(t), S.structureText(st), S.bitWidth(st)]; }),
+      over: args.over_limit.map((t) => { try { A.parseType(t); return 'read'; } catch (e) { return e.message; } }),
+    };`, v);
+  v.types.forEach((c, i) => assert.deepEqual(got.types[i], [c.leaves, c.structure, c.bit_width], c.type));
+  v.over_limit.forEach((t, i) => assert.ok(got.over[i].includes('over the limit of 65536'), `${t}: ${got.over[i]}`));
   for (const c of v.types) {
     const t = parseType(c.type);
     assert.equal(typeText(t), c.type);
@@ -330,6 +353,19 @@ test('version 3: types and values', () => {
 
 test('version 3: programs', () => {
   const ps = vectors3('programs.json').programs;
+  const answers = within(10000, 'the programs', `
+    return args.map((p) => {
+      try {
+        const nodes = S.decode(Uint8Array.from(Buffer.from(p.program, 'base64')));
+        return { root: S.root(nodes), cost: S.costMilli(S.costProgram(nodes)),
+          types: S.witnessNodes(nodes).map((n) => S.structureBrief(n.target)) };
+      } catch (e) { return { refused: e.message }; }
+    });`, ps);
+  ps.forEach((p, i) => {
+    const a = answers[i];
+    if (p.refused !== undefined) assert.ok(a.refused?.includes(p.refused), p.name);
+    else assert.deepEqual(a, { root: p.cmr, cost: p.cost_milli, types: p.witness_nodes.map((w) => w.structure) }, p.name);
+  });
   for (const p of ps) {
     const raw = Uint8Array.from(Buffer.from(p.program, 'base64'));
     if (p.refused !== undefined) {
@@ -338,7 +374,7 @@ test('version 3: programs', () => {
     }
     const nodes = S.decode(raw);
     assert.equal(S.root(nodes), p.cmr, p.name);
-    assert.deepEqual(S.witnessNodes(nodes).map((n) => S.structureText(n.target)), p.witness_nodes.map((w) => w.structure));
+    assert.deepEqual(S.witnessNodes(nodes).map((n) => S.structureBrief(n.target)), p.witness_nodes.map((w) => w.structure));
     assert.equal(S.costMilli(S.costProgram(nodes)), p.cost_milli, p.name);
     assert.equal(Math.ceil(p.cost_milli / 1000), p.max_cost_wu);
     if (p.fail_at_zero_milli !== undefined) assert.equal(S.costMilli(nodes), p.fail_at_zero_milli, p.name);

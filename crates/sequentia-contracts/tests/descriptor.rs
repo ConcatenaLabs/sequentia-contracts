@@ -172,6 +172,25 @@ fn strings(v: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Runs `f` on a thread of its own and fails when it gives no answer within
+/// `secs` seconds, so that a reader that hangs fails its test rather than
+/// stalling the run.
+fn within<T: Send + 'static>(secs: u64, what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(secs))
+        .unwrap_or_else(|_| panic!("{what}: no answer within {secs} s"))
+}
+
+#[test]
+fn a_version_3_file_is_refused_with_the_versions_this_reader_reads() {
+    let text = std::fs::read_to_string(root().join("templates/one_key/descriptor.v3.json")).unwrap();
+    let err = Descriptor::parse(&text).map(|_| ()).expect_err("read");
+    assert!(err.contains("descriptor version 3 is not 1 or 2"), "{err}");
+}
+
 #[test]
 fn every_refusal_is_made_for_its_reason() {
     let text = std::fs::read_to_string(root().join("mirrors/fixtures/refusals.json")).unwrap();
@@ -190,7 +209,10 @@ fn every_refusal_is_made_for_its_reason() {
             .and_then(|v| v["descriptor"].as_u64())
             == Some(3)
         {
-            sequentia_contracts::descriptor3::Descriptor3::parse(&text).map(|d| d.model())
+            let owned = text.clone();
+            within(10, name, move || {
+                sequentia_contracts::descriptor3::Descriptor3::parse(&owned).map(|d| d.model())
+            })
         } else {
             Descriptor::parse(&text)
                 .and_then(|d| d.validate(&base).map(|()| d))

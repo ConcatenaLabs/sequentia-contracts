@@ -86,13 +86,17 @@ def ty(kind, a=None, b=None):
 
 
 UNIT = ty("1")
+
+# Everything computed per type is memoised by the type's identity: types are
+# interned, so id(t) names one type, and a lookup never hashes or compares a
+# type's parts (which a type shared at every level would make exponential).
 _width_memo = {}
 
 
 def bit_width(t):
     """The number of bits a value of the type takes in the Bit Machine,
     capped as the library caps it, at 2^32 - 1."""
-    w = _width_memo.get(t)
+    w = _width_memo.get(id(t))
     if w is None:
         if t[0] == "1":
             w = 0
@@ -100,7 +104,7 @@ def bit_width(t):
             w = min(1 + max(bit_width(t[1]), bit_width(t[2])), 0xffffffff)
         else:
             w = min(bit_width(t[1]) + bit_width(t[2]), 0xffffffff)
-        _width_memo[t] = w
+        _width_memo[id(t)] = w
     return w
 
 
@@ -122,22 +126,22 @@ _is_word_memo = {}
 
 def word_bits(t):
     """N when the type is the N-bit word, else None."""
-    if t not in _is_word_memo:
+    if id(t) not in _is_word_memo:
         n = None
-        if t[0] == "+" and t[1] == UNIT and t[2] == UNIT:
+        if t[0] == "+" and t[1] is UNIT and t[2] is UNIT:
             n = 1
-        elif t[0] == "*" and t[1] == t[2]:
+        elif t[0] == "*" and t[1] is t[2]:
             m = word_bits(t[1])
             n = 2 * m if m else None
-        _is_word_memo[t] = n
-    return _is_word_memo[t]
+        _is_word_memo[id(t)] = n
+    return _is_word_memo[id(t)]
 
 
 def structure_text(t):
     """A type written out: 1, wN for the N-bit word, (A+B), (A*B)."""
-    s = _text_memo.get(t)
+    s = _text_memo.get(id(t))
     if s is None:
-        if t == UNIT:
+        if t is UNIT:
             s = "1"
         elif word_bits(t):
             s = "w%d" % word_bits(t)
@@ -145,8 +149,33 @@ def structure_text(t):
             s = "(%s+%s)" % (structure_text(t[1]), structure_text(t[2]))
         else:
             s = "(%s*%s)" % (structure_text(t[1]), structure_text(t[2]))
-        _text_memo[t] = s
+        _text_memo[id(t)] = s
     return s
+
+
+_text_len_memo = {}
+BRIEF = 256
+
+
+def _text_len(t):
+    n = _text_len_memo.get(id(t))
+    if n is None:
+        if t is UNIT:
+            n = 1
+        elif word_bits(t):
+            n = 1 + len(str(word_bits(t)))
+        else:
+            n = 3 + _text_len(t[1]) + _text_len(t[2])
+        _text_len_memo[id(t)] = n
+    return n
+
+
+def structure_brief(t):
+    """A type for a message: its structure text when that is at most 256
+    characters, else its root, so that no message outgrows its input."""
+    if _text_len(t) <= BRIEF:
+        return structure_text(t)
+    return "the type of root %s" % type_root(t).hex()
 
 
 _tmr_memo = {}
@@ -154,13 +183,13 @@ _tmr_memo = {}
 
 def type_root(t):
     """A type's Merkle root."""
-    r = _tmr_memo.get(t)
+    r = _tmr_memo.get(id(t))
     if r is None:
         if t[0] == "1":
             r = _TYPE_IV["unit"]
         else:
             r = compress(_TYPE_IV["sum" if t[0] == "+" else "prod"], type_root(t[1]) + type_root(t[2]))
-        _tmr_memo[t] = r
+        _tmr_memo[id(t)] = r
     return r
 
 
@@ -406,6 +435,8 @@ def _read_value(t, bits):
     stack = [t]
     while stack:
         t = stack.pop()
+        if bit_width(t) == 0:
+            continue  # a part of no width holds no bits, however large
         if t[0] == "+":
             b = bits.bit()
             out.append(b)
@@ -495,10 +526,10 @@ def _unify(a, b):
 
 
 def _var_of(t, memo):
-    v = memo.get(t)
+    v = memo.get(id(t))
     if v is None:
         v = _Var("1") if t[0] == "1" else _Var(t[0], (_var_of(t[1], memo), _var_of(t[2], memo)))
-        memo[t] = v
+        memo[id(t)] = v
     return v
 
 
