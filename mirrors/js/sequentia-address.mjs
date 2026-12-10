@@ -736,7 +736,9 @@ export function parseType(s) {
   const eat = (lit) => { if (s.startsWith(lit, pos)) { pos += lit.length; return true; } return false; };
   const expect = (lit) => { if (!eat(lit)) throw bad(); };
   const type = (depth) => {
-    if (depth > 64) throw bad();
+    if (depth > MAX_TYPE_LEVELS) {
+      throw new Error(`type ${JSON.stringify(s)} has more than ${MAX_TYPE_LEVELS} levels, over the limit of ${MAX_TYPE_LEVELS}`);
+    }
     for (const [lit, n] of WORDS) if (eat(lit)) return { k: 'word', n };
     for (const lit of ['bool', 'Pubkey', 'Signature']) if (eat(lit)) return { k: lit };
     if (eat('Either<')) {
@@ -766,7 +768,7 @@ export function parseType(s) {
     }
     throw bad();
   };
-  const t = type(0);
+  const t = type(1);
   if (pos !== s.length) throw bad();
   if (leafCount(t) > MAX_TYPE_LEAVES) {
     throw new Error(`type ${JSON.stringify(s)} has more than ${MAX_TYPE_LEAVES} leaves, over the limit of ${MAX_TYPE_LEAVES}`);
@@ -775,16 +777,22 @@ export function parseType(s) {
 }
 
 export const MAX_TYPE_LEAVES = 65536;
+// The most levels a written type may have: a type with no brackets is level
+// 1, any other one more than its deepest part.
+export const MAX_TYPE_LEVELS = 64;
 
 // A type's leaf count: 1 for a word, bool, Pubkey, Signature and (); the sum
-// of its elements' for a tuple; n times its element's for [T; n]; both arms'
-// for Either; one more than its arm's for Option. The count stops at one past
-// MAX_TYPE_LEAVES.
+// of its elements' for a tuple of two or more; one more than its element's
+// for the one-element tuple (T,); n times its element's for [T; n]; both arms'
+// for Either; one more than its arm's for Option. Every wrapper costs a leaf,
+// so nesting cannot multiply a reading's work without multiplying the count.
+// The count stops at one past MAX_TYPE_LEAVES.
 export function leafCount(t) {
   const over = MAX_TYPE_LEAVES + 1;
   switch (t.k) {
     case 'tuple': {
       if (t.items.length === 0) return 1;
+      if (t.items.length === 1) return Math.min(1 + leafCount(t.items[0]), over);
       let n = 0;
       for (const x of t.items) n = Math.min(n + leafCount(x), over);
       return n;
@@ -811,7 +819,9 @@ export function typeText(t) {
 }
 
 // The type's structure, as sequentia-simplicity's types.
-export function structure(t) {
+// With memo, a Map, each written node's structure is computed once.
+export function structure(t, memo = null) {
+  if (memo && memo.has(t)) return memo.get(t);
   const fold = (items) => {
     if (items.length === 1) return items[0];
     let p = 1;
@@ -819,16 +829,19 @@ export function structure(t) {
     const h = items.length - p / 2;
     return S.ty('*', fold(items.slice(0, h)), fold(items.slice(h)));
   };
+  let r;
   switch (t.k) {
-    case 'word': return S.wordType(t.n);
-    case 'bool': return S.ty('+', S.UNIT, S.UNIT);
-    case 'Pubkey': return S.wordType(256);
-    case 'Signature': return S.wordType(512);
-    case 'tuple': return t.items.length === 0 ? S.UNIT : fold(t.items.map(structure));
-    case 'either': return S.ty('+', structure(t.a), structure(t.b));
-    case 'option': return S.ty('+', S.UNIT, structure(t.a));
-    default: { const one = structure(t.a); return fold(Array(t.n).fill(one)); }
+    case 'word': r = S.wordType(t.n); break;
+    case 'bool': r = S.ty('+', S.UNIT, S.UNIT); break;
+    case 'Pubkey': r = S.wordType(256); break;
+    case 'Signature': r = S.wordType(512); break;
+    case 'tuple': r = t.items.length === 0 ? S.UNIT : fold(t.items.map((x) => structure(x, memo))); break;
+    case 'either': r = S.ty('+', structure(t.a, memo), structure(t.b, memo)); break;
+    case 'option': r = S.ty('+', S.UNIT, structure(t.a, memo)); break;
+    default: { const one = structure(t.a, memo); r = fold(Array(t.n).fill(one)); }
   }
+  if (memo) memo.set(t, r);
+  return r;
 }
 
 const sameType = (a, b) => typeText(a) === typeText(b);
@@ -1408,11 +1421,12 @@ function walk3(leaf, witness, program) {
   for (const k of [...reached.keys()].sort((a, b) => a - b)) {
     const name = leaf.witness_nodes[k];
     const ty = parseType(declared.get(name).type);
+    const memo = new Map();
     for (const node of reached.get(k)) {
-      if (!narrows(node.target, structure(ty))) {
+      if (!narrows(node.target, structure(ty, memo))) {
         throw new Error(`witness ${name} is of type ${S.structureBrief(node.target)} in the spend, which does not narrow the structure of ${declared.get(name).type}`);
       }
-      const [v, at] = readUnder(ty, node.target, node.value, 0);
+      const [v, at] = readUnder(ty, node.target, node.value, 0, memo);
       if (at !== node.value.length) throw new Error(`witness ${name}'s value is not of its type's width`);
       if (own(out, name)) {
         const joined = join(out[name], v);
@@ -1485,8 +1499,11 @@ function skip(s, bits, at) {
 // narrows t: [value, next position]. A part unit in the declaration is skipped
 // and reads as null; a part unit in the spend only reads as {absent: null}; a
 // word that is not whole in the spend reads as {absent: null}.
-export function readUnder(t, s, bits, at) {
-  const ts = structure(t);
+const UNIT_TY = { k: 'tuple', items: [] };
+
+// Each written node's structure is computed once per reading (memo).
+export function readUnder(t, s, bits, at, memo = new Map()) {
+  const ts = structure(t, memo);
   if (ts === S.UNIT) return [null, skip(s, bits, at)];
   if (s === S.UNIT) return [absent(), at];
   if (t.k === 'word' || t.k === 'Pubkey' || t.k === 'Signature') {
@@ -1501,26 +1518,26 @@ export function readUnder(t, s, bits, at) {
     if (s.k !== '+') throw new Error(`the spend's type does not have the shape of ${typeText(t)}`);
     if (at >= bits.length) throw new Error('the bits run out');
     const b = bits[at++];
-    const unit = { k: 'tuple', items: [] };
+    const unit = UNIT_TY;
     const [left, right] = t.k === 'bool' ? [unit, unit] : t.k === 'either' ? [t.a, t.b] : [unit, t.a];
-    const [v, next] = readUnder(b ? right : left, b ? s.b : s.a, bits, at);
+    const [v, next] = readUnder(b ? right : left, b ? s.b : s.a, bits, at, memo);
     if (t.k === 'bool') return [b === 1, next];
     if (t.k === 'option') return [b ? { some: v } : { none: null }, next];
     return [b ? { right: v } : { left: v }, next];
   }
   const items = t.k === 'tuple' ? t.items : Array(t.n).fill(t.a);
-  return readFold(items, s, bits, at);
+  return readFold(items, s, bits, at, memo);
 }
 
-function readFold(items, s, bits, at) {
+function readFold(items, s, bits, at, memo) {
   if (items.length === 1) {
-    const [v, next] = readUnder(items[0], s, bits, at);
+    const [v, next] = readUnder(items[0], s, bits, at, memo);
     return [[v], next];
   }
   if (s === S.UNIT) {
     const out = [];
     for (const it of items) {
-      const [v, next] = readUnder(it, s, bits, at);
+      const [v, next] = readUnder(it, s, bits, at, memo);
       out.push(v);
       at = next;
     }
@@ -1530,8 +1547,8 @@ function readFold(items, s, bits, at) {
   let p = 1;
   while (p < items.length) p *= 2;
   const h = items.length - p / 2;
-  const [a, mid] = readFold(items.slice(0, h), s.a, bits, at);
-  const [b, end] = readFold(items.slice(h), s.b, bits, mid);
+  const [a, mid] = readFold(items.slice(0, h), s.a, bits, at, memo);
+  const [b, end] = readFold(items.slice(h), s.b, bits, mid, memo);
   return [[...a, ...b], end];
 }
 

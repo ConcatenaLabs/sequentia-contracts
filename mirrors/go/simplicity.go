@@ -119,7 +119,8 @@ type sType struct {
 	a, b    *sType
 	id      int
 	width   uint64
-	word    int
+	word    int // the word's bits, when it is a word of at most 2^25 bits
+	wlog    int // log2 of the word it is, of any width, or -1
 	root    []byte
 	textLen int
 }
@@ -140,7 +141,7 @@ func internType(k byte, a, b *sType) *sType {
 	if t, ok := typeTable[key]; ok {
 		return t
 	}
-	t := &sType{k: k, a: a, b: b, id: len(typeTable)}
+	t := &sType{k: k, a: a, b: b, id: len(typeTable), wlog: -1}
 	switch k {
 	case '+':
 		w := a.width
@@ -149,13 +150,16 @@ func internType(k byte, a, b *sType) *sType {
 		}
 		t.width = capped(1 + w)
 		if a.k == '1' && b.k == '1' {
-			t.word = 1
+			t.wlog = 0
 		}
 	case '*':
 		t.width = capped(a.width + b.width)
-		if a == b && a.word > 0 {
-			t.word = 2 * a.word
+		if a == b && a.wlog >= 0 {
+			t.wlog = a.wlog + 1
 		}
+	}
+	if t.wlog >= 0 && t.wlog <= maxWordLog {
+		t.word = 1 << t.wlog
 	}
 	t.root, t.textLen = typeIV["unit"], 1
 	if k != '1' {
@@ -166,6 +170,8 @@ func internType(k byte, a, b *sType) *sType {
 		t.root = compress(iv, cat(a.root, b.root))
 		if t.word > 0 {
 			t.textLen = 1 + len(fmt.Sprint(t.word))
+		} else if t.wlog >= 0 {
+			t.textLen = 1 << 30 // a word wider than 2^25 bits is written by its root
 		} else if t.textLen = 3 + a.textLen + b.textLen; t.textLen > 1<<30 {
 			t.textLen = 1 << 30
 		}
@@ -175,6 +181,14 @@ func internType(k byte, a, b *sType) *sType {
 }
 
 func bitWidth(t *sType) uint64 { return t.width }
+
+// maxWordLog: the widest word a reader recognises is 2^25 bits, the widest a
+// written type can be. A wider word is written by its type root.
+const maxWordLog = 25
+
+// maxWitnessBits is the widest a witness node's type may be: 65,536 leaves
+// of 512 bits.
+const maxWitnessBits = 1 << 25
 
 func capped(x uint64) uint64 {
 	if x > 0xffffffff {
@@ -673,6 +687,11 @@ func decodeProgram(program, witness []byte) ([]*sNode, error) {
 	}
 	if err := inferTypes(nodes); err != nil {
 		return nil, err
+	}
+	for i, n := range witnessNodeList(nodes) {
+		if n.target.width > maxWitnessBits {
+			return nil, decodeErr(fmt.Sprintf("witness node %d is wider than %d bits, over the limit of %d", i, maxWitnessBits, maxWitnessBits))
+		}
 	}
 	if witness != nil {
 		wr := &bitReader{data: witness}

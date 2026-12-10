@@ -377,3 +377,28 @@ fn sealing_writes_unit_for_every_part_the_program_never_reads() {
         "((),(bool,(u32,())))"
     );
 }
+
+/// A type shared at every level is never walked as a tree: comparing two
+/// such types visits each pair of parts once, and a part of no width is
+/// skipped without descending. Here, 2^40 units against the 2^40-bit word.
+#[test]
+fn a_shared_type_is_compared_and_skipped_in_time() {
+    use sequentia_contracts::descriptor3::{narrows, read_under};
+    use sequentia_contracts::simplicity::types::Final;
+    use std::sync::Arc;
+    let doubled = |mut f: Arc<Final>| {
+        for _ in 0..40 {
+            f = Final::product(Arc::clone(&f), Arc::clone(&f));
+        }
+        f
+    };
+    let units = doubled(Final::unit());
+    let word = doubled(Final::sum(Final::unit(), Final::unit()));
+    let u = Arc::clone(&units);
+    assert!(within(5, "narrows", move || narrows(&u, &word)));
+    let read = within(5, "read_under", move || {
+        let mut at = 0;
+        read_under(&parse_type("()").unwrap(), &units, &[], &mut at).map(|v| (v, at))
+    });
+    assert_eq!(read.unwrap(), (Value::Null, 0));
+}

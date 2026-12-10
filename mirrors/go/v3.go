@@ -60,8 +60,8 @@ func ParseType(s string) (*Ty, error) {
 	}
 	var ty func(depth int) (*Ty, error)
 	ty = func(depth int) (*Ty, error) {
-		if depth > 64 {
-			return nil, bad
+		if depth > maxTypeLevels {
+			return nil, fmt.Errorf("type %q has more than %d levels, over the limit of %d", s, maxTypeLevels, maxTypeLevels)
 		}
 		for _, w := range typeWords {
 			if eat(w.lit) {
@@ -75,25 +75,37 @@ func ParseType(s string) (*Ty, error) {
 		}
 		if eat("Either<") {
 			a, err := ty(depth + 1)
-			if err != nil || !eat(",") {
+			if err != nil {
+				return nil, err
+			}
+			if !eat(",") {
 				return nil, bad
 			}
 			b, err := ty(depth + 1)
-			if err != nil || !eat(">") {
+			if err != nil {
+				return nil, err
+			}
+			if !eat(">") {
 				return nil, bad
 			}
 			return &Ty{K: "either", A: a, B: b}, nil
 		}
 		if eat("Option<") {
 			a, err := ty(depth + 1)
-			if err != nil || !eat(">") {
+			if err != nil {
+				return nil, err
+			}
+			if !eat(">") {
 				return nil, bad
 			}
 			return &Ty{K: "option", A: a}, nil
 		}
 		if eat("[") {
 			a, err := ty(depth + 1)
-			if err != nil || !eat(";") {
+			if err != nil {
+				return nil, err
+			}
+			if !eat(";") {
 				return nil, bad
 			}
 			start := pos
@@ -116,7 +128,7 @@ func ParseType(s string) (*Ty, error) {
 			}
 			first, err := ty(depth + 1)
 			if err != nil {
-				return nil, bad
+				return nil, err
 			}
 			if eat(",)") {
 				return &Ty{K: "tuple", Items: []*Ty{first}}, nil
@@ -125,7 +137,7 @@ func ParseType(s string) (*Ty, error) {
 			for eat(",") {
 				x, err := ty(depth + 1)
 				if err != nil {
-					return nil, bad
+					return nil, err
 				}
 				items = append(items, x)
 			}
@@ -136,7 +148,7 @@ func ParseType(s string) (*Ty, error) {
 		}
 		return nil, bad
 	}
-	t, err := ty(0)
+	t, err := ty(1)
 	if err != nil {
 		return nil, err
 	}
@@ -152,16 +164,25 @@ func ParseType(s string) (*Ty, error) {
 // maxTypeLeaves is the most leaves a written type may have.
 const maxTypeLeaves = 65536
 
+// maxTypeLevels is the most levels a written type may have: a type with no
+// brackets is level 1, any other one more than its deepest part.
+const maxTypeLevels = 64
+
 // leafCount is a type's leaf count: 1 for a word, bool, Pubkey, Signature
-// and (); the sum of its elements' for a tuple; n times its element's for
-// [T; n]; both arms' for Either; one more than its arm's for Option. The
-// count stops at one past maxTypeLeaves.
+// and (); the sum of its elements' for a tuple of two or more; one more than
+// its element's for the one-element tuple (T,); n times its element's for
+// [T; n]; both arms' for Either; one more than its arm's for Option. Every
+// wrapper costs a leaf, so nesting cannot multiply a reading's work without
+// multiplying the count. The count stops at one past maxTypeLeaves.
 func leafCount(t *Ty) int {
 	over := maxTypeLeaves + 1
 	switch t.K {
 	case "tuple":
 		if len(t.Items) == 0 {
 			return 1
+		}
+		if len(t.Items) == 1 {
+			return min(1+leafCount(t.Items[0]), over)
 		}
 		n := 0
 		for _, x := range t.Items {
@@ -218,7 +239,23 @@ func fold(items []*sType) *sType {
 }
 
 // structure is a type's structure, as simplicity.go's types.
-func structure(t *Ty) *sType {
+func structure(t *Ty) *sType { return structureOf(t, nil) }
+
+// structureOf is structure with a memo: given one, each written node's
+// structure is computed once.
+func structureOf(t *Ty, memo map[*Ty]*sType) *sType {
+	if s, ok := memo[t]; ok {
+		return s
+	}
+	s := structureOnce(t, memo)
+	if memo != nil {
+		memo[t] = s
+	}
+	return s
+}
+
+func structureOnce(t *Ty, memo map[*Ty]*sType) *sType {
+	structure := func(t *Ty) *sType { return structureOf(t, memo) }
 	switch t.K {
 	case "word":
 		return wordType(t.N)
@@ -1588,11 +1625,12 @@ func walkLeaf(l *leaf3, witness, program []byte) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
+		memo := map[*Ty]*sType{}
 		for _, n := range reached[k] {
-			if !narrows(n.target, structure(ty)) {
+			if !narrows(n.target, structureOf(ty, memo)) {
 				return nil, fmt.Errorf("witness %s is of type %s in the spend, which does not narrow the structure of %s", name, structureBrief(n.target), declared[name].ty)
 			}
-			v, at, err := readUnder(ty, n.target, n.value, 0)
+			v, at, err := readUnderMemo(ty, n.target, n.value, 0, memo)
 			if err != nil {
 				return nil, err
 			}
@@ -1748,8 +1786,15 @@ func skipBits(s *sType, bits []byte, at int) (int, error) {
 // s, which narrows t. A part unit in the declaration is skipped and reads as
 // nil; a part unit in the spend only reads as {"absent": null}; a word that is
 // not whole in the spend reads as {"absent": null}.
+var unitTy = &Ty{K: "tuple"}
+
 func readUnder(t *Ty, s *sType, bits []byte, at int) (any, int, error) {
-	ts := structure(t)
+	return readUnderMemo(t, s, bits, at, map[*Ty]*sType{})
+}
+
+// readUnderMemo computes each written node's structure once per reading.
+func readUnderMemo(t *Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) (any, int, error) {
+	ts := structureOf(t, memo)
 	if ts == unitType {
 		next, err := skipBits(s, bits, at)
 		return nil, next, err
@@ -1778,7 +1823,7 @@ func readUnder(t *Ty, s *sType, bits []byte, at int) (any, int, error) {
 		}
 		b := bits[at]
 		at++
-		unit := &Ty{K: "tuple"}
+		unit := unitTy
 		left, right := unit, unit
 		switch t.K {
 		case "either":
@@ -1790,7 +1835,7 @@ func readUnder(t *Ty, s *sType, bits []byte, at int) (any, int, error) {
 		if b == 1 {
 			arm, sArm = right, s.b
 		}
-		v, next, err := readUnder(arm, sArm, bits, at)
+		v, next, err := readUnderMemo(arm, sArm, bits, at, memo)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1813,19 +1858,19 @@ func readUnder(t *Ty, s *sType, bits []byte, at int) (any, int, error) {
 			items[i] = t.A
 		}
 	}
-	vs, next, err := readFold(items, s, bits, at)
+	vs, next, err := readFold(items, s, bits, at, memo)
 	return vs, next, err
 }
 
-func readFold(items []*Ty, s *sType, bits []byte, at int) ([]any, int, error) {
+func readFold(items []*Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) ([]any, int, error) {
 	if len(items) == 1 {
-		v, next, err := readUnder(items[0], s, bits, at)
+		v, next, err := readUnderMemo(items[0], s, bits, at, memo)
 		return []any{v}, next, err
 	}
 	if s == unitType {
 		out := make([]any, len(items))
 		for i, it := range items {
-			v, next, err := readUnder(it, s, bits, at)
+			v, next, err := readUnderMemo(it, s, bits, at, memo)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -1841,11 +1886,11 @@ func readFold(items []*Ty, s *sType, bits []byte, at int) ([]any, int, error) {
 		p *= 2
 	}
 	h := len(items) - p/2
-	a, mid, err := readFold(items[:h], s.a, bits, at)
+	a, mid, err := readFold(items[:h], s.a, bits, at, memo)
 	if err != nil {
 		return nil, 0, err
 	}
-	b, end, err := readFold(items[h:], s.b, bits, mid)
+	b, end, err := readFold(items[h:], s.b, bits, mid, memo)
 	if err != nil {
 		return nil, 0, err
 	}

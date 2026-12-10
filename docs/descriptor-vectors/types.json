@@ -294,7 +294,7 @@
     },
     {
       "bit_width": 8,
-      "leaves": 1,
+      "leaves": 2,
       "structure": "w8",
       "type": "(u8,)",
       "values": [

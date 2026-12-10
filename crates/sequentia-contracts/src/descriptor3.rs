@@ -26,9 +26,9 @@ use serde_json::{Map, Value};
 
 use simplicityhl::simplicity::dag::{DagLike, InternalSharing};
 use simplicityhl::simplicity::jet::Elements;
-use simplicityhl::simplicity::node::{Commit, Converter, Inner, NoDisconnect, Redeem};
+use simplicityhl::simplicity::node::Inner;
 use simplicityhl::simplicity::types::Final;
-use simplicityhl::simplicity::{BitIter, CommitNode, RedeemNode, Value as SValue};
+use simplicityhl::simplicity::{BitIter, CommitNode, RedeemNode};
 
 use crate::descriptor::{
     check_integers, check_json_depth, parse_json, printable_value, script_num, template_hash,
@@ -126,16 +126,24 @@ impl std::fmt::Display for Ty {
 /// The most leaves a written type may have.
 pub const MAX_TYPE_LEAVES: u64 = 65_536;
 
+/// The most levels a written type may have: a type with no brackets is
+/// level 1, any other one more than its deepest part.
+pub const MAX_TYPE_LEVELS: usize = 64;
+
 /// A type's leaf count: 1 for a word, `bool`, `Pubkey`, `Signature` and `()`;
-/// the sum of its elements' for a tuple; `n` times its element's for `[T; n]`;
-/// both arms' for `Either`; one more than its arm's for `Option`. The count
-/// stops at one past [`MAX_TYPE_LEAVES`].
+/// the sum of its elements' for a tuple of two or more; one more than its
+/// element's for the one-element tuple `(T,)`; `n` times its element's for
+/// `[T; n]`; both arms' for `Either`; one more than its arm's for `Option`.
+/// Every wrapper costs a leaf, so nesting cannot multiply a reading's work
+/// without multiplying the count. The count stops at one past
+/// [`MAX_TYPE_LEAVES`].
 #[must_use]
 pub fn leaf_count(t: &Ty) -> u64 {
     let over = MAX_TYPE_LEAVES + 1;
     match t {
         Ty::Word(_) | Ty::Bool | Ty::Pubkey | Ty::Signature => 1,
         Ty::Tuple(items) if items.is_empty() => 1,
+        Ty::Tuple(items) if items.len() == 1 => (1 + leaf_count(&items[0])).min(over),
         Ty::Tuple(items) => items.iter().fold(0, |n, x| (n + leaf_count(x)).min(over)),
         Ty::Either(a, b) => (leaf_count(a) + leaf_count(b)).min(over),
         Ty::Option(a) => (1 + leaf_count(a)).min(over),
@@ -192,8 +200,11 @@ impl TyParser<'_> {
     }
     fn ty(&mut self) -> Result<Ty, String> {
         self.depth += 1;
-        if self.depth > 64 {
-            return Err(self.bad());
+        if self.depth > MAX_TYPE_LEVELS {
+            return Err(format!(
+                "type {:?} has more than {MAX_TYPE_LEVELS} levels, over the limit of {MAX_TYPE_LEVELS}",
+                String::from_utf8_lossy(self.s)
+            ));
         }
         let t = self.ty_inner();
         self.depth -= 1;
@@ -279,6 +290,17 @@ impl TyParser<'_> {
 /// The structure of a type as the Simplicity library's type, so that it
 /// compares with the type a decoder infers.
 #[must_use]
+/// The `fold` of a tuple's or an array's element structures.
+fn fold_structures(items: &[Arc<Final>]) -> Arc<Final> {
+    if items.len() == 1 {
+        return Arc::clone(&items[0]);
+    }
+    let n = items.len();
+    let p = n.next_power_of_two();
+    let h = n - p / 2;
+    Final::product(fold_structures(&items[..h]), fold_structures(&items[h..]))
+}
+
 pub fn structure(t: &Ty) -> Arc<Final> {
     fn word(n: u32) -> Arc<Final> {
         if n == 1 {
@@ -288,15 +310,7 @@ pub fn structure(t: &Ty) -> Arc<Final> {
             Final::product(Arc::clone(&half), half)
         }
     }
-    fn fold(items: &[Arc<Final>]) -> Arc<Final> {
-        if items.len() == 1 {
-            return Arc::clone(&items[0]);
-        }
-        let n = items.len();
-        let p = n.next_power_of_two();
-        let h = n - p / 2;
-        Final::product(fold(&items[..h]), fold(&items[h..]))
-    }
+    let fold = fold_structures;
     match t {
         Ty::Word(n) => word(*n),
         Ty::Bool => Final::sum(Final::unit(), Final::unit()),
@@ -360,55 +374,96 @@ fn narrow_fold(items: &[Ty], s: &Final) -> Option<Vec<Ty>> {
     Some(out)
 }
 
-/// A structure written out: `1` for unit, `wN` for the word of N bits,
-/// `(A+B)` for a sum and `(A*B)` for a product. Every reader writes it alike.
+/// The widest word a reader recognises: 2^25 bits, the widest a written type
+/// can be. A wider word is written by its type root.
+pub const MAX_WORD_LOG: u32 = 25;
+
+/// log2 of the word a type is, of any width (the type `1 + 1` doubled), or
+/// `None`. Memoised by type root, so a shared type is never walked as a tree.
+fn word_log(f: &Final, memo: &mut HashMap<[u8; 32], Option<u32>>) -> Option<u32> {
+    let key: [u8; 32] = f.tmr().to_byte_array();
+    if let Some(n) = memo.get(&key) {
+        return *n;
+    }
+    let n = if let Some((a, b)) = f.as_sum() {
+        (a.is_unit() && b.is_unit()).then_some(0)
+    } else if let Some((a, b)) = f.as_product() {
+        if a.tmr() == b.tmr() {
+            word_log(a, memo).map(|n| n + 1)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    memo.insert(key, n);
+    n
+}
+
+/// A structure written out: `1` for unit, `wN` for the word of N bits (up to
+/// 2^25), `(A+B)` for a sum and `(A*B)` for a product. Only for a structure
+/// whose text is known to be short: a written type's, or one
+/// [`structure_brief`] writes out.
 #[must_use]
 pub fn structure_text(f: &Final) -> String {
-    fn go(f: &Final, memo: &mut HashMap<[u8; 32], String>) -> String {
+    fn go(
+        f: &Final,
+        memo: &mut HashMap<[u8; 32], String>,
+        words: &mut HashMap<[u8; 32], Option<u32>>,
+    ) -> String {
         let key: [u8; 32] = f.tmr().to_byte_array();
         if let Some(s) = memo.get(&key) {
             return s.clone();
         }
         let s = if f.is_unit() {
             "1".to_string()
-        } else if let Some(n) = f.as_word() {
+        } else if let Some(n) = word_log(f, words).filter(|n| *n <= MAX_WORD_LOG) {
             format!("w{}", 1u64 << n)
         } else if let Some((a, b)) = f.as_sum() {
-            format!("({}+{})", go(a, memo), go(b, memo))
+            format!("({}+{})", go(a, memo, words), go(b, memo, words))
         } else if let Some((a, b)) = f.as_product() {
-            format!("({}*{})", go(a, memo), go(b, memo))
+            format!("({}*{})", go(a, memo, words), go(b, memo, words))
         } else {
             unreachable!("a type is unit, a sum or a product")
         };
         memo.insert(key, s.clone());
         s
     }
-    go(f, &mut HashMap::new())
+    go(f, &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// A structure for a message or a vector: its text when that is at most 256
-/// characters, else its type root, so that nothing written outgrows its
-/// input. Every reader writes it alike.
+/// characters and holds no word wider than 2^25 bits, else its type root. A
+/// type is never expanded to find out. Every reader writes it alike.
 #[must_use]
 pub fn structure_brief(f: &Final) -> String {
-    fn len(f: &Final, memo: &mut HashMap<[u8; 32], u64>) -> u64 {
+    const LONG: u64 = 1 << 40;
+    fn len(
+        f: &Final,
+        memo: &mut HashMap<[u8; 32], u64>,
+        words: &mut HashMap<[u8; 32], Option<u32>>,
+    ) -> u64 {
         let key: [u8; 32] = f.tmr().to_byte_array();
         if let Some(n) = memo.get(&key) {
             return *n;
         }
         let n = if f.is_unit() {
             1
-        } else if let Some(n) = f.as_word() {
-            1 + (1u64 << n).to_string().len() as u64
+        } else if let Some(n) = word_log(f, words) {
+            if n <= MAX_WORD_LOG {
+                1 + (1u64 << n).to_string().len() as u64
+            } else {
+                LONG
+            }
         } else if let Some((a, b)) = f.as_sum().or_else(|| f.as_product()) {
-            (3 + len(a, memo) + len(b, memo)).min(1 << 40)
+            (3 + len(a, memo, words) + len(b, memo, words)).min(LONG)
         } else {
             unreachable!("a type is unit, a sum or a product")
         };
         memo.insert(key, n);
         n
     }
-    if len(f, &mut HashMap::new()) <= 256 {
+    if len(f, &mut HashMap::new(), &mut HashMap::new()) <= 256 {
         structure_text(f)
     } else {
         format!("the type of root {}", f.tmr())
@@ -1581,46 +1636,52 @@ pub struct ProgramFacts {
     pub fail_at_zero_milli: u64,
 }
 
-/// The bound depends on types alone, so each witness is given its zero value.
-struct Zero;
+/// The widest a witness node's type may be: 2^25 bits, the widest a written
+/// type within the leaf limit can be (65,536 leaves of 512 bits).
+pub const MAX_WITNESS_BITS: usize = 1 << 25;
 
-impl Converter<Commit, Redeem> for Zero {
-    type Error = String;
-    fn convert_witness(
-        &mut self,
-        data: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
-        _: &simplicityhl::simplicity::node::NoWitness,
-    ) -> Result<SValue, String> {
-        Ok(SValue::zero(&data.node.arrow().target))
-    }
-    fn convert_disconnect(
-        &mut self,
-        _: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
-        _: Option<&Arc<RedeemNode>>,
-        _: &NoDisconnect,
-    ) -> Result<Arc<RedeemNode>, String> {
-        Err("disconnect".into())
-    }
-    fn convert_data(
-        &mut self,
-        data: &simplicityhl::simplicity::dag::PostOrderIterItem<&CommitNode>,
-        inner: Inner<&Arc<RedeemNode>, &Arc<RedeemNode>, &SValue>,
-    ) -> Result<Arc<simplicityhl::simplicity::node::RedeemData>, String> {
-        let inner = inner
-            .map(|node| node.cached_data())
-            .map_disconnect(|node| node.cached_data())
-            .map_witness(SValue::shallow_clone);
-        Ok(Arc::new(simplicityhl::simplicity::node::RedeemData::new(
-            data.node.arrow().shallow_clone(),
-            inner,
-        )))
-    }
+const COST_CAP: u64 = 0xffff_ffff;
+const OVERHEAD_MILLI: u64 = 100;
+
+fn width_capped(t: &Final) -> u64 {
+    (t.bit_width() as u64).min(COST_CAP)
 }
 
-/// The cost bound, in milli weight units, of a program whose types are final.
-fn bound_of(node: &CommitNode) -> Result<u64, String> {
-    let redeem = node.convert::<InternalSharing, _, _>(&mut Zero)?;
-    Ok(cost_milli(&redeem))
+fn jet_cost(j: &dyn simplicityhl::simplicity::jet::Jet) -> u64 {
+    let s = format!("{:?}", j.cost());
+    s.trim_start_matches("Cost(")
+        .trim_end_matches(')')
+        .parse()
+        .expect("Cost prints as Cost(n)")
+}
+
+/// The cost bound, in milli weight units, of a program whose types are final,
+/// as the library's analyseBounds computes it: from each node's combinator and
+/// its types' widths alone, so no value of any type is built. A `fail` and a
+/// hidden node cost nothing.
+fn bound_of(node: &CommitNode) -> u64 {
+    let mut cost: HashMap<*const CommitNode, u64> = HashMap::new();
+    let mut last = 0;
+    for item in node.post_order_iter::<InternalSharing>() {
+        let n = item.node;
+        let k = |c: &Arc<CommitNode>| cost[&(c.as_ref() as *const CommitNode)];
+        let arrow = n.arrow();
+        let c = match n.inner() {
+            Inner::Fail(_) | Inner::Disconnect(..) => 0,
+            Inner::Iden => OVERHEAD_MILLI + width_capped(&arrow.source),
+            Inner::Unit => OVERHEAD_MILLI,
+            Inner::Witness(_) | Inner::Word(_) => OVERHEAD_MILLI + width_capped(&arrow.target),
+            Inner::Jet(j) => OVERHEAD_MILLI + jet_cost(j.as_ref()),
+            Inner::InjL(a) | Inner::InjR(a) | Inner::Take(a) | Inner::Drop(a) => OVERHEAD_MILLI + k(a),
+            Inner::AssertL(a, _) | Inner::AssertR(_, a) => OVERHEAD_MILLI + k(a),
+            Inner::Case(a, b) => OVERHEAD_MILLI + k(a).max(k(b)),
+            Inner::Pair(a, b) => OVERHEAD_MILLI + k(a) + k(b),
+            Inner::Comp(a, b) => OVERHEAD_MILLI + width_capped(&a.arrow().target) + k(a) + k(b),
+        };
+        last = c.min(COST_CAP);
+        cost.insert(n as *const CommitNode, last);
+    }
+    last
 }
 
 /// Which nodes of a committed program cannot succeed: a `fail`; a `case`
@@ -1707,19 +1768,19 @@ pub fn cost_program_milli(node: &Arc<CommitNode>) -> Result<u64, String> {
         let commit = root
             .finalize_types()
             .map_err(|e| format!("the cost program does not type: {e}"))?;
-        bound_of(&commit)
+        Ok(bound_of(&commit))
     })
 }
 
 /// Decodes a program without witness data, with the Elements jets, and
-/// reads its root, its witness nodes' types in encoding order, and the cost
-/// bound of its cost program. Refuses a program that does not decode, has a
-/// disconnect node or a hidden node other than a `fail`'s root, or whose root
-/// cannot succeed.
+/// reads its witness nodes' types in encoding order. Refuses a program that
+/// does not decode, has a disconnect node or a hidden node other than a
+/// `fail`'s root, or has a witness node wider than [`MAX_WITNESS_BITS`]. A
+/// type is handled by its root and width alone: nothing here builds a value.
 ///
 /// # Errors
 /// Says why.
-pub fn read_program(bytes: &[u8]) -> Result<ProgramFacts, String> {
+pub fn decode_program(bytes: &[u8]) -> Result<(Arc<CommitNode>, Vec<Arc<Final>>), String> {
     if bytes.len() > MAX_PROGRAM_BYTES {
         return Err(format!(
             "the program is {} bytes, more than the limit of {MAX_PROGRAM_BYTES}",
@@ -1742,8 +1803,52 @@ pub fn read_program(bytes: &[u8]) -> Result<ProgramFacts, String> {
             _ => {}
         }
     }
-    let fail_at_zero_milli = bound_of(&node)?;
-    let cost_milli = cost_program_milli(&node)?;
+    check_witness_widths(&witness_types)?;
+    Ok((node, witness_types))
+}
+
+/// Refuses a witness node wider than [`MAX_WITNESS_BITS`].
+fn check_witness_widths(types: &[Arc<Final>]) -> Result<(), String> {
+    match types.iter().position(|t| t.bit_width() > MAX_WITNESS_BITS) {
+        Some(i) => Err(format!(
+            "witness node {i} is wider than {MAX_WITNESS_BITS} bits, over the limit of {MAX_WITNESS_BITS}"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a spend's pruned program with a witness node wider than
+/// [`MAX_WITNESS_BITS`], from its types alone, before its witness data is read.
+fn check_spend_widths(program: &[u8]) -> Result<(), String> {
+    let Ok(node) = CommitNode::decode::<_, Elements>(BitIter::from(program)) else {
+        return Ok(()); // the decoder that reads the witness data says why
+    };
+    let types: Vec<Arc<Final>> = node
+        .as_ref()
+        .post_order_iter::<InternalSharing>()
+        .filter(|i| matches!(i.node.inner(), Inner::Witness(..)))
+        .map(|i| Arc::clone(&i.node.arrow().target))
+        .collect();
+    check_witness_widths(&types).map_err(|e| format!("the pruned program does not decode: {e}"))
+}
+
+/// The cost of a decoded program: its cost program's bound, and its own
+/// bound with each `fail` at nothing.
+///
+/// # Errors
+/// When the root cannot succeed.
+pub fn program_costs(node: &Arc<CommitNode>) -> Result<(u64, u64), String> {
+    Ok((cost_program_milli(node)?, bound_of(node)))
+}
+
+/// Decodes a program ([`decode_program`]) and reads its root, its witness
+/// nodes' types and its costs.
+///
+/// # Errors
+/// Says why.
+pub fn read_program(bytes: &[u8]) -> Result<ProgramFacts, String> {
+    let (node, witness_types) = decode_program(bytes)?;
+    let (cost_milli, fail_at_zero_milli) = program_costs(&node)?;
     Ok(ProgramFacts {
         cmr: hex(node.cmr().as_ref()),
         witness_types,
@@ -1767,23 +1872,26 @@ pub fn milli_to_wu(milli: u64) -> u64 {
 }
 
 fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
-    let facts = read_program(&leaf.program)?;
-    if facts.cmr != leaf.cmr {
+    // Decode (refusing a witness node too wide), compare the types, and only
+    // then cost the program.
+    let (node, witness_types) = decode_program(&leaf.program)?;
+    let cmr = hex(node.cmr().as_ref());
+    if cmr != leaf.cmr {
         return Err(format!(
-            "cmr is {}, the program's commitment root is {}",
-            leaf.cmr, facts.cmr
+            "cmr is {}, the program's commitment root is {cmr}",
+            leaf.cmr
         ));
     }
-    if facts.witness_types.len() != leaf.witness_nodes.len() {
+    if witness_types.len() != leaf.witness_nodes.len() {
         return Err(format!(
             "witness_nodes lists {} names, the program has {} witness nodes",
             leaf.witness_nodes.len(),
-            facts.witness_types.len()
+            witness_types.len()
         ));
     }
     let declared: BTreeMap<&str, &Witness3> =
         leaf.witness.iter().map(|w| (w.name.as_str(), w)).collect();
-    for (i, (n, ty)) in leaf.witness_nodes.iter().zip(&facts.witness_types).enumerate() {
+    for (i, (n, ty)) in leaf.witness_nodes.iter().zip(&witness_types).enumerate() {
         let w = declared.get(n.as_str()).ok_or_else(|| {
             format!("witness_nodes[{i}] names {n}, which is no declared witness")
         })?;
@@ -1805,7 +1913,8 @@ fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
             ));
         }
     }
-    let wu = milli_to_wu(facts.cost_milli);
+    let (cost_milli, _) = program_costs(&node)?;
+    let wu = milli_to_wu(cost_milli);
     if wu != leaf.max_cost_wu {
         return Err(format!(
             "max_cost_wu is {}, the program's cost bound is {wu}",
@@ -1993,6 +2102,7 @@ pub type Reading = BTreeMap<String, Value>;
 pub fn walk(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Reading, String> {
     let template = CommitNode::decode::<_, Elements>(BitIter::from(leaf.program.as_slice()))
         .map_err(|e| format!("the template's program does not decode: {e}"))?;
+    check_spend_widths(program)?;
     let pruned = RedeemNode::decode::<_, _, Elements>(BitIter::from(program), BitIter::from(witness))
         .map_err(|e| format!("the pruned program does not decode: {e}"))?;
     if hex(pruned.cmr().as_ref()) != leaf.cmr {
@@ -2242,84 +2352,118 @@ fn skip(s: &Final, bits: &[bool], at: &mut usize) -> Result<(), String> {
 /// # Errors
 /// When the bits run out, or `s` does not have the shape `t` asks.
 pub fn read_under(t: &Ty, s: &Final, bits: &[bool], at: &mut usize) -> Result<Value, String> {
-    let ts = structure(t);
-    if ts.is_unit() {
-        skip(s, bits, at)?;
-        return Ok(Value::Null);
+    Reader { memo: HashMap::new() }.read(t, s, bits, at)
+}
+
+/// The written type `()`, at one address for the life of the process.
+static UNIT_TY: Ty = Ty::Tuple(Vec::new());
+
+/// A reading under one written type. Each written node's structure is
+/// computed once: the memo is keyed by the node's address, and every node it
+/// is given lives in the written type (an array's elements are its one
+/// element node) or is [`UNIT_TY`].
+struct Reader {
+    memo: HashMap<*const Ty, Arc<Final>>,
+}
+
+impl Reader {
+    fn structure(&mut self, t: &Ty) -> Arc<Final> {
+        let key = t as *const Ty;
+        if let Some(f) = self.memo.get(&key) {
+            return Arc::clone(f);
+        }
+        let f = match t {
+            Ty::Tuple(items) if !items.is_empty() => {
+                let parts: Vec<Arc<Final>> = items.iter().map(|x| self.structure(x)).collect();
+                fold_structures(&parts)
+            }
+            Ty::Either(a, b) => Final::sum(self.structure(a), self.structure(b)),
+            Ty::Option(a) => Final::sum(Final::unit(), self.structure(a)),
+            Ty::Array(a, n) => {
+                let one = self.structure(a);
+                fold_structures(&vec![one; *n])
+            }
+            _ => structure(t),
+        };
+        self.memo.insert(key, Arc::clone(&f));
+        f
     }
-    if s.is_unit() {
-        return Ok(absent());
-    }
-    match t {
-        Ty::Word(_) | Ty::Pubkey | Ty::Signature => {
-            if s.tmr() == ts.tmr() {
-                let width = s.bit_width();
-                let part: Vec<bool> = bits.get(*at..*at + width).ok_or("the bits run out")?.to_vec();
-                *at += width;
-                let mut i = 0;
-                bits_value(t, &part, &mut i)
-            } else {
-                skip(s, bits, at)?;
-                Ok(absent())
+
+    fn read(&mut self, t: &Ty, s: &Final, bits: &[bool], at: &mut usize) -> Result<Value, String> {
+        let ts = self.structure(t);
+        if ts.is_unit() {
+            skip(s, bits, at)?;
+            return Ok(Value::Null);
+        }
+        if s.is_unit() {
+            return Ok(absent());
+        }
+        match t {
+            Ty::Word(_) | Ty::Pubkey | Ty::Signature => {
+                if s.tmr() == ts.tmr() {
+                    let width = s.bit_width();
+                    let part: Vec<bool> = bits.get(*at..*at + width).ok_or("the bits run out")?.to_vec();
+                    *at += width;
+                    let mut i = 0;
+                    bits_value(t, &part, &mut i)
+                } else {
+                    skip(s, bits, at)?;
+                    Ok(absent())
+                }
+            }
+            Ty::Bool => self.sum(&UNIT_TY, &UNIT_TY, s, bits, at).map(|(bit, _)| Value::Bool(bit)),
+            Ty::Either(a, b) => {
+                let (bit, v) = self.sum(a, b, s, bits, at)?;
+                Ok(if bit { serde_json::json!({"right": v}) } else { serde_json::json!({"left": v}) })
+            }
+            Ty::Option(a) => {
+                let (bit, v) = self.sum(&UNIT_TY, a, s, bits, at)?;
+                Ok(if bit { serde_json::json!({"some": v}) } else { serde_json::json!({"none": null}) })
+            }
+            Ty::Tuple(items) => {
+                let refs: Vec<&Ty> = items.iter().collect();
+                Ok(Value::Array(self.fold(&refs, s, bits, at)?))
+            }
+            Ty::Array(one, n) => {
+                let refs: Vec<&Ty> = vec![&**one; *n];
+                Ok(Value::Array(self.fold(&refs, s, bits, at)?))
             }
         }
-        Ty::Bool => read_under(
-            &Ty::Either(Box::new(Ty::Tuple(vec![])), Box::new(Ty::Tuple(vec![]))),
-            s,
-            bits,
-            at,
-        )
-        .map(|v| Value::Bool(v.get("right").is_some())),
-        Ty::Either(a, b) => {
-            let (bit, v) = read_sum(a, b, s, bits, at)?;
-            Ok(if bit { serde_json::json!({"right": v}) } else { serde_json::json!({"left": v}) })
-        }
-        Ty::Option(a) => {
-            let (bit, v) = read_sum(&Ty::Tuple(vec![]), a, s, bits, at)?;
-            Ok(if bit { serde_json::json!({"some": v}) } else { serde_json::json!({"none": null}) })
-        }
-        Ty::Tuple(items) => Ok(Value::Array(read_fold(items, s, bits, at)?)),
-        Ty::Array(one, n) => {
-            let items = vec![(**one).clone(); *n];
-            Ok(Value::Array(read_fold(&items, s, bits, at)?))
-        }
     }
-}
 
-fn read_sum(
-    a: &Ty,
-    b: &Ty,
-    s: &Final,
-    bits: &[bool],
-    at: &mut usize,
-) -> Result<(bool, Value), String> {
-    let (sa, sb) = s
-        .as_sum()
-        .ok_or("the spend's type does not have the shape of the declared sum")?;
-    let bit = *bits.get(*at).ok_or("the bits run out")?;
-    *at += 1;
-    let v = if bit { read_under(b, sb, bits, at)? } else { read_under(a, sa, bits, at)? };
-    Ok((bit, v))
-}
+    fn sum(
+        &mut self,
+        a: &Ty,
+        b: &Ty,
+        s: &Final,
+        bits: &[bool],
+        at: &mut usize,
+    ) -> Result<(bool, Value), String> {
+        let (sa, sb) = s
+            .as_sum()
+            .ok_or("the spend's type does not have the shape of the declared sum")?;
+        let bit = *bits.get(*at).ok_or("the bits run out")?;
+        *at += 1;
+        let v = if bit { self.read(b, sb, bits, at)? } else { self.read(a, sa, bits, at)? };
+        Ok((bit, v))
+    }
 
-fn read_fold(items: &[Ty], s: &Final, bits: &[bool], at: &mut usize) -> Result<Vec<Value>, String> {
-    if items.len() == 1 {
-        return Ok(vec![read_under(&items[0], s, bits, at)?]);
+    fn fold(&mut self, items: &[&Ty], s: &Final, bits: &[bool], at: &mut usize) -> Result<Vec<Value>, String> {
+        if items.len() == 1 {
+            return Ok(vec![self.read(items[0], s, bits, at)?]);
+        }
+        if s.is_unit() {
+            return items.iter().map(|t| self.read(t, s, bits, at)).collect();
+        }
+        let n = items.len();
+        let h = n - n.next_power_of_two() / 2;
+        let (sa, sb) = s
+            .as_product()
+            .ok_or("the spend's type does not have the shape of the declared tuple")?;
+        let mut out = self.fold(&items[..h], sa, bits, at)?;
+        out.extend(self.fold(&items[h..], sb, bits, at)?);
+        Ok(out)
     }
-    if s.is_unit() {
-        return items
-            .iter()
-            .map(|t| read_under(t, s, bits, at))
-            .collect();
-    }
-    let n = items.len();
-    let h = n - n.next_power_of_two() / 2;
-    let (sa, sb) = s
-        .as_product()
-        .ok_or("the spend's type does not have the shape of the declared tuple")?;
-    let mut out = read_fold(&items[..h], sa, bits, at)?;
-    out.extend(read_fold(&items[h..], sb, bits, at)?);
-    Ok(out)
 }
 
 /// What a follower finds as the next state of a spent state.
@@ -2337,6 +2481,7 @@ pub enum Next {
 /// # Errors
 /// When the program does not decode.
 pub fn read_pruned_cost(witness: &[u8], program: &[u8]) -> Result<u64, String> {
+    check_spend_widths(program)?;
     let pruned = RedeemNode::decode::<_, _, Elements>(BitIter::from(program), BitIter::from(witness))
         .map_err(|e| format!("the pruned program does not decode: {e}"))?;
     Ok(cost_milli(&pruned))

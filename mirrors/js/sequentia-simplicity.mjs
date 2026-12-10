@@ -115,18 +115,31 @@ export function wordType(bits) {
   return wordMemo.get(bits);
 }
 
-const isWordMemo = new Map();
-function wordBits(t) {
-  if (!isWordMemo.has(t)) {
+// The widest word a reader recognises: 2^25 bits, the widest a written type
+// can be. A wider word is written by its type root.
+export const MAX_WORD_LOG = 25;
+// The widest a witness node's type may be: 65,536 leaves of 512 bits.
+export const MAX_WITNESS_BITS = 2 ** 25;
+
+// log2 of the word a type is, of any width, else null.
+const wordLogMemo = new Map();
+function wordLog(t) {
+  if (!wordLogMemo.has(t)) {
     let n = null;
-    if (t.k === '+' && t.a === UNIT && t.b === UNIT) n = 1;
+    if (t.k === '+' && t.a === UNIT && t.b === UNIT) n = 0;
     else if (t.k === '*' && t.a === t.b) {
-      const m = wordBits(t.a);
-      n = m ? 2 * m : null;
+      const m = wordLog(t.a);
+      n = m === null ? null : m + 1;
     }
-    isWordMemo.set(t, n);
+    wordLogMemo.set(t, n);
   }
-  return isWordMemo.get(t);
+  return wordLogMemo.get(t);
+}
+
+// N when the type is the N-bit word and N is at most 2^25, else null.
+function wordBits(t) {
+  const n = wordLog(t);
+  return n !== null && n <= MAX_WORD_LOG ? 2 ** n : null;
 }
 
 const textMemo = new Map();
@@ -156,7 +169,7 @@ function textLen(t) {
   if (!textLenMemo.has(t)) {
     let n;
     if (t === UNIT) n = 1;
-    else if (wordBits(t)) n = 1 + String(wordBits(t)).length;
+    else if (wordLog(t) !== null) n = wordBits(t) ? 1 + String(wordBits(t)).length : 2 ** 40;
     else n = Math.min(3 + textLen(t.a) + textLen(t.b), 2 ** 40);
     textLenMemo.set(t, n);
   }
@@ -164,7 +177,8 @@ function textLen(t) {
 }
 
 // A type for a message or a vector: its structure text when that is at most
-// 256 characters, else its root, so that nothing written outgrows its input.
+// 256 characters and holds no word wider than 2^25 bits, else its root. A type
+// is never expanded to find out.
 export function structureBrief(t) {
   return textLen(t) <= 256 ? structureText(t) : `the type of root ${hexOf(typeRoot(t))}`;
 }
@@ -355,6 +369,11 @@ export function decode(program, witness = null) {
   }
   for (const n of nodes) n.cmr = cmrOf(n, nodes);
   infer(nodes);
+  nodes.filter((n) => n.tag === 'witness').forEach((n, i) => {
+    if (bitWidth(n.target) > MAX_WITNESS_BITS) {
+      throw new DecodeError(`witness node ${i} is wider than ${MAX_WITNESS_BITS} bits, over the limit of ${MAX_WITNESS_BITS}`);
+    }
+  });
   if (witness !== null) {
     const wbits = new Bits(witness);
     for (const n of nodes) if (n.tag === 'witness') n.value = readValue(n.target, wbits);

@@ -1,0 +1,614 @@
+{
+  "about": "Inputs built to make a reader's work outgrow what it was given: a reader's work on a descriptor and on a spend is at most in proportion to the descriptor's bytes plus the spend's witness bits. Each reader answers every case as given here, within seconds and well within 2 GB. types: a type string's leaf count, or its refusal. programs: a program without witness data, read: its root, cost bound and witness types, or its refusal. descriptors: a contract, read or refused. spends: a contract and a spend's witness stack: the refusal of the contract, or the leaf the walk reads and the SHA-256 of the values it reads, written as compact JSON with sorted keys, or that the walk fails. pruned: a spend's pruned program and witness data: its cost bound, or its refusal. words: how a reader writes the word of 2^log bits. A refusal gives the part every reader's message holds.",
+  "descriptors": [
+    {
+      "answer": {
+        "refused": "wider than 33554432 bits, over the limit of 33554432"
+      },
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "hostile/wide",
+          "params": [],
+          "paths": [
+            {
+              "effect": "Spends it.",
+              "leaf": "main",
+              "name": "spend",
+              "who": "anyone"
+            }
+          ],
+          "slots": [],
+          "summary": "One witness, T.",
+          "tree": {
+            "leaf": "main",
+            "simplicity": {
+              "cmr": "a4435c8fab7efe9f6431082e47a8589c528807ade39c9257d3b81e68003e9c50",
+              "max_cost_wu": 0,
+              "program": "5augQeBAUYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQDlkSCAA==",
+              "witness": [
+                {
+                  "name": "T",
+                  "source": "spender",
+                  "type": "u8"
+                }
+              ],
+              "witness_nodes": [
+                "T"
+              ]
+            }
+          },
+          "version": 1
+        },
+        "template_hash": "f2262c7cafb862efbfb812ed379bca4d3b684ab4338969ccd5a2bee364be1fc3"
+      },
+      "name": "the 2^36-bit witness inside a contract, written as u8"
+    },
+    {
+      "answer": {
+        "refused": "is of type the type of root 311a5d855580aa0ca4bcf6f09e63caab459c5a161b0a1435fed24650994b8e6e, not the structure of ()"
+      },
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "hostile/mixed",
+          "params": [],
+          "paths": [
+            {
+              "effect": "Spends it.",
+              "leaf": "main",
+              "name": "spend",
+              "who": "anyone"
+            }
+          ],
+          "slots": [],
+          "summary": "One witness, T.",
+          "tree": {
+            "leaf": "main",
+            "simplicity": {
+              "cmr": "f1fea46ae35881bbdc634a00059453ea9023cd9f0fbc07ea5e384490857d9a74",
+              "max_cost_wu": 4294968,
+              "program": "5mXQIPAgKMND0UHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEDmWJBAA=",
+              "witness": [
+                {
+                  "name": "T",
+                  "source": "spender",
+                  "type": "()"
+                }
+              ],
+              "witness_nodes": [
+                "T"
+              ]
+            }
+          },
+          "version": 1
+        },
+        "template_hash": "28cfab514d47b27e73b534c38b77db162ca2a2bf78a69a0da5a268886d06ef39"
+      },
+      "name": "the shared type that is no word, written as (): the message names its root"
+    },
+    {
+      "answer": {
+        "refused": "leaves, over the limit of 65536"
+      },
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "hostile/units",
+          "params": [],
+          "paths": [
+            {
+              "effect": "Spends it.",
+              "leaf": "main",
+              "name": "spend",
+              "who": "anyone"
+            }
+          ],
+          "slots": [],
+          "summary": "One witness, T.",
+          "tree": {
+            "leaf": "main",
+            "simplicity": {
+              "cmr": "1bcc889cf88a0ccc5d733c5d0ffe402b570b38e0e14e81a340ffe804e794aa88",
+              "max_cost_wu": 4294968,
+              "program": "5Qv8OMEggw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgHJ4kEA==",
+              "witness": [
+                {
+                  "name": "T",
+                  "source": "spender",
+                  "type": "[[[();1024];1024];1024]"
+                }
+              ],
+              "witness_nodes": [
+                "T"
+              ]
+            }
+          },
+          "version": 1
+        },
+        "template_hash": "af0fc1988cd7fc2cefeca50afa33de78f3f45c7b6e578d98d10772b649c2c042"
+      },
+      "name": "the 2^30-unit witness, written as [[[();1024];1024];1024]"
+    }
+  ],
+  "limits": {
+    "memory_mb": 2048,
+    "seconds": 20
+  },
+  "programs": [
+    {
+      "answer": {
+        "cmr": "c02b5cf40a25f0700ec99d826c5e5143f00b7a8dc374c12ff579b0537c2d9a6b",
+        "cost_milli": 4294967295,
+        "witness_nodes": [
+          "w33554432"
+        ]
+      },
+      "name": "a witness typed as the 2^25-bit word",
+      "program": "5KOgQeBAUYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgHJEkEA="
+    },
+    {
+      "answer": {
+        "refused": "wider than 33554432 bits, over the limit of 33554432"
+      },
+      "name": "a witness typed as the 2^26-bit word",
+      "program": "5LugQeBAUYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FAOShIIA="
+    },
+    {
+      "answer": {
+        "refused": "wider than 33554432 bits, over the limit of 33554432"
+      },
+      "name": "a witness typed as the 2^31-bit word",
+      "program": "5TOgQeBAUYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgHKMkEA=="
+    },
+    {
+      "answer": {
+        "refused": "wider than 33554432 bits, over the limit of 33554432"
+      },
+      "name": "a witness typed as the 2^32-bit word",
+      "program": "5UugQeBAUYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FAOUxIIA=="
+    },
+    {
+      "answer": {
+        "refused": "wider than 33554432 bits, over the limit of 33554432"
+      },
+      "name": "a witness typed as the 2^33-bit word",
+      "program": "5WOgQeBAUYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KAcqSQQA=="
+    },
+    {
+      "answer": {
+        "refused": "wider than 33554432 bits, over the limit of 33554432"
+      },
+      "name": "a witness typed as the 2^36-bit word",
+      "program": "5augQeBAUYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQDlkSCAA=="
+    },
+    {
+      "answer": {
+        "cmr": "9613412be0945d184afd24a6c35cb8482f1683e9ea8ed97eb2d50bc16f5976e8",
+        "cost_milli": 26214500,
+        "witness_nodes": [
+          "the type of root 237e142cdca17ca167b6f4f998ee368974e802e7725ed7efd119b47460863c48"
+        ]
+      },
+      "name": "a witness of 2^16 units",
+      "program": "41dBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQDjIkEA="
+    },
+    {
+      "answer": {
+        "cmr": "f1fea46ae35881bbdc634a00059453ea9023cd9f0fbc07ea5e384490857d9a74",
+        "cost_milli": 4294967295,
+        "witness_nodes": [
+          "the type of root 311a5d855580aa0ca4bcf6f09e63caab459c5a161b0a1435fed24650994b8e6e"
+        ]
+      },
+      "name": "a witness of a shared type that is no word, 3 x 2^23 bits: written by its root",
+      "program": "5mXQIPAgKMND0UHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEDmWJBAA="
+    },
+    {
+      "answer": {
+        "refused": "wider than 33554432 bits, over the limit of 33554432"
+      },
+      "name": "the same, 3 x 2^39 bits: too wide",
+      "program": "5+XQIPAgKMND0UHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxGGwPpFBwsRhsD6RQcLEYbA+kUHCxA59iQQA"
+    },
+    {
+      "answer": {
+        "cmr": "2db95983330363179aa922ef1959f384fdcc98753212e63e0d25a46456b2230e",
+        "cost_milli": 4294967295,
+        "witness_nodes": []
+      },
+      "name": "33 nodes whose type doubles 30 times",
+      "program": "4htIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADiBAgQIECBAgQIECBAgQIECBAgQIECBAgQIEJBA"
+    },
+    {
+      "answer": {
+        "cmr": "1bcc889cf88a0ccc5d733c5d0ffe402b570b38e0e14e81a340ffe804e794aa88",
+        "cost_milli": 4294967295,
+        "witness_nodes": [
+          "the type of root 2c8d3ed5035d9506a5b4428da16b25efa0f90121c36531fef105860000abf0a5"
+        ]
+      },
+      "name": "a witness of 2^30 units from about 90 nodes",
+      "program": "5Qv8OMEggw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgHJ4kEA=="
+    }
+  ],
+  "pruned": [
+    {
+      "answer": {
+        "cost_milli": 4294967295
+      },
+      "name": "a spend of the 2^30-unit witness with no bits",
+      "program": "5Qv8OMEggw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgHJ4kEA==",
+      "witness": ""
+    },
+    {
+      "answer": {
+        "refused": "wider than 33554432 bits, over the limit of 33554432"
+      },
+      "name": "a spend whose witness is a 2^36-bit word",
+      "program": "5augQeBAUYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQDlkSCAA==",
+      "witness": "00000000000000000000000000000000"
+    }
+  ],
+  "spends": [
+    {
+      "answer": {
+        "refused": "leaves, over the limit of 65536"
+      },
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "hostile/word16",
+          "params": [],
+          "paths": [
+            {
+              "effect": "Spends it.",
+              "leaf": "main",
+              "name": "spend",
+              "who": "anyone"
+            }
+          ],
+          "slots": [],
+          "summary": "One witness, T.",
+          "tree": {
+            "leaf": "main",
+            "simplicity": {
+              "cmr": "72069e49cd621f3adae3fcc34605921765905f113517e39720be8744b57774e0",
+              "max_cost_wu": 66061,
+              "program": "45dAg8CAow8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoBxsSCA",
+              "witness": [
+                {
+                  "name": "T",
+                  "source": "spender",
+                  "type": "[[(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((u1,),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),);256];256]"
+                }
+              ],
+              "witness_nodes": [
+                "T"
+              ]
+            }
+          },
+          "version": 1
+        },
+        "template_hash": "c2f43e4d093b6d7e976abb67393276f36106041a2259217b5c2c209526901c40"
+      },
+      "name": "61 one-element tuples around u1, 65,536 times, with an 8 KB spend",
+      "stack": []
+    },
+    {
+      "answer": {
+        "refused": "leaves, over the limit of 65536"
+      },
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "hostile/units16",
+          "params": [],
+          "paths": [
+            {
+              "effect": "Spends it.",
+              "leaf": "main",
+              "name": "spend",
+              "who": "anyone"
+            }
+          ],
+          "slots": [],
+          "summary": "One witness, T.",
+          "tree": {
+            "leaf": "main",
+            "simplicity": {
+              "cmr": "9613412be0945d184afd24a6c35cb8482f1683e9ea8ed97eb2d50bc16f5976e8",
+              "max_cost_wu": 26215,
+              "program": "41dBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQDjIkEA=",
+              "witness": [
+                {
+                  "name": "T",
+                  "source": "spender",
+                  "type": "[[((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),);256];256]"
+                }
+              ],
+              "witness_nodes": [
+                "T"
+              ]
+            }
+          },
+          "version": 1
+        },
+        "template_hash": "a141a9bd42780321e32c473433d12fb2831358cb0417d6099e6b617cdac56d36"
+      },
+      "name": "the same around (), with a spend of no bits",
+      "stack": []
+    },
+    {
+      "answer": {
+        "leaf": "main",
+        "values_sha256": "a3430c22ab705c73a2cdccc9ca35c36fd27076b31e8d4a42a4064f202f91434f"
+      },
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "hostile/word15",
+          "params": [],
+          "paths": [
+            {
+              "effect": "Spends it.",
+              "leaf": "main",
+              "name": "spend",
+              "who": "anyone"
+            }
+          ],
+          "slots": [],
+          "summary": "One witness, T.",
+          "tree": {
+            "leaf": "main",
+            "simplicity": {
+              "cmr": "afe548be91cade81caa0054c9ffffe267c2f52ca56126157661d577505b7bd97",
+              "max_cost_wu": 33031,
+              "program": "42dAg8CAow8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUA4zJBA",
+              "witness": [
+                {
+                  "name": "T",
+                  "source": "spender",
+                  "type": "[[(u1,);256];128]"
+                }
+              ],
+              "witness_nodes": [
+                "T"
+              ]
+            }
+          },
+          "version": 1
+        },
+        "template_hash": "d5644468e71d860466c097de78af39afab903b7d93e2fb9c79522326369ac018"
+      },
+      "name": "at the leaf limit: [[(u1,);256];128] with a 4 KB spend",
+      "stack": [
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "e3674083c080a30f05061e0a0c3c1418782830f05061e0a0c3c1418782830f05061e0a0c3c1418782830f05061e0a0c3c14038cc9040",
+        "afe548be91cade81caa0054c9ffffe267c2f52ca56126157661d577505b7bd97",
+        "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0"
+      ]
+    },
+    {
+      "answer": {
+        "leaf": "main",
+        "values_sha256": "a1c42b45e1fc75124228dd83d1857f75f6a1fb5a6f468a2030084ae218066178"
+      },
+      "descriptor": {
+        "chains": [
+          {
+            "bech32_hrp": "ert",
+            "genesis": null,
+            "name": "elementsregtest"
+          }
+        ],
+        "descriptor": 3,
+        "template": {
+          "budget": {
+            "max": 4000050,
+            "offset": 50,
+            "per_witness_byte": 4
+          },
+          "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "name": "hostile/units15",
+          "params": [],
+          "paths": [
+            {
+              "effect": "Spends it.",
+              "leaf": "main",
+              "name": "spend",
+              "who": "anyone"
+            }
+          ],
+          "slots": [],
+          "summary": "One witness, T.",
+          "tree": {
+            "leaf": "main",
+            "simplicity": {
+              "cmr": "7f23820c4481c18110fe036fca60967bab55436177923ec1a7bd8806e0448982",
+              "max_cost_wu": 13108,
+              "program": "4ydBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoMPBQYeCgw8FBh4KDDwUGHgoBxeSCA=",
+              "witness": [
+                {
+                  "name": "T",
+                  "source": "spender",
+                  "type": "[[((),);256];128]"
+                }
+              ],
+              "witness_nodes": [
+                "T"
+              ]
+            }
+          },
+          "version": 1
+        },
+        "template_hash": "7edf07f63e553efe1c78c94b2f5c7b53e40e5fb1f9241465f86461b8b9c9c5c3"
+      },
+      "name": "at the leaf limit: [[((),);256];128] with a spend of no bits",
+      "stack": [
+        "",
+        "e327418782830f05061e0a0c3c1418782830f05061e0a0c3c1418782830f05061e0a0c3c1418782830f05061e0a01c5e4820",
+        "7f23820c4481c18110fe036fca60967bab55436177923ec1a7bd8806e0448982",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0"
+      ]
+    }
+  ],
+  "types": [
+    {
+      "leaves": 64,
+      "name": "64 levels: 63 one-element tuples around u8",
+      "type": "(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((u8,),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),)"
+    },
+    {
+      "name": "65 levels: 64 one-element tuples around u8",
+      "refused": "levels, over the limit of 64",
+      "type": "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((u8,),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),)"
+    },
+    {
+      "leaves": 64,
+      "name": "64 levels of Option",
+      "type": "Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<u8>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>"
+    },
+    {
+      "name": "65 levels of Option",
+      "refused": "levels, over the limit of 64",
+      "type": "Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<u8>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>"
+    },
+    {
+      "name": "300 levels of arrays",
+      "refused": "levels, over the limit of 64",
+      "type": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[u8;1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024];1024]"
+    },
+    {
+      "leaves": 65536,
+      "name": "a one-element tuple at the leaf limit: 1 + 65,535",
+      "type": "(([[u8;256];255],[u8;255]),)"
+    },
+    {
+      "name": "a one-element tuple one past the leaf limit: 1 + 65,536",
+      "refused": "leaves, over the limit of 65536",
+      "type": "([[u8;256];256],)"
+    },
+    {
+      "name": "197 characters: 61 one-element tuples around u1, 65,536 times",
+      "refused": "leaves, over the limit of 65536",
+      "type": "[[(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((u1,),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),);256];256]"
+    },
+    {
+      "name": "the same around ()",
+      "refused": "leaves, over the limit of 65536",
+      "type": "[[((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),),);256];256]"
+    },
+    {
+      "leaves": 65536,
+      "name": "one-element tuples at the leaf limit: [[(u1,);256];128]",
+      "type": "[[(u1,);256];128]"
+    },
+    {
+      "name": "2^40 leaves",
+      "refused": "leaves, over the limit of 65536",
+      "type": "[[[[u1;1024];1024];1024];1024]"
+    }
+  ],
+  "vectors": "hostile",
+  "words": [
+    {
+      "brief": "w33554432",
+      "log": 25
+    },
+    {
+      "brief": "the type of root 4038095dbb32e27e6e3166527bcedda84e8b21f6d42f7e56eaff21856ad204a2",
+      "log": 26
+    },
+    {
+      "brief": "the type of root 64251ab97077170e199115765e9343e71b590e417888f2a8364311d86540edfa",
+      "log": 31
+    },
+    {
+      "brief": "the type of root 885ce63d7dd47c3c9153171a6718e8d5ab02d21179d1fdc39916a2949f7315e3",
+      "log": 33
+    },
+    {
+      "brief": "the type of root e112df12a6449fc5a83e1f3e3137e7012af049a5ffe7c245c2eea4014a4faaef",
+      "log": 40
+    }
+  ]
+}

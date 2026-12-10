@@ -168,6 +168,21 @@ def programs():
     for c in json.load(open(os.path.join(vec, "stacks.json")))["cases"]:
         st = [bytes.fromhex(x) for x in c["stack"]]
         out.append(("stacks.json:" + c["name"], st[1], st[0], st[2].hex(), c["cost_milli"], None))
+    hostile = json.load(open(os.path.join(vec, "hostile.json")))
+    for p in hostile["programs"]:
+        a = p["answer"]
+        if "refused" in a:
+            continue  # refused before any cost is computed
+        out.append(("hostile.json:" + p["name"], base64.b64decode(p["program"]), None, a["cmr"],
+                    a["cost_milli"], -(-a["cost_milli"] // 1000)))
+    for c in hostile["pruned"]:
+        if "refused" not in c["answer"]:
+            out.append(("hostile.json:" + c["name"], base64.b64decode(c["program"]), bytes.fromhex(c["witness"]),
+                        None, c["answer"]["cost_milli"], None))
+    for c in hostile["spends"]:
+        if c["stack"]:
+            st = [bytes.fromhex(x) for x in c["stack"]]
+            out.append(("hostile.json:" + c["name"], st[1], st[0], None, None, None))
     for name in ("walk.json", "continues.json"):
         for c in json.load(open(os.path.join(vec, name)))["cases"]:
             st = [bytes.fromhex(x) for x in c["stack"]]

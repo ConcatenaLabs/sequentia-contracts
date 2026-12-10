@@ -344,7 +344,9 @@ A reader:
    symbol is a hidden arm): seal one compiled without them. One hidden node shared
    by several cases is the compiler's usual shape. A `fail` node is accepted: the
    compiler writes one in each arm no spend may take (its `panic!` is
-   `comp unit fail`);
+   `comp unit fail`). It refuses a program with a witness node whose type is
+   wider than 2^25 bits, the widest a written type can be, before it compares
+   any type or computes any cost;
 2. checks that its commitment root equals `cmr`;
 3. takes the witness nodes in the order the program's encoding lists them, every
    node after its children. `witness_nodes` has one entry per witness node, in
@@ -609,17 +611,35 @@ word, and nothing checks it against the program.
 | Tree | 128 leaves deep, 300 nesting levels |
 | Witnesses per leaf | 64 |
 | Arrays | 1,024 elements |
-| A written type | 65,536 leaves in all |
+| A written type | 65,536 leaves in all, 64 levels |
+| A witness node's type in a program | 2^25 bits wide |
 | A tapscript `bytes<n>` item | n ≤ 80 |
 
+A reader's work on a descriptor and on a spend is at most in proportion to the
+descriptor's bytes plus the spend's witness bits; the limits above are what make
+that true, and `docs/descriptor-vectors/hostile.json` holds inputs built to break
+it.
+
 A type's leaves are counted through arrays and tuples: a word (`u1` to `u256`),
-`bool`, `Pubkey`, `Signature` and `()` count one; a tuple counts the sum of its
-elements, so `(T,)` counts as `T`; `[T;n]` counts `n` times `T`; `Either<A,B>`
-counts `A` and `B`; `Option<T>` counts one more than `T`. `[[u8;256];256]` is at
-the limit; `([[u8;256];256],())` and `[[u8;256];257]` are over it. A reader
-refuses a type over the limit wherever a descriptor writes one, before it
-compares anything with it or reads anything under it, and stops counting once
-the count passes the limit.
+`bool`, `Pubkey`, `Signature` and `()` count one; a tuple of two or more counts
+the sum of its elements; the one-element tuple `(T,)` counts one more than `T`;
+`[T;n]` counts `n` times `T`; `Either<A,B>` counts `A` and `B`; `Option<T>`
+counts one more than `T`. Every wrapper costs a leaf, so nesting cannot multiply
+a reading's work without multiplying the count. `[[u8;256];256]` is at the limit;
+`([[u8;256];256],())`, `([[u8;256];256],)` and `[[u8;256];257]` are over it. A
+type with no brackets is level 1, and any other one more than its deepest part:
+63 one-element tuples around `u8` are 64 levels, 64 of them are over. A reader
+refuses a type over either limit wherever a descriptor writes one, before it
+compares anything with it or reads anything under it, and stops counting once a
+count passes its limit.
+
+A type within these limits is at most 2^25 bits wide (65,536 leaves of 512
+bits), so a witness node of a wider type is refused. A program's own types are
+handled by their roots and widths and are never written out in full: a structure
+is written as text (`1`, `wN` for the N-bit word up to 2^25 bits, `(A+B)`,
+`(A*B)`) when that text is at most 256 characters and holds no wider word, and
+otherwise as `the type of root <hex>`, the type's Merkle root. Every reader
+writes it alike.
 
 Version 3 contracts hold explicit coins. The holder's choice of confidentiality
 applies to transfers into and out of them.

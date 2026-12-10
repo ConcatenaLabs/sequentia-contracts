@@ -199,7 +199,7 @@ pub fn seal_value(
                     let narrowed = crate::descriptor3::narrow_type(&ty, first).ok_or_else(|| {
                         format!(
                             "leaf {name}: witness {wname}: no type of the grammar has the type the program gives it, {}",
-                            crate::descriptor3::structure_text(first)
+                            crate::descriptor3::structure_brief(first)
                         )
                     })?;
                     w["type"] = narrowed.to_string().into();

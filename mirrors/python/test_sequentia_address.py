@@ -135,6 +135,51 @@ def within(seconds, f):
     return value
 
 
+class Hostile(unittest.TestCase):
+    """docs/descriptor-vectors/hostile.json: each case is answered by
+    run_hostile.py in a child process whose address space is limited to the
+    file's memory limit (RLIMIT_AS) and which is killed at its time limit, so
+    that a blow-up is a failed test and not a stuck or killed run."""
+
+    def test_every_hostile_vector_is_answered_within_its_limits(self):
+        import resource
+        import subprocess
+        import run_hostile
+        v = json.load(open(run_hostile.VECTORS))
+        secs, mb = v["limits"]["seconds"], v["limits"]["memory_mb"]
+
+        def limit():
+            resource.setrlimit(resource.RLIMIT_AS, (mb << 20, mb << 20))
+        runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_hostile.py")
+        for kind in ("types", "programs", "descriptors", "spends", "pruned", "words"):
+            for i, c in enumerate(v[kind]):
+                with self.subTest(kind=kind, case=c.get("name", c.get("log"))):
+                    try:
+                        r = subprocess.run([sys.executable, runner, kind, str(i)], capture_output=True,
+                                           text=True, timeout=secs, preexec_fn=limit)
+                    except subprocess.TimeoutExpired:
+                        self.fail("no answer within %d s" % secs)
+                    lines = [x for x in r.stdout.splitlines() if x.startswith("HOSTILE-ANSWER ")]
+                    self.assertTrue(lines, "no answer (exit %d): over %d MB? %s" % (r.returncode, mb, r.stderr[-300:]))
+                    got = json.loads(lines[0][len("HOSTILE-ANSWER "):])
+                    self.assertTrue(run_hostile.agrees(got, run_hostile.expected(kind, c)), got)
+
+
+class SharedTypes(unittest.TestCase):
+    """A type shared at every level is never walked as a tree: comparing two
+    such types visits each pair of parts once, and a part of no width is
+    skipped without descending. Here, 2^40 units against the 2^40-bit word."""
+
+    def test_a_shared_type_is_compared_and_skipped_in_time(self):
+        def doubled(t):
+            for _ in range(40):
+                t = ss.ty("*", t, t)
+            return t
+        units, word = doubled(ss.UNIT), doubled(ss.ty("+", ss.UNIT, ss.UNIT))
+        self.assertTrue(within(5, lambda: sa.narrows(units, word)))
+        self.assertEqual(within(5, lambda: sa.read_under(sa.parse_type("()"), units, [], 0)), (None, 0))
+
+
 class Refusals(unittest.TestCase):
     def test_every_refusal(self):
         cases = json.loads(read(os.path.join(FIXTURES, "refusals.json")))["cases"]

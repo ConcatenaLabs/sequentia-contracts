@@ -724,8 +724,9 @@ def parse_type(s):
             raise bad()
 
     def ty(depth):
-        if depth > 64:
-            raise bad()
+        if depth > MAX_TYPE_LEVELS:
+            raise ValueError("type %r has more than %d levels, over the limit of %d"
+                             % (s, MAX_TYPE_LEVELS, MAX_TYPE_LEVELS))
         for lit, n in _WORDS:
             if eat(lit):
                 return ("word", n)
@@ -767,7 +768,7 @@ def parse_type(s):
             expect(")")
             return ("tuple", items)
         raise bad()
-    t = ty(0)
+    t = ty(1)
     if pos[0] != len(s):
         raise bad()
     if leaf_count(t) > MAX_TYPE_LEAVES:
@@ -776,15 +777,22 @@ def parse_type(s):
 
 
 MAX_TYPE_LEAVES = 65536
+# The most levels a written type may have: a type with no brackets is level
+# 1, any other one more than its deepest part.
+MAX_TYPE_LEVELS = 64
 
 
 def leaf_count(t):
     """A type's leaf count: 1 for a word, bool, Pubkey, Signature and (); the
-    sum of its elements' for a tuple; n times its element's for [T; n]; both
-    arms' for Either; one more than its arm's for Option. The count stops at
-    one past MAX_TYPE_LEAVES."""
+    sum of its elements' for a tuple of two or more; one more than its
+    element's for the one-element tuple (T,); n times its element's for
+    [T; n]; both arms' for Either; one more than its arm's for Option. Every
+    wrapper costs a leaf, so nesting cannot multiply a reading's work without
+    multiplying the count. The count stops at one past MAX_TYPE_LEAVES."""
     over = MAX_TYPE_LEAVES + 1
     k = t[0]
+    if k == "tuple" and len(t[1]) == 1:
+        return min(1 + leaf_count(t[1][0]), over)
     if k == "tuple":
         n = 0
         for x in t[1]:
@@ -818,9 +826,15 @@ def type_text(t):
     return "[%s;%d]" % (type_text(t[1]), t[2])
 
 
-def structure(t):
-    """The type's structure, as sequentia_simplicity's types."""
+def structure(t, memo=None):
+    """The type's structure, as sequentia_simplicity's types. With memo, a
+    dict, each written node's structure is computed once (keyed by the node's
+    identity, the node kept beside it)."""
     S = _simplicity()
+    if memo is not None:
+        hit = memo.get(id(t))
+        if hit is not None and hit[0] is t:
+            return hit[1]
 
     def fold(items):
         if len(items) == 1:
@@ -833,21 +847,24 @@ def structure(t):
         return S.ty("*", fold(items[:h]), fold(items[h:]))
     k = t[0]
     if k == "word":
-        return S.word_type(t[1])
-    if k == "bool":
-        return S.ty("+", S.UNIT, S.UNIT)
-    if k == "Pubkey":
-        return S.word_type(256)
-    if k == "Signature":
-        return S.word_type(512)
-    if k == "tuple":
-        return S.UNIT if not t[1] else fold([structure(x) for x in t[1]])
-    if k == "either":
-        return S.ty("+", structure(t[1]), structure(t[2]))
-    if k == "option":
-        return S.ty("+", S.UNIT, structure(t[1]))
-    one = structure(t[1])
-    return fold([one] * t[2])
+        r = S.word_type(t[1])
+    elif k == "bool":
+        r = S.ty("+", S.UNIT, S.UNIT)
+    elif k == "Pubkey":
+        r = S.word_type(256)
+    elif k == "Signature":
+        r = S.word_type(512)
+    elif k == "tuple":
+        r = S.UNIT if not t[1] else fold([structure(x, memo) for x in t[1]])
+    elif k == "either":
+        r = S.ty("+", structure(t[1], memo), structure(t[2], memo))
+    elif k == "option":
+        r = S.ty("+", S.UNIT, structure(t[1], memo))
+    else:
+        r = fold([structure(t[1], memo)] * t[2])
+    if memo is not None:
+        memo[id(t)] = (t, r)
+    return r
 
 
 def value_bits(t, v):
@@ -1516,11 +1533,12 @@ def _walk(S, leaf, witness, program):
     for k in sorted(reached):
         name = leaf["witness_nodes"][k]
         ty = parse_type(declared[name]["type"])
+        memo = {}
         for node in reached[k]:
-            if not narrows(node.target, structure(ty)):
+            if not narrows(node.target, structure(ty, memo)):
                 raise ValueError("witness %s is of type %s in the spend, which does not narrow the structure of %s"
                                  % (name, S.structure_brief(node.target), declared[name]["type"]))
-            v, at = read_under(ty, node.target, node.value, 0)
+            v, at = read_under(ty, node.target, node.value, 0, memo)
             if at != len(node.value):
                 raise ValueError("witness %s's value is not of its type's width" % name)
             if name in out:
@@ -1608,13 +1626,19 @@ def _skip(s, bits, at):
     return at
 
 
-def read_under(t, s, bits, at):
+_UNIT_TY = ("tuple", [])
+
+
+def read_under(t, s, bits, at, memo=None):
     """Reads a value of declared type t from bits of the spend's type s, which
     narrows t: (value, next position). A part unit in the declaration is
     skipped and reads as None; a part unit in the spend only reads as ABSENT;
-    a word that is not whole in the spend reads as ABSENT."""
+    a word that is not whole in the spend reads as ABSENT. Each written node's
+    structure is computed once per reading."""
     S = _simplicity()
-    ts = structure(t)
+    if memo is None:
+        memo = {}
+    ts = structure(t, memo)
     if ts is S.UNIT:
         return None, _skip(s, bits, at)
     if s is S.UNIT:
@@ -1635,29 +1659,29 @@ def read_under(t, s, bits, at):
             raise ValueError("the bits run out")
         b = bits[at]
         at += 1
-        unit = ("tuple", [])
+        unit = _UNIT_TY
         left, right = {"bool": (unit, unit), "either": (t[1], t[2]) if k == "either" else None,
                        "option": (unit, t[1]) if k == "option" else None}[k]
-        v, at = read_under(right if b else left, s[2] if b else s[1], bits, at)
+        v, at = read_under(right if b else left, s[2] if b else s[1], bits, at, memo)
         if k == "bool":
             return b == 1, at
         if k == "option":
             return ({"some": v} if b else {"none": None}), at
         return ({"right": v} if b else {"left": v}), at
     items = t[1] if k == "tuple" else [t[1]] * t[2]
-    vs, at = _read_fold(items, s, bits, at)
+    vs, at = _read_fold(items, s, bits, at, memo)
     return vs, at
 
 
-def _read_fold(items, s, bits, at):
+def _read_fold(items, s, bits, at, memo):
     S = _simplicity()
     if len(items) == 1:
-        v, at = read_under(items[0], s, bits, at)
+        v, at = read_under(items[0], s, bits, at, memo)
         return [v], at
     if s is S.UNIT:
         out = []
         for it in items:
-            v, at = read_under(it, s, bits, at)
+            v, at = read_under(it, s, bits, at, memo)
             out.append(v)
         return out, at
     if s[0] != "*":
@@ -1667,8 +1691,8 @@ def _read_fold(items, s, bits, at):
     while p < n:
         p *= 2
     h = n - p // 2
-    a, at = _read_fold(items[:h], s[1], bits, at)
-    b, at = _read_fold(items[h:], s[2], bits, at)
+    a, at = _read_fold(items[:h], s[1], bits, at, memo)
+    b, at = _read_fold(items[h:], s[2], bits, at, memo)
     return a + b, at
 
 

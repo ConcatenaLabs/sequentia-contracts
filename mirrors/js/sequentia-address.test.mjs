@@ -428,3 +428,37 @@ test('version 3: continues', () => {
     else assert.deepEqual(got, c.next, c.name);
   }
 });
+
+// docs/descriptor-vectors/hostile.json: each case is answered by
+// run-hostile.mjs in a child process under the shell's `ulimit -v` (the
+// file's memory limit) and killed at its time limit, so that a blow-up is a
+// failed test and not a stuck or killed run.
+test('every hostile vector is answered within its limits', async () => {
+  const H = await import('./run-hostile.mjs');
+  const v = JSON.parse(read(H.VECTORS));
+  const runner = join(root, 'mirrors', 'js', 'run-hostile.mjs');
+  for (const kind of ['types', 'programs', 'descriptors', 'spends', 'pruned', 'words']) {
+    v[kind].forEach((c, i) => {
+      const name = `${kind} ${c.name ?? `log ${c.log}`}`;
+      const r = spawnSync('sh', ['-c', `ulimit -v ${v.limits.memory_mb * 1024} && exec "$0" "$@"`, process.execPath, runner, kind, String(i)],
+        { encoding: 'utf8', timeout: v.limits.seconds * 1000, maxBuffer: 1 << 24 });
+      assert.ok(!r.error, `${name}: no answer within ${v.limits.seconds} s`);
+      const line = r.stdout.split('\n').find((l) => l.startsWith('HOSTILE-ANSWER '));
+      assert.ok(line, `${name}: no answer (exit ${r.status}): over ${v.limits.memory_mb} MB? ${r.stderr.slice(-300)}`);
+      const got = JSON.parse(line.slice('HOSTILE-ANSWER '.length));
+      assert.ok(H.agrees(got, H.expected(kind, c)), `${name}: ${JSON.stringify(got)}`);
+    });
+  }
+});
+
+// A type shared at every level is never walked as a tree: comparing two such
+// types visits each pair of parts once, and a part of no width is skipped
+// without descending. Here, 2^40 units against the 2^40-bit word.
+test('a shared type is compared and skipped in time', () => {
+  const got = within(5000, 'narrows and read under', `
+    const doubled = (t) => { for (let i = 0; i < 40; i++) t = S.ty('*', t, t); return t; };
+    const units = doubled(S.UNIT);
+    const word = doubled(S.ty('+', S.UNIT, S.UNIT));
+    return [A.narrows(units, word), A.readUnder(A.parseType('()'), units, [], 0)];`, null);
+  assert.deepEqual(got, [true, [null, 0]]);
+});

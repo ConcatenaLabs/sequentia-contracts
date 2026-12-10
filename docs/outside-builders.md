@@ -111,6 +111,8 @@ Sealing writes, for each Simplicity leaf, what a reader checks. A builder can us
    `spender`, `signature:sig_all_hash:P` or
    `signature:sig_all_hash:spender:K`), and optionally a `role` and a `label`.
    A written type has at most 65,536 leaves, counted through arrays and tuples
+   (a one-element tuple counting one more than its element), and at most 64
+   levels; a witness node's type is at most 2^25 bits wide
    (`docs/descriptor.md`, Limits).
 5. `max_cost_wu` is the cost bound of the cost program, in milli weight units,
    divided by 1,000 and rounded up: mark each node that cannot succeed (a `fail`,

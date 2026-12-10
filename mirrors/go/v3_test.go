@@ -342,3 +342,32 @@ func TestContinues(t *testing.T) {
 		}
 	}
 }
+
+// A type shared at every level is never walked as a tree: comparing two such
+// types visits each pair of parts once, and a part of no width is skipped
+// without descending. Here, 2^40 units against the 2^40-bit word.
+func TestASharedTypeIsComparedAndSkippedInTime(t *testing.T) {
+	doubled := func(s *sType) *sType {
+		for i := 0; i < 40; i++ {
+			s = internType('*', s, s)
+		}
+		return s
+	}
+	units, word := doubled(unitType), doubled(internType('+', unitType, unitType))
+	if !within(t, 5*time.Second, "narrows", func() bool { return narrows(units, word) }) {
+		t.Error("2^40 units do not narrow the 2^40-bit word")
+	}
+	unit, _ := ParseType("()")
+	type read struct {
+		v   any
+		at  int
+		err error
+	}
+	r := within(t, 5*time.Second, "readUnder", func() read {
+		v, at, err := readUnder(unit, units, nil, 0)
+		return read{v, at, err}
+	})
+	if r.v != nil || r.at != 0 || r.err != nil {
+		t.Errorf("%v %d %v", r.v, r.at, r.err)
+	}
+}

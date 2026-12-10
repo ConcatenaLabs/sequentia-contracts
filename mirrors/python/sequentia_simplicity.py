@@ -124,17 +124,31 @@ _text_memo = {}
 _is_word_memo = {}
 
 
-def word_bits(t):
-    """N when the type is the N-bit word, else None."""
-    if id(t) not in _is_word_memo:
+# The widest word a reader recognises: 2^25 bits, the widest a written type
+# can be. A wider word is written by its type root.
+MAX_WORD_LOG = 25
+# The widest a witness node's type may be: 65,536 leaves of 512 bits.
+MAX_WITNESS_BITS = 1 << 25
+_word_log_memo = {}
+
+
+def word_log(t):
+    """log2 of the word the type is, of any width, else None."""
+    if id(t) not in _word_log_memo:
         n = None
         if t[0] == "+" and t[1] is UNIT and t[2] is UNIT:
-            n = 1
+            n = 0
         elif t[0] == "*" and t[1] is t[2]:
-            m = word_bits(t[1])
-            n = 2 * m if m else None
-        _is_word_memo[id(t)] = n
-    return _is_word_memo[id(t)]
+            m = word_log(t[1])
+            n = None if m is None else m + 1
+        _word_log_memo[id(t)] = n
+    return _word_log_memo[id(t)]
+
+
+def word_bits(t):
+    """N when the type is the N-bit word and N is at most 2^25, else None."""
+    n = word_log(t)
+    return 1 << n if n is not None and n <= MAX_WORD_LOG else None
 
 
 def structure_text(t):
@@ -155,6 +169,7 @@ def structure_text(t):
 
 _text_len_memo = {}
 BRIEF = 256
+_LONG = 1 << 40
 
 
 def _text_len(t):
@@ -162,17 +177,18 @@ def _text_len(t):
     if n is None:
         if t is UNIT:
             n = 1
-        elif word_bits(t):
-            n = 1 + len(str(word_bits(t)))
+        elif word_log(t) is not None:
+            n = 1 + len(str(word_bits(t))) if word_bits(t) else _LONG
         else:
-            n = 3 + _text_len(t[1]) + _text_len(t[2])
+            n = min(3 + _text_len(t[1]) + _text_len(t[2]), _LONG)
         _text_len_memo[id(t)] = n
     return n
 
 
 def structure_brief(t):
-    """A type for a message: its structure text when that is at most 256
-    characters, else its root, so that no message outgrows its input."""
+    """A type for a message or a vector: its structure text when that is at
+    most 256 characters and holds no word wider than 2^25 bits, else its
+    root. A type is never expanded to find out."""
     if _text_len(t) <= BRIEF:
         return structure_text(t)
     return "the type of root %s" % type_root(t).hex()
@@ -420,6 +436,10 @@ def decode(program, witness=None):
     for n in nodes:
         n.cmr = _cmr(n, nodes)
     _infer(nodes)
+    for i, n in enumerate(witness_nodes(nodes)):
+        if bit_width(n.target) > MAX_WITNESS_BITS:
+            raise DecodeError("witness node %d is wider than %d bits, over the limit of %d"
+                              % (i, MAX_WITNESS_BITS, MAX_WITNESS_BITS))
     if witness is not None:
         wbits = Bits(witness)
         for n in nodes:
