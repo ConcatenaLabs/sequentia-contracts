@@ -266,7 +266,7 @@
         "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
       },
       "reads": {
-        "fails": "the pruned program does not decode: bitstream ended early"
+        "fails": "the pruned program does not decode: the program does not decode: bitstream ended early"
       },
       "slots": {
         "COUNT": "00000029"
@@ -342,7 +342,7 @@
         "OWNER": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
       },
       "reads": {
-        "fails": "the pruned program does not decode: bitstream had trailing bytes 0x00..."
+        "fails": "the pruned program does not decode: the witness data has bytes left over"
       },
       "slots": {
         "COUNT": "00000029"

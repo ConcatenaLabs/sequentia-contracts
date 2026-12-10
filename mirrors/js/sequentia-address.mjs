@@ -342,6 +342,10 @@ export function checkModel(m) {
 // template, a template hash that does not match, or a tree, parameter, slot or
 // path that breaks a rule of the specification.
 export function checkDescriptor(d) {
+  return S.reading(() => checkDescriptor_(d));
+}
+
+function checkDescriptor_(d) {
   checkNumbers(d, 'descriptor');
   const version = isObject(d) ? d.descriptor : undefined;
   if (version !== 1 && version !== 2 && version !== 3) throw new Error(`descriptor version ${version} is not 1, 2 or 3`);
@@ -730,13 +734,36 @@ export const FORMS = ['key-alone-tapscript', 'key-alone-simplicity', 'lock-time-
 const WORDS = [['u256', 256], ['u128', 128], ['u64', 64], ['u32', 32], ['u16', 16], ['u8', 8], ['u4', 4], ['u2', 2], ['u1', 1]];
 
 // A witness type of the grammar; no whitespace anywhere.
+// One step, and one level of a recursive walk over a written type on the
+// reading's depth gauge (64 levels at most). A written type is at most 64
+// levels (refused at parsing); each level costs a call or two (a walk, and a
+// fold over at most log2(1024) halves), far within the call stack.
+const level = (f) => {
+  S.step();
+  return S.deeper('written', f);
+};
+
+// Whether a written type holds parts: a level of a walk over it. A leaf's
+// level is the walk that reads or writes its value.
+const isContainer = (t) => ['either', 'option', 'array'].includes(t.k) || (t.k === 'tuple' && t.items.length > 0);
+const levelOf = (t, f) => {
+  if (isContainer(t)) return level(f);
+  S.step();
+  return f();
+};
+
 export function parseType(s) {
+  return S.reading(() => parseType_(s));
+}
+
+function parseType_(s) {
   let pos = 0;
   const bad = () => new Error(`type ${JSON.stringify(s)} is not in the grammar`);
   const eat = (lit) => { if (s.startsWith(lit, pos)) { pos += lit.length; return true; } return false; };
   const expect = (lit) => { if (!eat(lit)) throw bad(); };
-  const type = (depth) => {
-    if (depth > MAX_TYPE_LEVELS) {
+  const type = (depth) => level(() => type_(depth));
+  const type_ = (depth) => {
+    if (depth > MAX_TYPE_LEVELS && S.limitOn('levels')) {
       throw new Error(`type ${JSON.stringify(s)} has more than ${MAX_TYPE_LEVELS} levels, over the limit of ${MAX_TYPE_LEVELS}`);
     }
     for (const [lit, n] of WORDS) if (eat(lit)) return { k: 'word', n };
@@ -770,7 +797,7 @@ export function parseType(s) {
   };
   const t = type(1);
   if (pos !== s.length) throw bad();
-  if (leafCount(t) > MAX_TYPE_LEAVES) {
+  if (leafCount(t) > MAX_TYPE_LEAVES && S.limitOn('leaves')) {
     throw new Error(`type ${JSON.stringify(s)} has more than ${MAX_TYPE_LEAVES} leaves, over the limit of ${MAX_TYPE_LEAVES}`);
   }
   return t;
@@ -788,7 +815,11 @@ export const MAX_TYPE_LEVELS = 64;
 // so nesting cannot multiply a reading's work without multiplying the count.
 // The count stops at one past MAX_TYPE_LEAVES.
 export function leafCount(t) {
-  const over = MAX_TYPE_LEAVES + 1;
+  return level(() => leafCount_(t));
+}
+
+function leafCount_(t) {
+  const over = S.limitOn('leaves') ? MAX_TYPE_LEAVES + 1 : 2 ** 52;
   switch (t.k) {
     case 'tuple': {
       if (t.items.length === 0) return 1;
@@ -805,6 +836,10 @@ export function leafCount(t) {
 }
 
 export function typeText(t) {
+  return level(() => typeText_(t));
+}
+
+function typeText_(t) {
   switch (t.k) {
     case 'word': return `u${t.n}`;
     case 'bool': case 'Pubkey': case 'Signature': return t.k;
@@ -822,6 +857,10 @@ export function typeText(t) {
 // With memo, a Map, each written node's structure is computed once.
 export function structure(t, memo = null) {
   if (memo && memo.has(t)) return memo.get(t);
+  return levelOf(t, () => structure_(t, memo));
+}
+
+function structure_(t, memo) {
   const fold = (items) => {
     if (items.length === 1) return items[0];
     let p = 1;
@@ -850,7 +889,8 @@ const sameType = (a, b) => typeText(a) === typeText(b);
 export function valueBits(t, v) {
   const out = [];
   const bad = () => new Error(`${JSON.stringify(v)} is not a value of type ${typeText(t)}`);
-  const put = (t, x) => {
+  const put = (t, x) => level(() => put_(t, x));
+  const put_ = (t, x) => {
     if (t.k === 'word' && t.n <= 4) {
       if (!Number.isSafeInteger(x) || x < 0 || x >= 2 ** t.n) throw bad();
       for (let i = t.n - 1; i >= 0; i--) out.push((x >> i) & 1);
@@ -896,7 +936,8 @@ export function bitsValue(t, bits, at = 0) {
     for (let i = 0; i < b.length; i += 8) out.push(b.slice(i, i + 8).reduce((a, x) => (a << 1) | x, 0));
     return hex(Uint8Array.from(out));
   };
-  const get = (t) => {
+  const get = (t) => level(() => get_(t));
+  const get_ = (t) => {
     switch (t.k) {
       case 'word': return t.n <= 4 ? take(t.n).reduce((a, x) => (a << 1) | x, 0) : toHex(take(t.n));
       case 'Pubkey': return toHex(take(256));
@@ -1080,6 +1121,10 @@ function step(t, c) {
 const CONSTRUCTORS = { either: ['left', 'right'], option: ['none', 'some'], bool: ['false', 'true'] };
 
 function partitions(t, prefixes) {
+  return level(() => partitions_(t, prefixes));
+}
+
+function partitions_(t, prefixes) {
   if (prefixes.some((p) => p.length === 0)) return prefixes.length === 1;
   const cs = CONSTRUCTORS[t.k];
   if (!cs) return false;
@@ -1233,9 +1278,21 @@ function checkProgram(leaf) {
     throw new Error(`witness_nodes lists ${leaf.witness_nodes.length} names, the program has ${wnodes.length} witness nodes`);
   }
   const declared = new Map(leaf.witness.map((w) => [w.name, w]));
+  const written = new Map();
+  let total = 0;
   leaf.witness_nodes.forEach((n, i) => {
     if (!declared.has(n)) throw new Error(`witness_nodes[${i}] names ${n}, which is no declared witness`);
-    const want = structure(parseType(declared.get(n).type));
+    if (!written.has(n)) {
+      const t = parseType(declared.get(n).type);
+      written.set(n, [t, leafCount(t)]);
+    }
+    total += written.get(n)[1];
+    if (total > MAX_TYPE_LEAVES && S.limitOn('nodes')) {
+      throw new Error(`the leaf's witness nodes have more than ${MAX_TYPE_LEAVES} leaves in all, over the limit of ${MAX_TYPE_LEAVES}`);
+    }
+  });
+  leaf.witness_nodes.forEach((n, i) => {
+    const want = structure(written.get(n)[0]);
     if (want !== wnodes[i].target) {
       throw new Error(`witness node ${i} (${n}) is of type ${S.structureBrief(wnodes[i].target)}, not the structure of ${declared.get(n).type}`);
     }
@@ -1378,9 +1435,19 @@ export function annexFor(items, costWu) {
   throw new Error(`a cost of ${costWu} weight units needs an annex longer than ${MAX_ANNEX} bytes`);
 }
 
+// A spend's pruned program's cost bound, from its types alone; its witness
+// data is then read, and must be the program's.
 export function prunedCost(witness, program) {
   try {
-    return S.costMilli(S.decode(program, witness));
+    return S.reading(() => {
+      if (program.length > MAX_PROGRAM_BYTES) {
+        throw new S.DecodeError(`the program is ${program.length} bytes, more than the limit of ${MAX_PROGRAM_BYTES}`);
+      }
+      const nodes = S.decode(program, null, true);
+      const cost = S.costMilli(nodes);
+      S.readWitness(nodes, witness);
+      return cost;
+    });
   } catch (e) {
     if (e instanceof S.DecodeError) throw new Error(`the pruned program does not decode: ${e.message}`);
     throw e;
@@ -1391,6 +1458,10 @@ export function prunedCost(witness, program) {
 // root, control block (bytes), then an annex if any. Returns [leaf name,
 // values of the witnesses the spend reached].
 export function walkStack(d, params, slots, stack) {
+  return S.reading(() => walkStack_(d, params, slots, stack));
+}
+
+function walkStack_(d, params, slots, stack) {
   if (!(stack.length === 4 || (stack.length === 5 && stack[4][0] === 0x50))) {
     throw new Error("the spend's stack is not a Simplicity spend's");
   }
@@ -1405,27 +1476,50 @@ export function walkStack(d, params, slots, stack) {
   throw new Error("the spend's leaf is not a Simplicity leaf of the instance");
 }
 
+// Cheap checks first: the pruned program is decoded without its witness
+// data, its root compared with the leaf's, its positions walked against the
+// template's and each reached witness node's type checked against the written
+// one, all before a single value is read.
 function walk3(leaf, witness, program) {
+  const undecodable = (e) => {
+    if (e instanceof S.DecodeError) return new Error(`the pruned program does not decode: ${e.message}`);
+    return e;
+  };
+  if (program.length > MAX_PROGRAM_BYTES) {
+    throw new Error(`the pruned program does not decode: the program is ${program.length} bytes, more than the limit of ${MAX_PROGRAM_BYTES}`);
+  }
   const template = S.decode(leaf.program);
   let pruned;
   try {
-    pruned = S.decode(program, witness);
+    pruned = S.decode(program, null, true);
   } catch (e) {
-    if (e instanceof S.DecodeError) throw new Error(`the pruned program does not decode: ${e.message}`);
-    throw e;
+    throw undecodable(e);
   }
   if (S.root(pruned) !== leaf.cmr) throw new Error(`the pruned program's root is ${S.root(pruned)}, not the leaf's cmr ${leaf.cmr}`);
   const reached = S.walk(template, pruned);
   const declared = new Map(leaf.witness.map((w) => [w.name, w]));
-  const out = {};
-  for (const k of [...reached.keys()].sort((a, b) => a - b)) {
+  const written = new Map();
+  const keys = [...reached.keys()].sort((a, b) => a - b);
+  for (const k of keys) {
     const name = leaf.witness_nodes[k];
-    const ty = parseType(declared.get(name).type);
-    const memo = new Map();
+    if (!written.has(name)) written.set(name, [parseType(declared.get(name).type), new Map()]);
+    const [ty, memo] = written.get(name);
     for (const node of reached.get(k)) {
       if (!narrows(node.target, structure(ty, memo))) {
         throw new Error(`witness ${name} is of type ${S.structureBrief(node.target)} in the spend, which does not narrow the structure of ${declared.get(name).type}`);
       }
+    }
+  }
+  try {
+    S.readWitness(pruned, witness);
+  } catch (e) {
+    throw undecodable(e);
+  }
+  const out = {};
+  for (const k of keys) {
+    const name = leaf.witness_nodes[k];
+    const [ty, memo] = written.get(name);
+    for (const node of reached.get(k)) {
       const [v, at] = readUnder(ty, node.target, node.value, 0, memo);
       if (at !== node.value.length) throw new Error(`witness ${name}'s value is not of its type's width`);
       if (own(out, name)) {
@@ -1470,6 +1564,7 @@ export function narrows(s, t) {
   const seen = new Map();
   const stack = [[s, t]];
   while (stack.length) {
+    S.step();
     const [a, b] = stack.pop();
     if (a === b || a === S.UNIT || b === S.UNIT) continue;
     if (!seen.has(a)) seen.set(a, new Set());
@@ -1481,16 +1576,21 @@ export function narrows(s, t) {
   return true;
 }
 
+// Skips a value of the spend's type s, as the decoder reads one: a part of no
+// width is never visited, and a product with a side of no width is passed as
+// its other side, so every node visited reads a bit or splits into two parts
+// that both hold bits.
 function skip(s, bits, at) {
   const stack = [s];
   while (stack.length) {
-    const x = stack.pop();
-    if (S.bitWidth(x) === 0) continue; // a part of no width holds no bits, however large
+    S.step();
+    const x = stack.pop().skip;
+    if (x === null) continue;
     if (x.k === '+') {
       if (at >= bits.length) throw new Error('the bits run out');
       const b = bits[at++];
       stack.push(b ? x.b : x.a);
-    } else if (x.k === '*') stack.push(x.b, x.a);
+    } else stack.push(x.b, x.a);
   }
   return at;
 }
@@ -1503,6 +1603,19 @@ const UNIT_TY = { k: 'tuple', items: [] };
 
 // Each written node's structure is computed once per reading (memo).
 export function readUnder(t, s, bits, at, memo = new Map()) {
+  return S.reading(() => {
+    // The structure first, so the walks below find it and do not count a
+    // level twice.
+    structure(t, memo);
+    return readUnderLevel(t, s, bits, at, memo);
+  });
+}
+
+function readUnderLevel(t, s, bits, at, memo) {
+  return levelOf(t, () => readUnder_(t, s, bits, at, memo));
+}
+
+function readUnder_(t, s, bits, at, memo) {
   const ts = structure(t, memo);
   if (ts === S.UNIT) return [null, skip(s, bits, at)];
   if (s === S.UNIT) return [absent(), at];
@@ -1520,7 +1633,7 @@ export function readUnder(t, s, bits, at, memo = new Map()) {
     const b = bits[at++];
     const unit = UNIT_TY;
     const [left, right] = t.k === 'bool' ? [unit, unit] : t.k === 'either' ? [t.a, t.b] : [unit, t.a];
-    const [v, next] = readUnder(b ? right : left, b ? s.b : s.a, bits, at, memo);
+    const [v, next] = readUnderLevel(b ? right : left, b ? s.b : s.a, bits, at, memo);
     if (t.k === 'bool') return [b === 1, next];
     if (t.k === 'option') return [b ? { some: v } : { none: null }, next];
     return [b ? { right: v } : { left: v }, next];
@@ -1531,13 +1644,13 @@ export function readUnder(t, s, bits, at, memo = new Map()) {
 
 function readFold(items, s, bits, at, memo) {
   if (items.length === 1) {
-    const [v, next] = readUnder(items[0], s, bits, at, memo);
+    const [v, next] = readUnderLevel(items[0], s, bits, at, memo);
     return [[v], next];
   }
   if (s === S.UNIT) {
     const out = [];
     for (const it of items) {
-      const [v, next] = readUnder(it, s, bits, at, memo);
+      const [v, next] = readUnderLevel(it, s, bits, at, memo);
       out.push(v);
       at = next;
     }
@@ -1564,6 +1677,10 @@ function matches(v, branch) {
 
 // Follows a spend: {output, slots} or {unknown: reason}.
 export function followStack(d, params, slots, stack, outputs) {
+  return S.reading(() => followStack_(d, params, slots, stack, outputs));
+}
+
+function followStack_(d, params, slots, stack, outputs) {
   let leaf;
   let reading;
   try {

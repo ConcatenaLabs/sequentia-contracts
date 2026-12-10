@@ -141,28 +141,104 @@ class Hostile(unittest.TestCase):
     file's memory limit (RLIMIT_AS) and which is killed at its time limit, so
     that a blow-up is a failed test and not a stuck or killed run."""
 
-    def test_every_hostile_vector_is_answered_within_its_limits(self):
+    def run_case(self, kind, i, off=None):
+        """A case answered in a child process under the file's limits: the
+        answer, and the most steps its readings took. A case names its own
+        seconds for a reader whose code is not optimized, as this one is not
+        (seconds_unoptimized), where it is one of the largest honest
+        readings; a case run with a limit off has OFF_SECONDS."""
         import resource
         import subprocess
         import run_hostile
         v = json.load(open(run_hostile.VECTORS))
         secs, mb = v["limits"]["seconds"], v["limits"]["memory_mb"]
+        secs = OFF_SECONDS if off else v[kind][i].get("seconds_unoptimized", secs)
 
         def limit():
             resource.setrlimit(resource.RLIMIT_AS, (mb << 20, mb << 20))
         runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_hostile.py")
+        try:
+            r = subprocess.run([sys.executable, runner, kind, str(i)] + ([off] if off else []),
+                               capture_output=True, text=True, timeout=secs, preexec_fn=limit)
+        except subprocess.TimeoutExpired:
+            self.fail("%s %d: no answer within %d s" % (kind, i, secs))
+        answers = [x for x in r.stdout.splitlines() if x.startswith("HOSTILE-ANSWER ")]
+        steps = [x for x in r.stdout.splitlines() if x.startswith("HOSTILE-STEPS ")]
+        self.assertTrue(answers, "%s %d: no answer (exit %d): over %d MB? %s" % (kind, i, r.returncode, mb, r.stderr[-300:]))
+        return json.loads(answers[0][len("HOSTILE-ANSWER "):]), int(steps[0].split()[1])
+
+    def test_every_hostile_vector_is_answered_within_its_limits(self):
+        import run_hostile
+        v = json.load(open(run_hostile.VECTORS))
+        most = 0
         for kind in ("types", "programs", "descriptors", "spends", "pruned", "words"):
             for i, c in enumerate(v[kind]):
                 with self.subTest(kind=kind, case=c.get("name", c.get("log"))):
-                    try:
-                        r = subprocess.run([sys.executable, runner, kind, str(i)], capture_output=True,
-                                           text=True, timeout=secs, preexec_fn=limit)
-                    except subprocess.TimeoutExpired:
-                        self.fail("no answer within %d s" % secs)
-                    lines = [x for x in r.stdout.splitlines() if x.startswith("HOSTILE-ANSWER ")]
-                    self.assertTrue(lines, "no answer (exit %d): over %d MB? %s" % (r.returncode, mb, r.stderr[-300:]))
-                    got = json.loads(lines[0][len("HOSTILE-ANSWER "):])
-                    self.assertTrue(run_hostile.agrees(got, run_hostile.expected(kind, c)), got)
+                    got, steps = self.run_case(kind, i)
+                    want = run_hostile.expected(kind, c)
+                    self.assertTrue(run_hostile.agrees(got, want), got)
+                    if not run_hostile.over_a_limit(want):
+                        most = max(most, steps)
+        print("\nmost steps of a vector within the stated limits: %d; budget %d" % (most, ss.STEP_BUDGET))
+        self.assertLessEqual(4 * most, ss.STEP_BUDGET)
+
+    def test_each_limit_switched_off_is_held_by_the_budget_or_the_gauge(self):
+        """With one stated limit switched off, its vector is still answered
+        in bounded time and memory: refused by the step budget or the depth
+        gauge, or read, nothing in this reader growing past them."""
+        import run_hostile
+        v = json.load(open(run_hostile.VECTORS))
+        for kind in ("types", "programs", "spends"):
+            for i, c in enumerate(v[kind]):
+                if "limit" not in c:
+                    continue
+                with self.subTest(kind=kind, case=c["name"], off=c["limit"]):
+                    got, steps = self.run_case(kind, i, c["limit"])
+                    held = HELD[c["limit"]]
+                    if held:
+                        message = got.get("refused", "") + got.get("fails", "")
+                        self.assertTrue(held in message or (c["limit"] in READ_OR_HELD and "leaf" in got), got)
+                    print("\n%s off, %s: %s" % (c["limit"], c["name"], json.dumps(got)[:160]))
+
+
+# The seconds a case run with a stated limit off is given in this reader:
+# the step budget stops a runaway only after as many steps as four of the
+# largest honest readings take.
+OFF_SECONDS = 300
+
+# What stops each limit's vector in this reader when the limit is off: the
+# step budget, the depth gauge, or nothing at all (None: it is read in
+# bounded time, nothing growing with what the limit bounds).
+# A case whose reading is bounded by its witness bits may also be read
+# whole with these limits off; the time and memory of the child process
+# are the bound.
+READ_OR_HELD = ("leaves,nodes",)
+HELD = {
+    "leaves,nodes": "steps, over the limit of",
+    "nodes": "steps, over the limit of",
+    "levels": "levels, over the limit of 64",
+    "depth": None,
+    "width": None,
+}
+
+
+class Sha256Compression(unittest.TestCase):
+    """The compression every commitment root is built from, against SHA-256
+    itself: a message of one block, padded, hashes to the compression of that
+    block from the standard initial state."""
+
+    def test_the_compression_is_sha256s(self):
+        import hashlib
+        import random
+        import struct
+        iv = struct.pack(">8I", *ss._IV)
+        rng = random.Random(7)
+        messages = [b"", b"abc"] + [bytes(rng.randrange(256) for _ in range(rng.randrange(56))) for _ in range(2000)]
+        for m in messages:
+            block = m + b"\x80" + bytes(55 - len(m)) + struct.pack(">Q", 8 * len(m))
+            self.assertEqual(ss.compress(iv, block), hashlib.sha256(m).digest(), m.hex())
+        self.assertEqual(ss.compress(iv, b"abc\x80" + bytes(52) + struct.pack(">Q", 24)).hex(),
+                         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
 
 
 class SharedTypes(unittest.TestCase):

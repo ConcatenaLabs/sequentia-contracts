@@ -1,6 +1,8 @@
 // Answers one case of the hostile vectors (docs/descriptor-vectors/hostile.json)
-// on one line, as JSON: `node run-hostile.mjs <kind> <index>`. The tests run it
-// in a child process under the file's time and memory limits.
+// on one line, as JSON, and the most steps any of its readings took:
+// `node run-hostile.mjs <kind> <index> [limit]`, where limit names a stated
+// limit to switch off. The tests run it in a child process under the file's
+// time and memory limits.
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
@@ -70,8 +72,13 @@ export function agrees(got, want) {
   return Object.entries(want).every(([k, v]) => JSON.stringify(got[k]) === JSON.stringify(v));
 }
 
+// Whether an answer is a refusal by a stated limit.
+export const overALimit = (want) => ['refused', 'fails'].some((k) => (want[k] ?? '').includes('over the limit'));
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [kind, i] = process.argv.slice(2);
+  const [kind, i, off] = process.argv.slice(2);
+  if (off) off.split(',').forEach((n) => S.LIMITS_OFF.add(n));
   const c = JSON.parse(readFileSync(VECTORS, 'utf8'))[kind][Number(i)];
   console.log(`HOSTILE-ANSWER ${JSON.stringify(answer(kind, c))}`);
+  console.log(`HOSTILE-STEPS ${S.MOST_STEPS.steps}`);
 }

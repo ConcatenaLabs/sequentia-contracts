@@ -520,8 +520,8 @@ This is the node's rule, as an algorithm:
 2. The budget of a stack is `min(4 × size + 50, 4,000,050)` weight units, `size`
    the stack as consensus serializes it: the item count, then each item's length
    and bytes, the annex included.
-3. The cost is the cost bound of the pruned program, in weight units rounded up.
-   It is not `max_cost_wu`.
+3. The cost is the cost bound of the pruned program, from its types alone, in
+   weight units rounded up. It is not `max_cost_wu`.
 4. No annex when the budget of the four items covers the cost.
 5. Otherwise the annex is `0x50` followed by zero bytes, of the smallest length L
    for which the budget of the five items covers the cost. A node relays it only if
@@ -552,8 +552,9 @@ the transaction that spent it:
 
 1. checks the leaf: the spend's control block and root are those of a Simplicity
    leaf of the instance's tree;
-2. decodes the pruned program with its witness data, with the Elements jets, and
-   checks that its commitment root is the leaf's `cmr`;
+2. decodes the pruned program without its witness data, with the Elements jets,
+   refusing it under the same limits as a committed program, and checks that its
+   commitment root is the leaf's `cmr`;
 3. walks the template's program and the pruned program together, from the root.
    At each position the pruned node is either the template's node, the same
    combinator, jet or word, with the same children to walk; or a hidden node whose
@@ -565,7 +566,11 @@ the transaction that spent it:
 5. checks that each reached node's type in the spend **narrows** the structure of
    its name's declared type. A type `s` narrows `t` when `s` equals `t`; or `s` is
    unit, whatever `t` is; or `t` is unit, whatever `s` is; or both are sums, or both
-   products, and each part of `s` narrows the matching part of `t`.
+   products, and each part of `s` narrows the matching part of `t`;
+6. only then reads the witness data: each witness node's value in the order the
+   encoding lists the nodes, a part of no width never visited and a product with a
+   side of no width read as its other side, as the node's library reads it, and
+   checks the program's sharing with those values.
 
 Values are read under the spend's own type. A part that is unit in the spend where
 the declared type is not carries no value, and reads as `{"absent": null}`. A part
@@ -609,16 +614,32 @@ word, and nothing checks it against the program.
 | One program's encoding | 256 KiB |
 | A spend's pruned cost | what a 100,000-byte annex buys |
 | Tree | 128 leaves deep, 300 nesting levels |
-| Witnesses per leaf | 64 |
+| Declared witnesses per leaf | 64 names |
 | Arrays | 1,024 elements |
 | A written type | 65,536 leaves in all, 64 levels |
+| A leaf's witness nodes together | 65,536 leaves of their written types in all |
 | A witness node's type in a program | 2^25 bits wide |
+| Any type of a program's node | 1,024 levels deep |
+| A reading's steps | 4 times the largest honest reading's, in each reader: Rust 14,000,000 (3,277,800), Go 21,000,000 (5,092,975), Python and JavaScript 26,000,000 (6,291,264) |
 | A tapscript `bytes<n>` item | n ≤ 80 |
 
 A reader's work on a descriptor and on a spend is at most in proportion to the
-descriptor's bytes plus the spend's witness bits; the limits above are what make
-that true, and `docs/descriptor-vectors/hostile.json` holds inputs built to break
-it.
+descriptor's bytes plus the spend's witness bits. The limits above bound what a
+reading can be asked to do; each reader also counts its own steps in every
+reading (a program node decoded, a type node visited, a value node read or
+skipped, a written type node parsed) and refuses a reading that passes its step
+budget, and refuses a recursive walk nested past 64 levels of a written type or
+1,024 of a program's type, so a path a limit does not reach is still bounded.
+The largest honest readings (a spend of a program of the most nodes 256 KiB
+holds, and of the largest written value) are vectors, and each reader's budget
+is four times its own count on them. In the Rust reader's release build the
+largest honest reading takes about 3.5 seconds and 420 MB, and a reading stopped
+by the budget with the stated limits switched off about one second and 150 MB.
+`docs/descriptor-vectors/hostile.json` holds inputs built to break the rule.
+
+A leaf may name one declared witness at many witness nodes, and each is read
+under its written type: the written types of all the witness nodes a leaf names
+count 65,536 leaves at most in all.
 
 A type's leaves are counted through arrays and tuples: a word (`u1` to `u256`),
 `bool`, `Pubkey`, `Signature` and `()` count one; a tuple of two or more counts
@@ -634,7 +655,10 @@ compares anything with it or reads anything under it, and stops counting once a
 count passes its limit.
 
 A type within these limits is at most 2^25 bits wide (65,536 leaves of 512
-bits), so a witness node of a wider type is refused. A program's own types are
+bits), so a witness node of a wider type is refused, before its type is compared
+or its cost computed, as is a program any of whose types is more than 1,024
+levels deep (unit is level 1, a sum or a product one more than its deeper part;
+the carried contracts reach 44). A program's own types are
 handled by their roots and widths and are never written out in full: a structure
 is written as text (`1`, `wN` for the N-bit word up to 2^25 bits, `(A+B)`,
 `(A*B)`) when that text is at most 256 characters and holds no wider word, and

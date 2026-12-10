@@ -115,12 +115,17 @@ func init() {
 // length. Nothing walks a type as a tree, which a type shared at every
 // level would make exponential.
 type sType struct {
-	k       byte
-	a, b    *sType
-	id      int
-	width   uint64
-	word    int // the word's bits, when it is a word of at most 2^25 bits
-	wlog    int // log2 of the word it is, of any width, or -1
+	k     byte
+	a, b  *sType
+	id    int
+	width uint64
+	word  int // the word's bits, when it is a word of at most 2^25 bits
+	wlog  int // log2 of the word it is, of any width, or -1
+	depth int // 1 for unit, else one more than its deeper part
+	// skip is the part a value of this type is read as (the library's
+	// typeSkip): nil for a type of no width, the other side for a product
+	// with a side of no width, else the type itself.
+	skip    *sType
 	root    []byte
 	textLen int
 }
@@ -141,7 +146,10 @@ func internType(k byte, a, b *sType) *sType {
 	if t, ok := typeTable[key]; ok {
 		return t
 	}
-	t := &sType{k: k, a: a, b: b, id: len(typeTable), wlog: -1}
+	t := &sType{k: k, a: a, b: b, id: len(typeTable), wlog: -1, depth: 1}
+	if k != '1' {
+		t.depth = 1 + max(a.depth, b.depth)
+	}
 	switch k {
 	case '+':
 		w := a.width
@@ -160,6 +168,16 @@ func internType(k byte, a, b *sType) *sType {
 	}
 	if t.wlog >= 0 && t.wlog <= maxWordLog {
 		t.word = 1 << t.wlog
+	}
+	switch {
+	case t.width == 0:
+		t.skip = nil
+	case k == '*' && a.width == 0:
+		t.skip = b.skip
+	case k == '*' && b.width == 0:
+		t.skip = a.skip
+	default:
+		t.skip = t
 	}
 	t.root, t.textLen = typeIV["unit"], 1
 	if k != '1' {
@@ -189,6 +207,9 @@ const maxWordLog = 25
 // maxWitnessBits is the widest a witness node's type may be: 65,536 leaves
 // of 512 bits.
 const maxWitnessBits = 1 << 25
+
+// maxTypeDepth is the deepest a type of a program's node may be.
+const maxTypeDepth = 1024
 
 func capped(x uint64) uint64 {
 	if x > 0xffffffff {
@@ -586,7 +607,8 @@ func decodeNode(r *bitReader, i int) (*sNode, error) {
 	return &sNode{tag: tag, children: kids}, nil
 }
 
-func checkCanonical(nodes []*sNode) error {
+func checkCanonical(b *budget, nodes []*sNode) error {
+	b.step(len(nodes))
 	type frame struct {
 		i        int
 		expanded bool
@@ -628,12 +650,29 @@ func checkCanonical(nodes []*sNode) error {
 // witness nodes carry no value. With witness data, as a spend's pruned
 // program. Returns the nodes, root last, each with its root and types, and,
 // given witness data, each witness node's value bits.
-func decodeProgram(program, witness []byte) ([]*sNode, error) {
+// decodeProgram decodes a program. Without witness data, as committed. With
+// witness data, as a spend's pruned program, its values read after
+// everything else is checked.
+func decodeProgram(program, witness []byte) (nodes []*sNode, err error) {
+	b := &budget{}
+	defer b.finish()
+	defer guard(&err)
+	nodes, err = decodeProgramB(b, program, witness != nil)
+	if err == nil && witness != nil {
+		err = readWitness(b, nodes, witness)
+	}
+	return nodes, err
+}
+
+// decodeProgramB decodes a program without witness data, by a spend's rules
+// when spend is set.
+func decodeProgramB(b *budget, program []byte, spend bool) ([]*sNode, error) {
 	r := &bitReader{data: program}
 	count, err := r.natural()
 	if err != nil {
 		return nil, err
 	}
+	b.step(count)
 	var nodes []*sNode
 	for i := 0; i < count; i++ {
 		n, err := decodeNode(r, i)
@@ -661,10 +700,10 @@ func decodeProgram(program, witness []byte) ([]*sNode, error) {
 			return nil, decodeErr("a hidden node outside a case, or both of a case's children hidden")
 		}
 	}
-	if err := checkCanonical(nodes); err != nil {
+	if err := checkCanonical(b, nodes); err != nil {
 		return nil, err
 	}
-	if witness == nil {
+	if !spend {
 		for _, n := range nodes {
 			if n.tag == "hidden" && string(n.hidden) != string(failRoot()) {
 				return nil, decodeErr(fmt.Sprintf("the program has a hidden node whose root %x is not a fail's; a program "+
@@ -685,57 +724,75 @@ func decodeProgram(program, witness []byte) ([]*sNode, error) {
 	for _, n := range nodes {
 		n.cmr = nodeCmr(n, nodes)
 	}
-	if err := inferTypes(nodes); err != nil {
+	if err := inferTypes(b, nodes); err != nil {
 		return nil, err
 	}
-	for i, n := range witnessNodeList(nodes) {
-		if n.target.width > maxWitnessBits {
-			return nil, decodeErr(fmt.Sprintf("witness node %d is wider than %d bits, over the limit of %d", i, maxWitnessBits, maxWitnessBits))
-		}
-	}
-	if witness != nil {
-		wr := &bitReader{data: witness}
+	if limitOn("depth") {
 		for _, n := range nodes {
-			if n.tag == "witness" {
-				v, err := readValue(n.target, wr)
-				if err != nil {
-					return nil, err
-				}
-				n.value = v
+			if max(n.source.depth, n.target.depth) > maxTypeDepth {
+				return nil, decodeErr(fmt.Sprintf("a type of the program is more than %d levels deep, over the limit of %d", maxTypeDepth, maxTypeDepth))
 			}
 		}
-		if err := wr.close(); err != nil {
-			return nil, err
+	}
+	if limitOn("width") {
+		for i, n := range witnessNodeList(nodes) {
+			if n.target.width > maxWitnessBits {
+				return nil, decodeErr(fmt.Sprintf("witness node %d is wider than %d bits, over the limit of %d", i, maxWitnessBits, maxWitnessBits))
+			}
 		}
 	}
-	if err := checkSharing(nodes, witness != nil); err != nil {
+	if err := checkSharing(b, nodes, false); err != nil {
 		return nil, err
 	}
 	return nodes, nil
 }
 
-func readValue(t *sType, r *bitReader) ([]byte, error) {
+// readWitness reads each witness node's value from a spend's witness data,
+// in the order the encoding lists the nodes, and checks the sharing with
+// values.
+func readWitness(b *budget, nodes []*sNode, witness []byte) error {
+	wr := &bitReader{data: witness}
+	for _, n := range nodes {
+		if n.tag == "witness" {
+			v, err := readValue(b, n.target, wr)
+			if err != nil {
+				return err
+			}
+			n.value = v
+		}
+	}
+	if err := wr.close(); err != nil {
+		return err
+	}
+	return checkSharing(b, nodes, true)
+}
+
+// readValue reads a value's bits as the library does: a part of no width is
+// never visited, and a product with a side of no width is read as its other
+// side (typeSkip), so every node visited reads a bit or splits into two parts
+// that both hold bits.
+func readValue(b *budget, t *sType, r *bitReader) ([]byte, error) {
 	var out []byte
 	stack := []*sType{t}
 	for len(stack) > 0 {
-		x := stack[len(stack)-1]
+		b.step(1)
+		x := stack[len(stack)-1].skip
 		stack = stack[:len(stack)-1]
-		if x.width == 0 {
-			continue // a part of no width holds no bits, however large
+		if x == nil {
+			continue
 		}
-		switch x.k {
-		case '+':
-			b, err := r.bit()
+		if x.k == '+' {
+			bit, err := r.bit()
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, byte(b))
-			if b == 1 {
+			out = append(out, byte(bit))
+			if bit == 1 {
 				stack = append(stack, x.b)
 			} else {
 				stack = append(stack, x.a)
 			}
-		case '*':
+		} else {
 			stack = append(stack, x.b, x.a)
 		}
 	}
@@ -812,9 +869,10 @@ func find(x *tVar) *tVar {
 	return x
 }
 
-func unify(a, b *tVar) error {
+func unify(bg *budget, a, b *tVar) error {
 	stack := [][2]*tVar{{a, b}}
 	for len(stack) > 0 {
+		bg.step(1)
 		p := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		x, y := find(p[0]), find(p[1])
@@ -840,47 +898,75 @@ func unify(a, b *tVar) error {
 	return nil
 }
 
-func varOf(t *sType, memo map[*sType]*tVar) *tVar {
+// varOf is a known type (a jet's, or a word's) as variables. Recursive over
+// the type, whose depth the jet table and the word sizes fix (at most 13).
+func varOf(b *budget, t *sType, memo map[*sType]*tVar) *tVar {
 	if v, ok := memo[t]; ok {
 		return v
 	}
+	b.step(1)
 	var v *tVar
 	if t.k == '1' {
 		v = newVar('1', nil, nil)
 	} else {
-		v = newVar(t.k, varOf(t.a, memo), varOf(t.b, memo))
+		b.enter("program")
+		v = newVar(t.k, varOf(b, t.a, memo), varOf(b, t.b, memo))
+		b.leave("program")
 	}
 	memo[t] = v
 	return v
 }
 
-func freeze(x *tVar, visiting map[*tVar]bool) (*sType, error) {
+// freeze is the interned type of a variable, built children first without
+// recursion. A variable met again while its parts are open is an infinite
+// type.
+func freeze(b *budget, x *tVar, visiting map[*tVar]bool) (*sType, error) {
 	x = find(x)
 	if x.frozen != nil {
 		return x.frozen, nil
 	}
-	if x.kind == 0 || x.kind == '1' {
-		x.frozen = unitType
-		return unitType, nil
+	type frame struct {
+		v     *tVar
+		ready bool
 	}
-	if visiting[x] {
-		return nil, decodeErr("the program's types are infinite")
+	stack := []frame{{x, false}}
+	for len(stack) > 0 {
+		f := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		y := find(f.v)
+		b.step(1)
+		if y.frozen != nil {
+			continue
+		}
+		if y.kind == 0 || y.kind == '1' {
+			y.frozen = unitType
+			continue
+		}
+		if f.ready {
+			delete(visiting, y)
+			y.frozen = internType(y.kind, find(y.args[0]).frozen, find(y.args[1]).frozen)
+			continue
+		}
+		if visiting[y] {
+			return nil, decodeErr("the program's types are infinite")
+		}
+		visiting[y] = true
+		stack = append(stack, frame{y, true})
+		for _, a0 := range y.args {
+			a := find(a0)
+			if a.frozen == nil {
+				if visiting[a] {
+					return nil, decodeErr("the program's types are infinite")
+				}
+				stack = append(stack, frame{a, false})
+			}
+		}
 	}
-	visiting[x] = true
-	a, err := freeze(x.args[0], visiting)
-	if err != nil {
-		return nil, err
-	}
-	b, err := freeze(x.args[1], visiting)
-	if err != nil {
-		return nil, err
-	}
-	delete(visiting, x)
-	x.frozen = internType(x.kind, a, b)
 	return x.frozen, nil
 }
 
-func inferTypes(nodes []*sNode) error {
+func inferTypes(b *budget, nodes []*sNode) error {
+	b.step(len(nodes))
 	memo := map[*sType]*tVar{}
 	arrows := make([][2]*tVar, 0, len(nodes))
 	for _, n := range nodes {
@@ -890,7 +976,7 @@ func inferTypes(nodes []*sNode) error {
 		}
 		s, t := newVar(0, nil, nil), newVar(0, nil, nil)
 		var errs []error
-		u := func(a, b *tVar) { errs = append(errs, unify(a, b)) }
+		u := func(x, y *tVar) { errs = append(errs, unify(b, x, y)) }
 		switch n.tag {
 		case "iden":
 			u(s, t)
@@ -930,11 +1016,11 @@ func inferTypes(nodes []*sNode) error {
 				}
 			}
 		case "jet":
-			u(s, varOf(n.jet.source, memo))
-			u(t, varOf(n.jet.target, memo))
+			u(s, varOf(b, n.jet.source, memo))
+			u(t, varOf(b, n.jet.target, memo))
 		case "word":
 			u(s, newVar('1', nil, nil))
-			u(t, varOf(wordType(n.wordSize), memo))
+			u(t, varOf(b, wordType(n.wordSize), memo))
 		}
 		for _, e := range errs {
 			if e != nil {
@@ -944,19 +1030,19 @@ func inferTypes(nodes []*sNode) error {
 		arrows = append(arrows, [2]*tVar{s, t})
 	}
 	root := arrows[len(arrows)-1]
-	if err := unify(root[0], newVar('1', nil, nil)); err != nil {
+	if err := unify(b, root[0], newVar('1', nil, nil)); err != nil {
 		return err
 	}
-	if err := unify(root[1], newVar('1', nil, nil)); err != nil {
+	if err := unify(b, root[1], newVar('1', nil, nil)); err != nil {
 		return err
 	}
 	visiting := map[*tVar]bool{}
 	for i, n := range nodes {
 		var err error
-		if n.source, err = freeze(arrows[i][0], visiting); err != nil {
+		if n.source, err = freeze(b, arrows[i][0], visiting); err != nil {
 			return err
 		}
-		if n.target, err = freeze(arrows[i][1], visiting); err != nil {
+		if n.target, err = freeze(b, arrows[i][1], visiting); err != nil {
 			return err
 		}
 	}
@@ -966,7 +1052,8 @@ func inferTypes(nodes []*sNode) error {
 // ---------------------------------------------------------------------------
 // Sharing: no two nodes may be the same expression.
 
-func checkSharing(nodes []*sNode, withValues bool) error {
+func checkSharing(b *budget, nodes []*sNode, withValues bool) error {
+	b.step(len(nodes))
 	classes := map[string]int{}
 	ids := make([]int, 0, len(nodes))
 	aboveWitness := make([]bool, 0, len(nodes))
@@ -1044,7 +1131,15 @@ func cannotSucceed(nodes []*sNode) []bool {
 // cannot succeed has that arm replaced by a hidden node of its root. It keeps
 // the committed program's sharing, is listed in canonical order, and has its
 // types inferred again.
-func costProgram(nodes []*sNode) ([]*sNode, error) {
+func costProgram(nodes []*sNode) (out []*sNode, err error) {
+	b := &budget{}
+	defer b.finish()
+	defer guard(&err)
+	return costProgramB(b, nodes)
+}
+
+func costProgramB(b *budget, nodes []*sNode) ([]*sNode, error) {
+	b.step(len(nodes))
 	marks := cannotSucceed(nodes)
 	if marks[len(nodes)-1] {
 		return nil, decodeErr("the program cannot succeed: its root cannot succeed, so it has no cost program")
@@ -1101,7 +1196,7 @@ func costProgram(nodes []*sNode) ([]*sNode, error) {
 		out = append(out, m)
 		index[f.i] = len(out) - 1
 	}
-	if err := inferTypes(out); err != nil {
+	if err := inferTypes(b, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -1168,7 +1263,7 @@ func programRoot(nodes []*sNode) string { return hex.EncodeToString(nodes[len(no
 // walkPrograms pairs each template node with the pruned node at the same
 // position, from the root, and returns, for each template witness index, the
 // pruned witness nodes at its positions.
-func walkPrograms(template, pruned []*sNode) (map[int][]*sNode, error) {
+func walkPrograms(b *budget, template, pruned []*sNode) (map[int][]*sNode, error) {
 	tIndex := map[int]int{}
 	for i, n := range template {
 		if n.tag == "witness" {
@@ -1180,6 +1275,7 @@ func walkPrograms(template, pruned []*sNode) (map[int][]*sNode, error) {
 	differ := errors.New("the pruned program differs from the template's at a position")
 	stack := [][2]int{{len(template) - 1, len(pruned) - 1}}
 	for len(stack) > 0 {
+		b.step(1)
 		p := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if done[p] {

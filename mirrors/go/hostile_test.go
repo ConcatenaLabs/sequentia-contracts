@@ -134,19 +134,101 @@ func TestHostileCase(t *testing.T) {
 	kind, i, _ := strings.Cut(which, " ")
 	n, _ := strconv.Atoi(i)
 	c := hostileVectors(t)[kind].([]any)[n].(map[string]any)
+	for _, off := range strings.Split(os.Getenv("HOSTILE_OFF"), ",") {
+		if off != "" {
+			limitsOff[off] = true
+		}
+	}
 	out, _ := json.Marshal(hostileAnswer(kind, c))
 	fmt.Printf("HOSTILE-ANSWER %s\n", out)
+	fmt.Printf("HOSTILE-STEPS %d\n", mostSteps.Load())
 }
 
-func TestHostileVectors(t *testing.T) {
-	v := hostileVectors(t)
+// hostileRun answers a case in a child process under the file's limits, with
+// one stated limit switched off when off is set: the answer and the most
+// steps its readings took, or nil when it gave none.
+func hostileRun(t *testing.T, v map[string]any, kind string, i int, off string) (map[string]any, int, string) {
 	limits := v["limits"].(map[string]any)
 	secs := time.Duration(limits["seconds"].(float64)) * time.Second
+	if off != "" {
+		secs = hostileOffSeconds
+	}
 	kib := int(limits["memory_mb"].(float64)) * 1024
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), secs)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c",
+		fmt.Sprintf("ulimit -v %d && exec \"$0\" -test.run='^TestHostileCase$'", kib), exe)
+	cmd.Env = append(os.Environ(), fmt.Sprintf("HOSTILE_CASE=%s %d", kind, i), "HOSTILE_OFF="+off)
+	out, err := cmd.Output()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, 0, fmt.Sprintf("no answer within %s", secs)
+	}
+	var got map[string]any
+	steps := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		if rest, ok := strings.CutPrefix(line, "HOSTILE-ANSWER "); ok {
+			_ = json.Unmarshal([]byte(rest), &got)
+		}
+		if rest, ok := strings.CutPrefix(line, "HOSTILE-STEPS "); ok {
+			steps, _ = strconv.Atoi(rest)
+		}
+	}
+	if got == nil {
+		return nil, 0, fmt.Sprintf("no answer (%v): over %d MB?", err, kib/1024)
+	}
+	return got, steps, ""
+}
+
+// hostileOffSeconds is the time a case run with a stated limit off is given:
+// the step budget stops a runaway only after as many steps as four of the
+// largest honest readings take.
+const hostileOffSeconds = 120 * time.Second
+
+// hostileHeld is what stops each limit's vector in this reader when the
+// limit is off: the step budget, the depth gauge, or nothing at all ("": it
+// is read in bounded time, nothing growing with what the limit bounds). A
+// case whose reading is bounded by its witness bits may also be read whole
+// with leaves and nodes off; the child process's limits are the bound.
+var hostileHeld = map[string]string{
+	"leaves,nodes": "steps, over the limit of",
+	"nodes":  "steps, over the limit of",
+	"levels": "levels, over the limit of 64",
+	"depth":  "",
+	"width":  "",
+}
+
+func TestEachLimitSwitchedOffIsHeld(t *testing.T) {
+	v := hostileVectors(t)
+	for _, kind := range []string{"types", "programs", "spends"} {
+		for i, ci := range v[kind].([]any) {
+			c := ci.(map[string]any)
+			off, ok := c["limit"].(string)
+			if !ok {
+				continue
+			}
+			got, _, fail := hostileRun(t, v, kind, i, off)
+			if got == nil {
+				t.Errorf("%s %v (%s off): %s", kind, c["name"], off, fail)
+				continue
+			}
+			msg := fmt.Sprint(got["refused"], got["fails"])
+			_, read := got["leaf"]
+			read = read && off == "leaves,nodes"
+			if held := hostileHeld[off]; held != "" && !read && !strings.Contains(msg, held) {
+				t.Errorf("%s %v (%s off): %v", kind, c["name"], off, got)
+			}
+			t.Logf("%s off, %v: %v", off, c["name"], got)
+		}
+	}
+}
+
+func TestHostileVectors(t *testing.T) {
+	v := hostileVectors(t)
+	most := 0
 	for _, kind := range []string{"types", "programs", "descriptors", "spends", "pruned", "words"} {
 		for i, ci := range v[kind].([]any) {
 			c := ci.(map[string]any)
@@ -162,30 +244,21 @@ func TestHostileVectors(t *testing.T) {
 			case "words":
 				want = map[string]any{"brief": c["brief"]}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), secs)
-			cmd := exec.CommandContext(ctx, "sh", "-c",
-				fmt.Sprintf("ulimit -v %d && exec \"$0\" -test.run='^TestHostileCase$'", kib), exe)
-			cmd.Env = append(os.Environ(), fmt.Sprintf("HOSTILE_CASE=%s %d", kind, i))
-			out, err := cmd.Output()
-			timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
-			cancel()
-			if timedOut {
-				t.Errorf("%s: no answer within %s", name, secs)
-				continue
-			}
-			var got map[string]any
-			for _, line := range strings.Split(string(out), "\n") {
-				if rest, ok := strings.CutPrefix(line, "HOSTILE-ANSWER "); ok {
-					_ = json.Unmarshal([]byte(rest), &got)
-				}
-			}
+			got, steps, fail := hostileRun(t, v, kind, i, "")
 			if got == nil {
-				t.Errorf("%s: no answer (%v): over %d MB?", name, err, kib/1024)
+				t.Errorf("%s: %s", name, fail)
 				continue
 			}
 			if !hostileAgrees(got, want) {
 				t.Errorf("%s: %v, not %v", name, got, want)
 			}
+			if !strings.Contains(fmt.Sprint(want["refused"], want["fails"]), "over the limit") && steps > most {
+				most = steps
+			}
 		}
+	}
+	t.Logf("most steps of a vector within the stated limits: %d; budget %d", most, stepBudget)
+	if 4*most > stepBudget {
+		t.Errorf("a vector within the limits takes %d steps, more than a quarter of the budget", most)
 	}
 }

@@ -1,6 +1,8 @@
 """Answers one case of the hostile vectors (docs/descriptor-vectors/hostile.json)
-on one line, as JSON: `python3 run_hostile.py <kind> <index>`. The tests run it
-in a child process under the file's time and memory limits."""
+on one line, as JSON, and the most steps any of its readings took:
+`python3 run_hostile.py <kind> <index> [limit]`, where limit names a stated
+limit to switch off. The tests run it in a child process under the file's
+time and memory limits."""
 import base64
 import hashlib
 import json
@@ -63,6 +65,15 @@ def agrees(got, want):
     return all(got.get(k) == v for k, v in want.items())
 
 
+def over_a_limit(want):
+    """Whether an answer is a refusal by a stated limit."""
+    return any("over the limit" in want.get(k, "") for k in ("refused", "fails"))
+
+
 if __name__ == "__main__":
     kind, i = sys.argv[1], int(sys.argv[2])
-    print("HOSTILE-ANSWER " + json.dumps(answer(kind, json.load(open(VECTORS))[kind][i])))
+    if len(sys.argv) > 3:
+        ss.LIMITS_OFF.update(sys.argv[3].split(","))
+    a = answer(kind, json.load(open(VECTORS))[kind][i])
+    print("HOSTILE-ANSWER " + json.dumps(a))
+    print("HOSTILE-STEPS %d" % ss.MOST_STEPS[0])

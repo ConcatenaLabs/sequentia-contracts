@@ -79,8 +79,81 @@ const JET_IV = tagIv('Simplicity\x1fJet');
 const TYPE_IV = Object.fromEntries(['unit', 'sum', 'prod'].map((n) => [n, tagIv(`Simplicity\x1fType\x1f${n}`)]));
 
 // ---------------------------------------------------------------------------
+// A reading's budget: the guard that keeps a reader's work in proportion to
+// its input. Every reading (a descriptor, a program, a spend) counts one step
+// for each program node decoded, each type node made or visited by a walk,
+// each value node read or skipped and each written type node parsed, and is
+// refused once the count passes STEP_BUDGET. A depth gauge rides with it:
+// each recursive call of a walk enters it, and a walk nested deeper than its
+// stated limit (64 levels for a written type, 1,024 for a program's type) is
+// refused from inside, whatever checks ran before it.
+
+// At least four times the most steps the largest honest reading takes in
+// this reader: 6,291,264, the walk of the program of the most nodes 256 KiB
+// holds (docs/descriptor-vectors/hostile.json; the tests print it).
+export const STEP_BUDGET = 26_000_000;
+export const WRITTEN_LEVELS = 64;
+export const PROGRAM_LEVELS = 1024;
+// Test-only: the names of stated limits switched off, to show the budget and
+// the gauge hold without them ('leaves', 'levels', 'width', 'depth', 'nodes').
+export const LIMITS_OFF = new Set();
+export const limitOn = (name) => !LIMITS_OFF.has(name);
+export const MOST_STEPS = { steps: 0 };
+let current = null;
+
+// Runs f inside a reading: the outermost makes the budget, any reading
+// inside it uses the same one. Returns f's result.
+export function reading(f) {
+  if (current) return f(current);
+  current = { steps: 0, written: 0, program: 0 };
+  const r = current;
+  try {
+    return f(r);
+  } finally {
+    MOST_STEPS.steps = Math.max(MOST_STEPS.steps, r.steps);
+    current = null;
+  }
+}
+
+export function step(n = 1) {
+  if (current) {
+    current.steps += n;
+    if (current.steps > STEP_BUDGET) {
+      throw new DecodeError(`the reading takes more than ${STEP_BUDGET} steps, over the limit of ${STEP_BUDGET}`);
+    }
+  }
+}
+
+// One level of a recursive walk over a written type ('written') or a
+// program's type ('program'), refused past its limit.
+export function deeper(kind, f) {
+  if (!current) return f();
+  const limit = kind === 'written' ? WRITTEN_LEVELS : PROGRAM_LEVELS;
+  if (current[kind] >= limit) {
+    throw new DecodeError(`the reading nests more than ${limit} levels, over the limit of ${limit}`);
+  }
+  current[kind] += 1;
+  try {
+    return f();
+  } finally {
+    current[kind] -= 1;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Types: one object per type, {k: '1' | '+' | '*', a, b, id}, so that equal
-// types are the same object.
+// types are the same object. A type's width, word size, depth and skip
+// target are computed when it is made, from its parts', so no walk over a
+// type recurses; its root and text are computed on demand, without
+// recursion.
+
+// The widest word a reader recognises: 2^25 bits, the widest a written type
+// can be. A wider word is written by its type root.
+export const MAX_WORD_LOG = 25;
+// The widest a witness node's type may be: 65,536 leaves of 512 bits.
+export const MAX_WITNESS_BITS = 2 ** 25;
+// The deepest a type of a program's node may be.
+export const MAX_TYPE_DEPTH = 1024;
 
 const types = new Map();
 let nextId = 0;
@@ -88,69 +161,75 @@ export function ty(k, a = null, b = null) {
   const key = k === '1' ? '1' : `${k}:${a.id}:${b.id}`;
   let t = types.get(key);
   if (!t) {
+    step();
     t = { k, a, b, id: nextId++ };
+    if (k === '1') Object.assign(t, { width: 0, wlog: null, depth: 1, skip: null });
+    else {
+      t.width = k === '+' ? Math.min(1 + Math.max(a.width, b.width), 0xffffffff) : Math.min(a.width + b.width, 0xffffffff);
+      t.depth = 1 + Math.max(a.depth, b.depth);
+      if (k === '+') {
+        t.wlog = a.k === '1' && b.k === '1' ? 0 : null;
+        t.skip = t;
+      } else {
+        t.wlog = a === b && a.wlog !== null ? a.wlog + 1 : null;
+        // The library's typeSkip: a product with a side of no width is read
+        // as its other side.
+        t.skip = t.width === 0 ? null : a.width === 0 ? b.skip : b.width === 0 ? a.skip : t;
+      }
+    }
     types.set(key, t);
   }
   return t;
 }
 export const UNIT = ty('1');
 
-const widths = new Map();
-export function bitWidth(t) {
-  if (widths.has(t)) return widths.get(t);
-  let w;
-  if (t.k === '1') w = 0;
-  else if (t.k === '+') w = Math.min(1 + Math.max(bitWidth(t.a), bitWidth(t.b)), 0xffffffff);
-  else w = Math.min(bitWidth(t.a) + bitWidth(t.b), 0xffffffff);
-  widths.set(t, w);
-  return w;
-}
+export const bitWidth = (t) => t.width;
+export const typeDepth = (t) => t.depth;
 
 const wordMemo = new Map();
 // The word of `bits` bits, a power of two.
 export function wordType(bits) {
   if (!wordMemo.has(bits)) {
-    wordMemo.set(bits, bits === 1 ? ty('+', UNIT, UNIT) : ty('*', wordType(bits / 2), wordType(bits / 2)));
+    let t = ty('+', UNIT, UNIT);
+    for (let n = 1; n < bits; n *= 2) t = ty('*', t, t);
+    wordMemo.set(bits, t);
   }
   return wordMemo.get(bits);
 }
 
-// The widest word a reader recognises: 2^25 bits, the widest a written type
-// can be. A wider word is written by its type root.
-export const MAX_WORD_LOG = 25;
-// The widest a witness node's type may be: 65,536 leaves of 512 bits.
-export const MAX_WITNESS_BITS = 2 ** 25;
-
-// log2 of the word a type is, of any width, else null.
-const wordLogMemo = new Map();
-function wordLog(t) {
-  if (!wordLogMemo.has(t)) {
-    let n = null;
-    if (t.k === '+' && t.a === UNIT && t.b === UNIT) n = 0;
-    else if (t.k === '*' && t.a === t.b) {
-      const m = wordLog(t.a);
-      n = m === null ? null : m + 1;
-    }
-    wordLogMemo.set(t, n);
-  }
-  return wordLogMemo.get(t);
-}
-
 // N when the type is the N-bit word and N is at most 2^25, else null.
 function wordBits(t) {
-  const n = wordLog(t);
-  return n !== null && n <= MAX_WORD_LOG ? 2 ** n : null;
+  return t.wlog !== null && t.wlog <= MAX_WORD_LOG ? 2 ** t.wlog : null;
+}
+
+// The parts of t not yet in `memo`, children before parents, without recursion.
+function postOrder(t, memo) {
+  const out = [];
+  const stack = [[t, false]];
+  while (stack.length) {
+    const [x, ready] = stack.pop();
+    if (memo.has(x)) continue;
+    if (ready || x.k === '1') {
+      memo.set(x, undefined);
+      out.push(x);
+      continue;
+    }
+    stack.push([x, true], [x.b, false], [x.a, false]);
+  }
+  for (const x of out) memo.delete(x);
+  return out;
 }
 
 const textMemo = new Map();
-// A type written out: 1, wN for the N-bit word, (A+B), (A*B).
+// A type written out: 1, wN for the N-bit word, (A+B), (A*B). Only for a type
+// whose text is short: a written type's, or one structureBrief writes.
 export function structureText(t) {
   if (!textMemo.has(t)) {
-    let s;
-    if (t === UNIT) s = '1';
-    else if (wordBits(t)) s = `w${wordBits(t)}`;
-    else s = `(${structureText(t.a)}${t.k}${structureText(t.b)})`;
-    textMemo.set(t, s);
+    for (const x of postOrder(t, textMemo)) {
+      step();
+      textMemo.set(x, x === UNIT ? '1' : wordBits(x) ? `w${wordBits(x)}`
+        : `(${textMemo.get(x.a)}${x.k}${textMemo.get(x.b)})`);
+    }
   }
   return textMemo.get(t);
 }
@@ -158,8 +237,11 @@ export function structureText(t) {
 const tmrMemo = new Map();
 export function typeRoot(t) {
   if (!tmrMemo.has(t)) {
-    tmrMemo.set(t, t.k === '1' ? TYPE_IV.unit
-      : compress(TYPE_IV[t.k === '+' ? 'sum' : 'prod'], cat(typeRoot(t.a), typeRoot(t.b))));
+    for (const x of postOrder(t, tmrMemo)) {
+      step();
+      tmrMemo.set(x, x.k === '1' ? TYPE_IV.unit
+        : compress(TYPE_IV[x.k === '+' ? 'sum' : 'prod'], cat(tmrMemo.get(x.a), tmrMemo.get(x.b))));
+    }
   }
   return tmrMemo.get(t);
 }
@@ -167,11 +249,14 @@ export function typeRoot(t) {
 const textLenMemo = new Map();
 function textLen(t) {
   if (!textLenMemo.has(t)) {
-    let n;
-    if (t === UNIT) n = 1;
-    else if (wordLog(t) !== null) n = wordBits(t) ? 1 + String(wordBits(t)).length : 2 ** 40;
-    else n = Math.min(3 + textLen(t.a) + textLen(t.b), 2 ** 40);
-    textLenMemo.set(t, n);
+    for (const x of postOrder(t, textLenMemo)) {
+      step();
+      let n;
+      if (x === UNIT) n = 1;
+      else if (x.wlog !== null) n = wordBits(x) ? 1 + String(wordBits(x)).length : 2 ** 40;
+      else n = Math.min(3 + textLenMemo.get(x.a) + textLenMemo.get(x.b), 2 ** 40);
+      textLenMemo.set(x, n);
+    }
   }
   return textLenMemo.get(t);
 }
@@ -318,6 +403,7 @@ function canonical(nodes) {
   const seen = new Set();
   const stack = [[nodes.length - 1, false]];
   while (stack.length) {
+    step();
     const [i, expanded] = stack.pop();
     if (seen.has(i)) continue;
     if (expanded || nodes[i].children.length === 0) {
@@ -337,9 +423,22 @@ function canonical(nodes) {
 // value. With witness data (bytes), as a spend's pruned program. Returns the
 // nodes, root last, each with its root, source and target types, and, given
 // witness data, each witness node's value as an array of bits.
-export function decode(program, witness = null) {
+// Decodes a program. Without witness data, as committed. With witness data,
+// as a spend's pruned program, its values read after everything else is
+// checked. spend (default: whether witness data is given) reads the program
+// by a spend's rules.
+export function decode(program, witness = null, spend = witness !== null) {
+  return reading(() => {
+    const nodes = decodeProgram(program, spend);
+    if (witness !== null) readWitness(nodes, witness);
+    return nodes;
+  });
+}
+
+function decodeProgram(program, spend) {
   const bits = new Bits(program);
   const count = bits.natural();
+  step(count);
   const nodes = [];
   for (let i = 0; i < count; i++) nodes.push(decodeNode(bits, i));
   bits.close();
@@ -351,7 +450,7 @@ export function decode(program, witness = null) {
     }
   }
   canonical(nodes);
-  if (witness === null) {
+  if (!spend) {
     for (const n of nodes) {
       if (n.tag === 'hidden' && !same(n.hidden, failRoot())) {
         throw new DecodeError(`the program has a hidden node whose root ${hexOf(n.hidden)} is not a fail's; a program `
@@ -369,31 +468,52 @@ export function decode(program, witness = null) {
   }
   for (const n of nodes) n.cmr = cmrOf(n, nodes);
   infer(nodes);
-  nodes.filter((n) => n.tag === 'witness').forEach((n, i) => {
-    if (bitWidth(n.target) > MAX_WITNESS_BITS) {
-      throw new DecodeError(`witness node ${i} is wider than ${MAX_WITNESS_BITS} bits, over the limit of ${MAX_WITNESS_BITS}`);
+  if (limitOn('depth')) {
+    for (const n of nodes) {
+      if (Math.max(n.source.depth, n.target.depth) > MAX_TYPE_DEPTH) {
+        throw new DecodeError(`a type of the program is more than ${MAX_TYPE_DEPTH} levels deep, over the limit of ${MAX_TYPE_DEPTH}`);
+      }
     }
-  });
-  if (witness !== null) {
-    const wbits = new Bits(witness);
-    for (const n of nodes) if (n.tag === 'witness') n.value = readValue(n.target, wbits);
-    wbits.close();
   }
-  sharing(nodes, witness !== null);
+  if (limitOn('width')) {
+    nodes.filter((n) => n.tag === 'witness').forEach((n, i) => {
+      if (n.target.width > MAX_WITNESS_BITS) {
+        throw new DecodeError(`witness node ${i} is wider than ${MAX_WITNESS_BITS} bits, over the limit of ${MAX_WITNESS_BITS}`);
+      }
+    });
+  }
+  sharing(nodes, false);
   return nodes;
 }
 
+// Reads each witness node's value from a spend's witness data, in the order
+// the encoding lists the nodes, and checks the sharing with values.
+export function readWitness(nodes, witness) {
+  return reading(() => {
+    const wbits = new Bits(witness);
+    for (const n of nodes) if (n.tag === 'witness') n.value = readValue(n.target, wbits);
+    wbits.close();
+    sharing(nodes, true);
+    return nodes;
+  });
+}
+
+// A value's bits, as the library reads them: a part of no width is never
+// visited, and a product with a side of no width is read as its other side
+// (typeSkip), so every node visited reads a bit or splits into two parts that
+// both hold bits.
 function readValue(t, bits) {
   const out = [];
   const stack = [t];
   while (stack.length) {
-    const x = stack.pop();
-    if (bitWidth(x) === 0) continue; // a part of no width holds no bits, however large
+    step();
+    const x = stack.pop().skip;
+    if (x === null) continue;
     if (x.k === '+') {
       const b = bits.bit();
       out.push(b);
       stack.push(b ? x.b : x.a);
-    } else if (x.k === '*') {
+    } else {
       stack.push(x.b, x.a);
     }
   }
@@ -443,6 +563,7 @@ function find(x) {
 function unify(a, b) {
   const stack = [[a, b]];
   while (stack.length) {
+    step();
     let [x, y] = stack.pop();
     x = find(x);
     y = find(y);
@@ -455,29 +576,51 @@ function unify(a, b) {
   }
 }
 
+// A known type (a jet's, or a word's) as variables. Recursive over the type,
+// whose depth the jet table and the word sizes fix (at most 13).
 function varOf(t, memo) {
-  if (!memo.has(t)) memo.set(t, t.k === '1' ? v('1') : v(t.k, [varOf(t.a, memo), varOf(t.b, memo)]));
+  if (!memo.has(t)) {
+    step();
+    memo.set(t, t.k === '1' ? v('1') : deeper('program', () => v(t.k, [varOf(t.a, memo), varOf(t.b, memo)])));
+  }
   return memo.get(t);
 }
 
+// The type of a variable, built children first without recursion. A variable
+// met again while its parts are open is an infinite type.
 function freeze(x, visiting) {
   x = find(x);
   if (x.frozen) return x.frozen;
-  if (x.kind === null || x.kind === '1') {
-    x.frozen = UNIT;
-    return UNIT;
+  const stack = [[x, false]];
+  while (stack.length) {
+    let [y, ready] = stack.pop();
+    y = find(y);
+    step();
+    if (y.frozen) continue;
+    if (y.kind === null || y.kind === '1') { y.frozen = UNIT; continue; }
+    if (ready) {
+      visiting.delete(y);
+      y.frozen = ty(y.kind, find(y.args[0]).frozen, find(y.args[1]).frozen);
+      continue;
+    }
+    if (visiting.has(y)) throw new DecodeError("the program's types are infinite");
+    visiting.add(y);
+    stack.push([y, true]);
+    for (const a0 of y.args) {
+      const a = find(a0);
+      if (!a.frozen) {
+        if (visiting.has(a)) throw new DecodeError("the program's types are infinite");
+        stack.push([a, false]);
+      }
+    }
   }
-  if (visiting.has(x)) throw new DecodeError("the program's types are infinite");
-  visiting.add(x);
-  const t = ty(x.kind, freeze(x.args[0], visiting), freeze(x.args[1], visiting));
-  visiting.delete(x);
-  x.frozen = t;
-  return t;
+  return x.frozen;
 }
 
 function infer(nodes) {
   const memo = new Map();
   const arrows = [];
+  step(nodes.length);
   for (const n of nodes) {
     const k = n.children.map((c) => arrows[c]);
     const s = v();
@@ -534,6 +677,7 @@ function infer(nodes) {
 // Sharing: no two nodes may be the same expression.
 
 function sharing(nodes, withValues) {
+  step(nodes.length);
   const classes = new Map();
   const ids = [];
   const aboveWitness = [];
@@ -587,6 +731,7 @@ export function cannotSucceed(nodes) {
 // arm replaced by a hidden node of its root. It keeps the committed program's
 // sharing, is listed in canonical order, and has its types inferred again.
 export function costProgram(nodes) {
+  step(nodes.length);
   const marks = cannotSucceed(nodes);
   if (marks[marks.length - 1]) throw new DecodeError('the program cannot succeed: its root cannot succeed, so it has no cost program');
   const out = [];
@@ -602,6 +747,7 @@ export function costProgram(nodes) {
   // Post-order, children before parents, without recursion.
   const stack = [[nodes.length - 1, false]];
   while (stack.length) {
+    step();
     const [i, ready] = stack.pop();
     if (index.has(i)) continue;
     const n = nodes[i];
@@ -627,6 +773,7 @@ const OVERHEAD = 100;
 // which the library never decodes, the fail costs nothing: that number is not
 // max_cost_wu, which is the bound of costProgram(nodes).
 export function costMilli(nodes) {
+  step(nodes.length);
   const cost = [];
   for (const n of nodes) {
     const k = n.children.map((c) => cost[c]);
@@ -662,6 +809,7 @@ export function walk(template, pruned) {
   const differ = () => new DecodeError("the pruned program differs from the template's at a position");
   const stack = [[template.length - 1, pruned.length - 1]];
   while (stack.length) {
+    step();
     const [ti, pi] = stack.pop();
     const key = `${ti}:${pi}`;
     if (done.has(key)) continue;

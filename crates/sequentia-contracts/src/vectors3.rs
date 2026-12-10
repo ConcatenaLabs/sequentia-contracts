@@ -29,7 +29,7 @@ use simplicityhl::simplicity::{BitMachine, Cmr, CommitNode, RedeemNode, Value as
 use simplicityhl::{Arguments, WitnessValues};
 
 use crate::descriptor3::{
-    annex_for, base64_decode, base64_encode, bits_value, follow_stack, parse_type, read_program,
+    annex_for, base64_encode, bits_value, follow_stack, parse_type, read_program,
     read_pruned_cost,
     stack_budget, stack_size, structure, structure_brief, structure_text, value_bits, walk_stack,
     Descriptor3, Next,
@@ -1482,9 +1482,13 @@ fn hostile_spend(kind: &str, k: u32) -> Result<(Vec<u8>, Vec<u8>), String> {
 
 /// A one-leaf contract: `program`, whose one witness T is written `ty`.
 fn hostile_descriptor(name: &str, program: &[u8], ty: &str) -> Result<Value, String> {
-    let (node, _) = crate::descriptor3::decode_program(program)
-        .unwrap_or_else(|_| (CommitNode::decode::<_, simplicityhl::simplicity::jet::Elements>(
-            simplicityhl::simplicity::BitIter::from(program)).expect("it decodes"), Vec::new()));
+    // The root, from the library on a stack made for the program, whether or
+    // not a reader takes the program.
+    let cmr = crate::budget::on_stack(program.len(), || {
+        CommitNode::decode::<_, simplicityhl::simplicity::jet::Elements>(simplicityhl::simplicity::BitIter::from(program))
+            .map(|n| hex(n.cmr().as_ref()))
+            .map_err(|e| e.to_string())
+    })?;
     let cost = read_program(program).map(|f| f.cost_milli.div_ceil(1000)).unwrap_or(0);
     let mut d = json!({
         "descriptor": 3,
@@ -1494,7 +1498,7 @@ fn hostile_descriptor(name: &str, program: &[u8], ty: &str) -> Result<Value, Str
             "params": [], "slots": [],
             "budget": {"per_witness_byte": 4, "offset": 50, "max": 4000050},
             "tree": {"leaf": "main", "simplicity": {
-                "program": base64_encode(program), "cmr": hex(node.cmr().as_ref()),
+                "program": base64_encode(program), "cmr": cmr,
                 "max_cost_wu": cost,
                 "witness": [{"name": "T", "type": ty, "source": "spender"}],
                 "witness_nodes": ["T"]}},
@@ -1521,13 +1525,189 @@ fn values_digest(v: &Value) -> String {
     hex(&sha256::Hash::hash(serde_json::to_string(v).expect("json").as_bytes()).to_byte_array())
 }
 
+/// Builds a program on a thread sized for the library's recursion on its
+/// types (`depth`, about one level a node).
+fn built_deep(depth: usize, f: impl FnOnce() -> Result<(Vec<u8>, Vec<u8>), String> + Send) -> Result<(Vec<u8>, Vec<u8>), String> {
+    crate::budget::on_stack(depth, f)
+}
+
+/// `comp(comp(witness, z), unit)`, as committed or with a witness value.
+fn witnessed<'b>(
+    ctx: &simplicityhl::simplicity::types::Context<'b>,
+    z: &CNode<'b>,
+    value: Option<SValue>,
+) -> Result<CNode<'b>, String> {
+    use simplicityhl::simplicity::node::{CoreConstructible, WitnessConstructible};
+    let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
+    let w = CNode::comp(&CNode::witness(ctx, value), z).map_err(e)?;
+    CNode::comp(&w, &CNode::unit(ctx)).map_err(e)
+}
+
+/// `take^d(unit)` under a witness: a type `d + 1` levels deep, of no width.
+pub(crate) fn deep_chain(d: usize) -> Result<Vec<u8>, String> {
+    use simplicityhl::simplicity::node::CoreConstructible;
+    built_deep(d, move || {
+        simplicityhl::simplicity::types::Context::with_context(|ctx| {
+            let mut z = CNode::unit(&ctx);
+            for _ in 0..d {
+                z = CNode::take(&z);
+            }
+            let p = witnessed(&ctx, &z, None)?.finalize_types().map_err(|e| e.to_string())?;
+            Ok((p.to_vec_without_witness(), Vec::new()))
+        })
+    })
+    .map(|(p, _)| p)
+}
+
+/// `take^d` of `case(unit, case(unit, unit))`, whose input is a sum with a
+/// padded arm, doubled `j` times, under a witness; with witness data of
+/// 2^j zero bits (the left, padded arm everywhere).
+fn padded_chain(d: usize, j: u32) -> Result<(Vec<u8>, Vec<u8>), String> {
+    use simplicityhl::simplicity::node::CoreConstructible;
+    built_deep(d + j as usize, move || {
+        simplicityhl::simplicity::types::Context::with_context(|ctx| {
+            let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
+            let unit = || CNode::unit(&ctx);
+            let mut z = CNode::case(&unit(), &CNode::case(&unit(), &unit()).map_err(e)?).map_err(e)?;
+            for _ in 0..d {
+                z = CNode::take(&z);
+            }
+            for _ in 0..j {
+                z = CNode::pair(&CNode::take(&z), &CNode::drop_(&z)).map_err(e)?;
+            }
+            let p = witnessed(&ctx, &z, None)?.finalize_types().map_err(|e| e.to_string())?;
+            Ok((p.to_vec_without_witness(), vec![0u8; (1usize << j) / 8]))
+        })
+    })
+}
+
+/// A program at both depth limits: a witness of 8 bits, written 64 levels
+/// deep, beside a part whose type is exactly 1,024 levels deep
+/// (`injl^1023(unit)`). With `value`, its spend.
+fn limits_program(value: Option<u8>) -> Result<(Vec<u8>, Vec<u8>), String> {
+    use simplicityhl::simplicity::node::{CoreConstructible, WitnessConstructible};
+    built_deep(1024, move || {
+        simplicityhl::simplicity::types::Context::with_context(|ctx| {
+            let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
+            let mut deep = CNode::unit(&ctx);
+            for _ in 0..1023 {
+                deep = CNode::injl(&deep);
+            }
+            let deep = CNode::comp(&deep, &CNode::unit(&ctx)).map_err(e)?;
+            let w = CNode::comp(&CNode::witness(&ctx, value.map(SValue::u8)), &hostile_word(&ctx, 3)?).map_err(e)?;
+            let root = CNode::comp(&CNode::pair(&w, &deep).map_err(e)?, &CNode::unit(&ctx)).map_err(e)?;
+            match value {
+                None => Ok((root.finalize_types().map_err(|e| e.to_string())?.to_vec_without_witness(), Vec::new())),
+                Some(_) => Ok(root.finalize_unpruned().map_err(|e| e.to_string())?.to_vec_with_witness()),
+            }
+        })
+    })
+}
+
+/// The most nodes one program's 256 KiB holds, within every limit: a witness
+/// of 8 bits, then `comp(p, p)` chained over `iden` until the encoding is
+/// full. With `value`, its spend. Every honest reading of a program is at
+/// most this one's work, node for node.
+fn widest_program(value: Option<u8>) -> Result<(Vec<u8>, Vec<u8>), String> {
+    use simplicityhl::simplicity::node::{CoreConstructible, WitnessConstructible};
+    let build = move |n: usize| {
+        built_deep(n, move || {
+            simplicityhl::simplicity::types::Context::with_context(|ctx| {
+                let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
+                let mut chain = CNode::iden(&ctx);
+                for _ in 0..n {
+                    chain = CNode::comp(&chain, &chain).map_err(e)?;
+                }
+                let w = CNode::comp(&CNode::witness(&ctx, value.map(SValue::u8)), &hostile_word(&ctx, 3)?).map_err(e)?;
+                let root = CNode::comp(&CNode::comp(&w, &chain).map_err(e)?, &CNode::unit(&ctx)).map_err(e)?;
+                match value {
+                    None => Ok((root.finalize_types().map_err(|e| e.to_string())?.to_vec_without_witness(), Vec::new())),
+                    Some(_) => Ok(root.finalize_unpruned().map_err(|e| e.to_string())?.to_vec_with_witness()),
+                }
+            })
+        })
+    };
+    let mut n = 299_600;
+    loop {
+        let (p, w) = build(n)?;
+        if p.len() <= crate::descriptor3::MAX_PROGRAM_BYTES {
+            return Ok((p, w));
+        }
+        n -= (p.len() - crate::descriptor3::MAX_PROGRAM_BYTES) * 8 / 7 + 1;
+    }
+}
+
+/// `n` witness nodes, each typed as 2^k units, side by side. With
+/// `values`, its spend (no bits).
+fn many_witnesses(n: usize, k: u32, values: bool) -> Result<(Vec<u8>, Vec<u8>), String> {
+    use simplicityhl::simplicity::node::{CoreConstructible, WitnessConstructible};
+    built_deep(n + k as usize, move || {
+        simplicityhl::simplicity::types::Context::with_context(|ctx| {
+            let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
+            let units = hostile_units(&ctx, k)?;
+            let value = || {
+                let mut v = SValue::unit();
+                for _ in 0..k {
+                    v = SValue::product(v.shallow_clone(), v);
+                }
+                v
+            };
+            let mut parts: Vec<CNode> = (0..n)
+                .map(|_| CNode::comp(&CNode::witness(&ctx, values.then(value)), &units).map_err(e))
+                .collect::<Result<_, _>>()?;
+            while parts.len() > 1 {
+                let mut next = Vec::new();
+                for two in parts.chunks(2) {
+                    next.push(if two.len() == 2 { CNode::pair(&two[0], &two[1]).map_err(e)? } else { two[0].clone() });
+                }
+                parts = next;
+            }
+            let root = CNode::comp(&parts[0], &CNode::unit(&ctx)).map_err(e)?;
+            if values {
+                Ok(root.finalize_unpruned().map_err(|e| e.to_string())?.to_vec_with_witness())
+            } else {
+                Ok((root.finalize_types().map_err(|e| e.to_string())?.to_vec_without_witness(), Vec::new()))
+            }
+        })
+    })
+}
+
+/// A contract of `program` whose `n` witness nodes are all named T, written `ty`.
+fn many_named(name: &str, program: &[u8], ty: &str, n: usize) -> Result<Value, String> {
+    let mut d = hostile_descriptor(name, program, ty)?;
+    d["template"]["tree"]["simplicity"]["witness_nodes"] = json!(vec!["T"; n]);
+    d["template_hash"] = crate::descriptor::template_hash(&d["template"]).into();
+    Ok(d)
+}
+
+/// The control block of a contract's one leaf, read with every stated limit
+/// off, so that a spend of a contract the limits refuse still has its stack.
+fn control_block_of(d: &Value) -> Result<Vec<u8>, String> {
+    let names = ["leaves", "levels", "width", "depth", "nodes"];
+    for n in names {
+        crate::budget::test_only_limit_off(n, true);
+    }
+    let r = Descriptor3::from_value(d).and_then(|d3| d3.model().derive(&Strings::new(), &Strings::new()));
+    for n in names {
+        crate::budget::test_only_limit_off(n, false);
+    }
+    let x = r?;
+    let cb = x.leaves["main"].control_block.clone().ok_or("no control block")?;
+    crate::descriptor::unhex_exact(&cb, cb.len() / 2)
+}
+
 /// The part of a refusal every reader's message holds: the limit it is over,
 /// or, for a type that is not the structure written, how the type is named.
 fn reason(msg: &str) -> String {
     for phrase in [
+        "levels deep, over the limit of 1024",
         "levels, over the limit of 64",
+        "levels, over the limit of 1024",
+        "leaves in all, over the limit of 65536",
         "leaves, over the limit of 65536",
         "wider than 33554432 bits, over the limit of 33554432",
+        "steps, over the limit of",
+        "not the leaf's cmr",
     ] {
         if msg.contains(phrase) {
             return phrase.to_string();
@@ -1584,6 +1764,11 @@ fn hostile() -> Result<Value, String> {
     program_case("the same, 3 x 2^39 bits: too wide", &hostile_program("mixed", 40)?);
     program_case("33 nodes whose type doubles 30 times", &built_program("doubling")?);
     program_case("a witness of 2^30 units from about 90 nodes", &built_program("units")?);
+    program_case("a type exactly 1,024 levels deep: take^1023(unit) under a witness", &deep_chain(1023)?);
+    program_case("a type 1,025 levels deep: take^1024(unit)", &deep_chain(1024)?);
+    program_case("a type 100,001 levels deep: take^100000(unit), 75 KB", &deep_chain(100_000)?);
+    let (widest, _) = widest_program(None)?;
+    program_case("the most nodes 256 KiB holds, within every limit: read", &widest);
 
     let mut descriptors = Vec::new();
     let mut descriptor_case = |name: &str, d: Value| {
@@ -1602,49 +1787,117 @@ fn hostile() -> Result<Value, String> {
         "the 2^30-unit witness, written as [[[();1024];1024];1024]",
         hostile_descriptor("hostile/units", &built_program("units")?, "[[[();1024];1024];1024]")?,
     );
+    descriptor_case(
+        "a contract whose program is the most nodes 256 KiB holds: read",
+        hostile_descriptor("hostile/widest", &widest, "u8")?,
+    );
+    descriptor_case(
+        "a witness typed 1,024 levels deep, written as u8: the message names its root",
+        hostile_descriptor("hostile/deep", &deep_chain(1023)?, "u8")?,
+    );
+    for (name, n, k, ty) in [
+        ("1,024 witness nodes of [();64]: 65,536 leaves in all, at the limit", 1024usize, 6u32, "[();64]"),
+        ("1,025 witness nodes of [();64]: 65,600 leaves in all", 1025, 6, "[();64]"),
+        ("4,096 witness nodes of [();64]", 4096, 6, "[();64]"),
+        ("1,024 witness nodes of [[();256];256]", 1024, 16, "[[();256];256]"),
+    ] {
+        let (program, _) = many_witnesses(n, k, false)?;
+        descriptor_case(name, many_named(&format!("hostile/nodes{n}x{k}"), &program, ty, n)?);
+    }
 
     let mut spends = Vec::new();
     let empty = Strings::new();
-    for (name, kind, k, ty) in [
-        ("61 one-element tuples around u1, 65,536 times, with an 8 KB spend", "word", 16, format!("[[{};256];256]", chain("u1", 61))),
-        ("the same around (), with a spend of no bits", "units", 16, format!("[[{};256];256]", chain("()", 61))),
-        ("at the leaf limit: [[(u1,);256];128] with a 4 KB spend", "word", 15, "[[(u1,);256];128]".to_string()),
-        ("at the leaf limit: [[((),);256];128] with a spend of no bits", "units", 15, "[[((),);256];128]".to_string()),
+    // Each spend carries its real stack, read with the stated limits off when
+    // its contract is over one; `limit` names the limit the case is over.
+    let mut spend_case = |name: &str, d: Value, pruned: Vec<u8>, witness: Vec<u8>, limit: Option<&str>| -> Result<(), String> {
+        let cb = control_block_of(&d)?;
+        let cmr = d["template"]["tree"]["simplicity"]["cmr"].as_str().expect("a root").to_string();
+        let stack = vec![witness, pruned, crate::descriptor::unhex_exact(&cmr, 32)?, cb];
+        let answer = match Descriptor3::from_value(&d) {
+            Err(e) => json!({"refused": reason(&e)}),
+            Ok(d3) => match walk_stack(&d3, &empty, &empty, &stack) {
+                Ok((leaf, r)) => {
+                    let v = serde_json::to_value(&r).map_err(|e| e.to_string())?;
+                    json!({"leaf": leaf, "values_sha256": values_digest(&v)})
+                }
+                Err(e) => json!({"fails": reason(&e)}),
+            },
+        };
+        let mut case = json!({"name": name, "descriptor": d, "stack": hexes(&stack), "answer": answer});
+        if let Some(l) = limit {
+            case["limit"] = l.into();
+        }
+        spends.push(case);
+        Ok(())
+    };
+    for (name, kind, k, ty, limit) in [
+        ("61 one-element tuples around u1, 65,536 times, with an 8 KB spend", "word", 16, format!("[[{};256];256]", chain("u1", 61)), Some("leaves,nodes")),
+        ("the same around (), with a spend of no bits", "units", 16, format!("[[{};256];256]", chain("()", 61)), Some("leaves,nodes")),
+        ("at the leaf limit: [[(u1,);256];128] with a 4 KB spend", "word", 15, "[[(u1,);256];128]".to_string(), None),
+        ("at the leaf limit: [[((),);256];128] with a spend of no bits", "units", 15, "[[((),);256];128]".to_string(), None),
     ] {
         let program = hostile_program(kind, k)?;
         let d = hostile_descriptor(&format!("hostile/{kind}{k}"), &program, &ty)?;
         let (pruned, witness) = hostile_spend(kind, k)?;
-        let answer = match Descriptor3::from_value(&d) {
-            Err(e) => json!({"refused": reason(&e)}),
-            Ok(d3) => {
-                let x = d3.model().derive(&empty, &empty)?;
-                let cb = crate::descriptor::unhex_exact(
-                    x.leaves["main"].control_block.as_deref().ok_or("no control block")?,
-                    x.leaves["main"].control_block.as_deref().unwrap_or("").len() / 2,
-                )?;
-                let cmr = d["template"]["tree"]["simplicity"]["cmr"].as_str().expect("a root");
-                let stack = vec![witness.clone(), pruned.clone(), crate::descriptor::unhex_exact(cmr, 32)?, cb];
-                let answer = match walk_stack(&d3, &empty, &empty, &stack) {
-                    Ok((leaf, r)) => {
-                        let v = serde_json::to_value(&r).map_err(|e| e.to_string())?;
-                        json!({"leaf": leaf, "values_sha256": values_digest(&v)})
-                    }
-                    Err(e) => json!({"fails": reason(&e)}),
-                };
-                spends.push(json!({"name": name, "descriptor": d, "stack": hexes(&stack), "answer": answer}));
-                continue;
-            }
-        };
-        spends.push(json!({"name": name, "descriptor": d, "stack": [], "answer": answer}));
+        spend_case(name, d, pruned, witness, limit)?;
+    }
+    {
+        let (program, _) = limits_program(None)?;
+        let d = hostile_descriptor("hostile/limits", &program, &chain("u8", 63))?;
+        let (pruned, witness) = limits_program(Some(0x5a))?;
+        spend_case(
+            "at both depth limits: a type 1,024 levels deep beside a witness written 64 levels deep, read",
+            d,
+            pruned,
+            witness,
+            None,
+        )?;
+    }
+    {
+        let honest = hostile_descriptor("hostile/word15", &hostile_program("word", 15)?, "[[(u1,);256];128]")?;
+        for (name, d, j) in [
+            ("a padded chain of 4,096 under the honest leaf's root and control block (3.7 KB)", 4096usize, 12u32),
+            ("a padded chain of 8,192 under the honest leaf's root and control block (7.3 KB)", 8192, 13),
+        ] {
+            let (pruned, witness) = padded_chain(d, j)?;
+            spend_case(name, honest.clone(), pruned, witness, Some("depth"))?;
+        }
+    }
+    {
+        let program = hostile_program("units", 30)?;
+        let d = hostile_descriptor("hostile/units30", &program, "[[[();1024];1024];1024]")?;
+        let (pruned, witness) = hostile_spend("units", 30)?;
+        spend_case(
+            "the 2^30-unit witness written as [[[();1024];1024];1024], with a spend of no bits",
+            d,
+            pruned,
+            witness,
+            Some("leaves,nodes"),
+        )?;
+    }
+    for (name, n, k, ty, limit) in [
+        ("1,024 witness nodes of [();64] with a spend of no bits: read at the limit", 1024usize, 6u32, "[();64]", None),
+        ("1,024 witness nodes of [[();256];256] with a spend of no bits", 1024, 16, "[[();256];256]", Some("nodes")),
+    ] {
+        let (program, _) = many_witnesses(n, k, false)?;
+        let d = many_named(&format!("hostile/nodes{n}x{k}"), &program, ty, n)?;
+        let (pruned, witness) = many_witnesses(n, k, true)?;
+        spend_case(name, d, pruned, witness, limit)?;
+    }
+
+    {
+        let d = hostile_descriptor("hostile/widest", &widest, "u8")?;
+        let (pruned, witness) = widest_program(Some(0x2a))?;
+        spend_case("a spend of the program of the most nodes 256 KiB holds: read", d, pruned, witness, None)?;
+        let d = hostile_descriptor("hostile/word19", &hostile_program("word", 19)?, "[[u8;256];256]")?;
+        let (pruned, witness) = hostile_spend("word", 19)?;
+        spend_case("the largest written value: [[u8;256];256] with a 64 KiB spend, read", d, pruned, witness, None)?;
     }
 
     let mut pruned = Vec::new();
-    for (name, kind, k) in [("a spend of the 2^30-unit witness with no bits", "", 0), ("a spend whose witness is a 2^36-bit word", "word", 36)] {
-        let (program, witness) = if kind.is_empty() {
-            (base64_decode(&built_program_b64("units")?)?, Vec::new())
-        } else {
-            (hostile_program(kind, k)?, vec![0u8; 16])
-        };
+    for (name, kind, k) in [("a spend of a witness of 2^40 units with no bits", "units", 40), ("a spend whose witness is a 2^36-bit word", "word", 36)] {
+        let program = hostile_program(kind, k)?;
+        let witness = if kind == "units" { Vec::new() } else { vec![0u8; 16] };
         let answer = match read_pruned_cost(&witness, &program) {
             Ok(c) => json!({"cost_milli": c}),
             Err(e) => json!({"refused": reason(&e)}),
@@ -1661,19 +1914,47 @@ fn hostile() -> Result<Value, String> {
         }
     }
 
+    // The limit a case is over, for the tests that switch it off.
+    let tag = |list: &mut Vec<Value>, name: &str, limit: &str| {
+        for c in list.iter_mut() {
+            if c["name"] == name {
+                c["limit"] = limit.into();
+            }
+        }
+    };
+    tag(&mut types, "300 levels of arrays", "levels");
+    tag(&mut programs, "a type 100,001 levels deep: take^100000(unit), 75 KB", "depth");
+    tag(&mut programs, "a witness typed as the 2^36-bit word", "width");
+    // The largest honest readings: within every limit, and the counts each
+    // reader's step budget is set from. A reader whose code is not optimized
+    // (pure Python, an unoptimized build) reads them in more than the file's
+    // seconds, and is given these.
+    let slow = |list: &mut Vec<Value>, name: &str| {
+        for c in list.iter_mut() {
+            if c["name"] == name {
+                c["seconds_unoptimized"] = 300.into();
+            }
+        }
+    };
+    slow(&mut programs, "the most nodes 256 KiB holds, within every limit: read");
+    slow(&mut descriptors, "a contract whose program is the most nodes 256 KiB holds: read");
+    slow(&mut spends, "a spend of the program of the most nodes 256 KiB holds: read");
     Ok(json!({
         "vectors": "hostile",
         "about": "Inputs built to make a reader's work outgrow what it was given: a reader's work on a \
                   descriptor and on a spend is at most in proportion to the descriptor's bytes plus the \
-                  spend's witness bits. Each reader answers every case as given here, within seconds and \
-                  well within 2 GB. types: a type string's leaf count, or its refusal. programs: a program \
+                  spend's witness bits. Each reader answers every case as given here, within the seconds and \
+                  the memory of limits, each case in a process of its own; a reader whose code is not \
+                  optimized (pure Python, an unoptimized build) is given seconds_unoptimized where a \
+                  case names it, for the largest honest readings. types: a type string's leaf count, or its refusal. programs: a program \
                   without witness data, read: its root, cost bound and witness types, or its refusal. \
                   descriptors: a contract, read or refused. spends: a contract and a spend's witness stack: \
                   the refusal of the contract, or the leaf the walk reads and the SHA-256 of the values it \
                   reads, written as compact JSON with sorted keys, or that the walk fails. pruned: a spend's \
                   pruned program and witness data: its cost bound, or its refusal. words: how a reader \
                   writes the word of 2^log bits. A refusal gives the part every reader's message \
-                  holds.",
+                  holds. A case over a stated limit names it (limit): with that limit switched off, \
+                  a reader's step budget or depth gauge still stops it, or it is read in bounded time.",
         "limits": {"seconds": 20, "memory_mb": 2048},
         "types": types,
         "programs": programs,
@@ -1684,6 +1965,3 @@ fn hostile() -> Result<Value, String> {
     }))
 }
 
-fn built_program_b64(kind: &str) -> Result<String, String> {
-    Ok(base64_encode(&built_program(kind)?))
-}

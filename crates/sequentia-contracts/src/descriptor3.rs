@@ -27,8 +27,10 @@ use serde_json::{Map, Value};
 use simplicityhl::simplicity::dag::{DagLike, InternalSharing};
 use simplicityhl::simplicity::jet::Elements;
 use simplicityhl::simplicity::node::Inner;
+
+use crate::budget::{self, Deeper};
 use simplicityhl::simplicity::types::Final;
-use simplicityhl::simplicity::{BitIter, CommitNode, RedeemNode};
+use simplicityhl::simplicity::{BitIter, CommitNode};
 
 use crate::descriptor::{
     check_integers, check_json_depth, parse_json, printable_value, script_num, template_hash,
@@ -139,7 +141,9 @@ pub const MAX_TYPE_LEVELS: usize = 64;
 /// [`MAX_TYPE_LEAVES`].
 #[must_use]
 pub fn leaf_count(t: &Ty) -> u64 {
-    let over = MAX_TYPE_LEAVES + 1;
+    budget::step(1);
+    let _level = Deeper::written();
+    let over = if budget::limit_on("leaves") { MAX_TYPE_LEAVES + 1 } else { u64::MAX / 4 };
     match t {
         Ty::Word(_) | Ty::Bool | Ty::Pubkey | Ty::Signature => 1,
         Ty::Tuple(items) if items.is_empty() => 1,
@@ -157,12 +161,16 @@ pub fn leaf_count(t: &Ty) -> u64 {
 /// When the string is not a type of the grammar, or has more than
 /// [`MAX_TYPE_LEAVES`] leaves.
 pub fn parse_type(s: &str) -> Result<Ty, String> {
+    budget::reading(|| parse_type_(s))
+}
+
+fn parse_type_(s: &str) -> Result<Ty, String> {
     let mut p = TyParser { s: s.as_bytes(), i: 0, depth: 0 };
     let t = p.ty()?;
     if p.i != p.s.len() {
         return Err(format!("type {s:?} is not in the grammar"));
     }
-    if leaf_count(&t) > MAX_TYPE_LEAVES {
+    if leaf_count(&t) > MAX_TYPE_LEAVES && budget::limit_on("leaves") {
         return Err(format!(
             "type {s:?} has more than {MAX_TYPE_LEAVES} leaves, over the limit of {MAX_TYPE_LEAVES}"
         ));
@@ -199,8 +207,10 @@ impl TyParser<'_> {
         }
     }
     fn ty(&mut self) -> Result<Ty, String> {
+        budget::step(1);
+        let _level = Deeper::written();
         self.depth += 1;
-        if self.depth > MAX_TYPE_LEVELS {
+        if self.depth > MAX_TYPE_LEVELS && budget::limit_on("levels") {
             return Err(format!(
                 "type {:?} has more than {MAX_TYPE_LEVELS} levels, over the limit of {MAX_TYPE_LEVELS}",
                 String::from_utf8_lossy(self.s)
@@ -287,9 +297,16 @@ impl TyParser<'_> {
     }
 }
 
-/// The structure of a type as the Simplicity library's type, so that it
-/// compares with the type a decoder infers.
-#[must_use]
+/// Whether a written type holds parts (a tuple of one or more, an array, an
+/// `Either`, an `Option`): a level of a walk over it.
+fn is_container(t: &Ty) -> bool {
+    match t {
+        Ty::Tuple(items) => !items.is_empty(),
+        Ty::Either(..) | Ty::Option(_) | Ty::Array(..) => true,
+        _ => false,
+    }
+}
+
 /// The `fold` of a tuple's or an array's element structures.
 fn fold_structures(items: &[Arc<Final>]) -> Arc<Final> {
     if items.len() == 1 {
@@ -301,7 +318,12 @@ fn fold_structures(items: &[Arc<Final>]) -> Arc<Final> {
     Final::product(fold_structures(&items[..h]), fold_structures(&items[h..]))
 }
 
+/// The structure of a type as the Simplicity library's type, so that it
+/// compares with the type a decoder infers.
+#[must_use]
 pub fn structure(t: &Ty) -> Arc<Final> {
+    budget::step(1);
+    let _level = is_container(t).then(Deeper::written);
     fn word(n: u32) -> Arc<Final> {
         if n == 1 {
             Final::sum(Final::unit(), Final::unit())
@@ -385,6 +407,10 @@ fn word_log(f: &Final, memo: &mut HashMap<[u8; 32], Option<u32>>) -> Option<u32>
     if let Some(n) = memo.get(&key) {
         return *n;
     }
+    // Recursive over the type, under the gauge: a program's types are at most
+    // 1,024 levels deep (refused at decoding), and each level is one frame.
+    budget::step(1);
+    let _level = Deeper::program();
     let n = if let Some((a, b)) = f.as_sum() {
         (a.is_unit() && b.is_unit()).then_some(0)
     } else if let Some((a, b)) = f.as_product() {
@@ -415,9 +441,13 @@ pub fn structure_text(f: &Final) -> String {
         if let Some(s) = memo.get(&key) {
             return s.clone();
         }
+        // The word walk first, so the two walks do not both count this level.
+        let wl = word_log(f, words);
+        budget::step(1);
+        let _level = Deeper::program();
         let s = if f.is_unit() {
             "1".to_string()
-        } else if let Some(n) = word_log(f, words).filter(|n| *n <= MAX_WORD_LOG) {
+        } else if let Some(n) = wl.filter(|n| *n <= MAX_WORD_LOG) {
             format!("w{}", 1u64 << n)
         } else if let Some((a, b)) = f.as_sum() {
             format!("({}+{})", go(a, memo, words), go(b, memo, words))
@@ -447,9 +477,13 @@ pub fn structure_brief(f: &Final) -> String {
         if let Some(n) = memo.get(&key) {
             return *n;
         }
+        // The word walk first, so the two walks do not both count this level.
+        let wl = word_log(f, words);
+        budget::step(1);
+        let _level = Deeper::program();
         let n = if f.is_unit() {
             1
-        } else if let Some(n) = word_log(f, words) {
+        } else if let Some(n) = wl {
             if n <= MAX_WORD_LOG {
                 1 + (1u64 << n).to_string().len() as u64
             } else {
@@ -486,6 +520,8 @@ pub fn value_bits(t: &Ty, v: &Value) -> Result<Vec<bool>, String> {
 }
 
 fn put_value(t: &Ty, v: &Value, out: &mut Vec<bool>) -> Result<(), String> {
+    budget::step(1);
+    let _level = Deeper::written();
     let bad = || format!("{v} is not a value of type {t}");
     match t {
         Ty::Word(n) if *n <= 4 => {
@@ -568,6 +604,8 @@ fn put_hex(v: &Value, width: usize, out: &mut Vec<bool>) -> Result<(), String> {
 /// # Errors
 /// When the bits run out.
 pub fn bits_value(t: &Ty, bits: &[bool], at: &mut usize) -> Result<Value, String> {
+    budget::step(1);
+    let _level = Deeper::written();
     let take = |n: usize, at: &mut usize| -> Result<Vec<bool>, String> {
         if *at + n > bits.len() {
             return Err("the bits run out".into());
@@ -1055,6 +1093,10 @@ impl Descriptor3 {
     /// # Errors
     /// The first rule the file breaks.
     pub fn from_value(value: &Value) -> Result<Self, String> {
+        budget::reading(|| Self::from_value_(value))
+    }
+
+    fn from_value_(value: &Value) -> Result<Self, String> {
         let top = fields(
             value,
             "descriptor",
@@ -1448,6 +1490,8 @@ fn constructors(t: &Ty) -> Option<[&'static str; 2]> {
 
 /// True when the branch prefixes cover every value of `t` exactly once.
 fn partitions(t: &Ty, prefixes: &[&[String]]) -> bool {
+    budget::step(1);
+    let _level = Deeper::written();
     if prefixes.iter().any(|p| p.is_empty()) {
         return prefixes.len() == 1;
     }
@@ -1663,6 +1707,7 @@ fn bound_of(node: &CommitNode) -> u64 {
     let mut cost: HashMap<*const CommitNode, u64> = HashMap::new();
     let mut last = 0;
     for item in node.post_order_iter::<InternalSharing>() {
+        budget::step(1);
         let n = item.node;
         let k = |c: &Arc<CommitNode>| cost[&(c.as_ref() as *const CommitNode)];
         let arrow = n.arrow();
@@ -1690,6 +1735,7 @@ fn bound_of(node: &CommitNode) -> u64 {
 fn cannot_succeed(node: &CommitNode) -> HashMap<*const CommitNode, bool> {
     let mut marks: HashMap<*const CommitNode, bool> = HashMap::new();
     for item in node.post_order_iter::<InternalSharing>() {
+        budget::step(1);
         let n = item.node;
         let m = |c: &Arc<CommitNode>| marks[&(c.as_ref() as *const CommitNode)];
         let cannot = match n.inner() {
@@ -1714,7 +1760,17 @@ fn cannot_succeed(node: &CommitNode) -> HashMap<*const CommitNode, bool> {
 ///
 /// # Errors
 /// When the root cannot succeed: there is no cost program.
-pub fn cost_program_milli(node: &Arc<CommitNode>) -> Result<u64, String> {
+pub(crate) fn cost_program_milli(node: &Arc<CommitNode>) -> Result<u64, String> {
+    // The library finalizes the cost program's types recursively, and drops
+    // its nodes so: on a stack made for as many nodes as bytes, which is more
+    // than the program's bytes. Its work is a fixed number of passes over the
+    // program's nodes, counted here.
+    let nodes = node.as_ref().post_order_iter::<InternalSharing>().count();
+    budget::step(4 * nodes as u64);
+    budget::sized(nodes, || cost_program_on_stack(node))
+}
+
+fn cost_program_on_stack(node: &Arc<CommitNode>) -> Result<u64, String> {
     use simplicityhl::simplicity::node::{
         ConstructNode, CoreConstructible, JetConstructible, WitnessConstructible,
     };
@@ -1772,28 +1828,72 @@ pub fn cost_program_milli(node: &Arc<CommitNode>) -> Result<u64, String> {
     })
 }
 
-/// Decodes a program without witness data, with the Elements jets, and
-/// reads its witness nodes' types in encoding order. Refuses a program that
-/// does not decode, has a disconnect node or a hidden node other than a
-/// `fail`'s root, or has a witness node wider than [`MAX_WITNESS_BITS`]. A
-/// type is handled by its root and width alone: nothing here builds a value.
-///
-/// # Errors
-/// Says why.
-pub fn decode_program(bytes: &[u8]) -> Result<(Arc<CommitNode>, Vec<Arc<Final>>), String> {
+/// The deepest a type of a program's node may be.
+pub const MAX_TYPE_DEPTH: usize = 1024;
+
+/// Decodes a committed program, or a spend's pruned program (`spend`), without
+/// witness data, and refuses one whose types are deeper than
+/// [`MAX_TYPE_DEPTH`] or with a witness node wider than [`MAX_WITNESS_BITS`].
+/// Runs on a stack made for the program ([`budget::sized`]): the library's
+/// decoder recurses per level of a type, and a refused program is dropped
+/// there. A caller that keeps the node holds it on such a stack too.
+fn decode_any(bytes: &[u8], spend: bool) -> Result<(Arc<CommitNode>, Vec<Arc<Final>>), String> {
     if bytes.len() > MAX_PROGRAM_BYTES {
         return Err(format!(
             "the program is {} bytes, more than the limit of {MAX_PROGRAM_BYTES}",
             bytes.len()
         ));
     }
-    let node = CommitNode::decode::<_, Elements>(BitIter::from(bytes))
-        .map_err(|e| format!("the program does not decode: {e}"))?;
+    // The depth limit is not switched off even in the tests: it is what keeps
+    // the library's own recursion on a program's types (its decoder, its type
+    // finalizer, and the drop of those types) within the thread sized for it.
+    // The library cannot be gauged; this reader's own walks are.
+    let depth_on = true;
+    let width_on = budget::limit_on("width");
+    // On a thread sized for the library's recursion, which counts its work
+    // for the caller to add: a refused program is dropped there.
+    let (result, work) = budget::sized(bytes.len(), || {
+        let mut work = 0u64;
+        let r = decode_checked(bytes, spend, depth_on, width_on, &mut work);
+        (r, work)
+    });
+    budget::step(work);
+    let (node, witness_types) = result?;
+    if spend {
+        check_sharing(&node, None)?;
+    }
+    Ok((node, witness_types))
+}
+
+fn decode_checked(
+    bytes: &[u8],
+    spend: bool,
+    depth_on: bool,
+    width_on: bool,
+    work: &mut u64,
+) -> Result<(Arc<CommitNode>, Vec<Arc<Final>>), String> {
+    // A committed program is decoded with the library's sharing check; a
+    // spend's pruned program by the library's redeem decoder's steps (its
+    // types finalized as encoded), its sharing checked by the caller, without
+    // and then with its witness values.
+    let node = if spend {
+        simplicityhl::simplicity::types::Context::with_context(|ctx| {
+            simplicityhl::simplicity::node::ConstructNode::decode::<_, Elements>(&ctx, BitIter::from(bytes))
+                .map_err(|e| e.to_string())?
+                .finalize_types()
+                .map_err(|e| e.to_string())
+        })
+        .map_err(|e| format!("the program does not decode: {e}"))?
+    } else {
+        CommitNode::decode::<_, Elements>(BitIter::from(bytes))
+            .map_err(|e| format!("the program does not decode: {e}"))?
+    };
     let mut witness_types = Vec::new();
     for item in node.as_ref().post_order_iter::<InternalSharing>() {
+        *work += 1;
         match item.node.inner() {
             Inner::Disconnect(..) => return Err("the program has a disconnect node".into()),
-            Inner::AssertL(_, h) | Inner::AssertR(h, _) if *h != fail_root() => {
+            Inner::AssertL(_, h) | Inner::AssertR(h, _) if !spend && *h != fail_root() => {
                 return Err(format!(
                     "the program does not decode: the program has a hidden node whose root {h} is not a fail's; \
                      a program compiled with debug symbols holds such nodes: seal one compiled without them"
@@ -1803,8 +1903,53 @@ pub fn decode_program(bytes: &[u8]) -> Result<(Arc<CommitNode>, Vec<Arc<Final>>)
             _ => {}
         }
     }
-    check_witness_widths(&witness_types)?;
+    if depth_on {
+        let mut depths = HashMap::new();
+        for item in node.as_ref().post_order_iter::<InternalSharing>() {
+            let arrow = item.node.arrow();
+            for t in [&arrow.source, &arrow.target] {
+                if type_depth(t, &mut depths, work) > MAX_TYPE_DEPTH {
+                    return Err(format!(
+                        "a type of the program is more than {MAX_TYPE_DEPTH} levels deep, over the limit of {MAX_TYPE_DEPTH}"
+                    ));
+                }
+            }
+        }
+    }
+    if width_on {
+        check_witness_widths(&witness_types)?;
+    }
     Ok((node, witness_types))
+}
+
+/// A type's depth (unit is 1, a sum or a product one more than its deeper
+/// part), computed for every part without recursion, each once.
+fn type_depth(t: &Arc<Final>, memo: &mut HashMap<[u8; 32], usize>, work: &mut u64) -> usize {
+    let key = |x: &Final| -> [u8; 32] { x.tmr().to_byte_array() };
+    let mut stack: Vec<(Arc<Final>, bool)> = vec![(Arc::clone(t), false)];
+    while let Some((x, ready)) = stack.pop() {
+        *work += 1;
+        if memo.contains_key(&key(&x)) {
+            continue;
+        }
+        let Some((a, b)) = x.as_sum().or_else(|| x.as_product()) else {
+            memo.insert(key(&x), 1);
+            continue;
+        };
+        let (a, b) = (Arc::clone(a), Arc::clone(b));
+        if ready {
+            let d = 1 + memo[&key(&a)].max(memo[&key(&b)]);
+            memo.insert(key(&x), d);
+        } else {
+            stack.push((x, true));
+            for c in [a, b] {
+                if !memo.contains_key(&key(&c)) {
+                    stack.push((c, false));
+                }
+            }
+        }
+    }
+    memo[&key(t)]
 }
 
 /// Refuses a witness node wider than [`MAX_WITNESS_BITS`].
@@ -1817,19 +1962,84 @@ fn check_witness_widths(types: &[Arc<Final>]) -> Result<(), String> {
     }
 }
 
-/// Refuses a spend's pruned program with a witness node wider than
-/// [`MAX_WITNESS_BITS`], from its types alone, before its witness data is read.
-fn check_spend_widths(program: &[u8]) -> Result<(), String> {
-    let Ok(node) = CommitNode::decode::<_, Elements>(BitIter::from(program)) else {
-        return Ok(()); // the decoder that reads the witness data says why
-    };
-    let types: Vec<Arc<Final>> = node
-        .as_ref()
-        .post_order_iter::<InternalSharing>()
-        .filter(|i| matches!(i.node.inner(), Inner::Witness(..)))
-        .map(|i| Arc::clone(&i.node.arrow().target))
-        .collect();
-    check_witness_widths(&types).map_err(|e| format!("the pruned program does not decode: {e}"))
+/// Reads each witness node's value of a spend's pruned program from its
+/// witness data, in the order the encoding lists the nodes, as the library
+/// reads them but without building a value (typeSkip), and checks the
+/// program's sharing with those values. Returns each witness node's bits, by
+/// node.
+fn read_spend_witness(
+    pruned: &Arc<CommitNode>,
+    witness: &[u8],
+) -> Result<HashMap<*const CommitNode, Vec<bool>>, String> {
+    let mut bits = BitIter::from(witness);
+    let mut memo = HashMap::new();
+    let mut values: HashMap<*const CommitNode, Vec<bool>> = HashMap::new();
+    for item in pruned.as_ref().post_order_iter::<InternalSharing>() {
+        if let Inner::Witness(..) = item.node.inner() {
+            let v = read_value_bits(&item.node.arrow().target, &mut bits, &mut memo)?;
+            values.insert(item.node as *const CommitNode, v);
+        }
+    }
+    // The witness data ends with the last value, padded to a whole byte with zeros.
+    let rest: Vec<bool> = bits.take(8).collect();
+    if rest.len() >= 8 {
+        return Err("the witness data has bytes left over".into());
+    }
+    if rest.iter().any(|b| *b) {
+        return Err("the witness data ends in padding that is not zero".into());
+    }
+    check_sharing(pruned, Some(&values))?;
+    Ok(values)
+}
+
+/// Refuses a pruned program in which two nodes are one expression: the same
+/// combinator, jet, word or hidden root, children alike, the same types, and,
+/// once the witness values are known (`values`), for a witness node the same
+/// value. Without values, a witness node and the nodes above it are never
+/// alike another.
+fn check_sharing(
+    pruned: &Arc<CommitNode>,
+    values: Option<&HashMap<*const CommitNode, Vec<bool>>>,
+) -> Result<(), String> {
+    let mut classes: HashMap<(&'static str, Vec<usize>, Vec<u8>, [u8; 32], [u8; 32]), usize> = HashMap::new();
+    let mut ids: Vec<usize> = Vec::new();
+    let mut above: Vec<bool> = Vec::new();
+    for item in pruned.as_ref().post_order_iter::<InternalSharing>() {
+        budget::step(1);
+        let n = item.node;
+        let children: Vec<usize> = [item.left_index, item.right_index].into_iter().flatten().collect();
+        let aw = matches!(n.inner(), Inner::Witness(..)) || children.iter().any(|c| above[*c]);
+        above.push(aw);
+        if aw && values.is_none() {
+            ids.push(usize::MAX - ids.len());
+            continue;
+        }
+        let kids: Vec<usize> = children.iter().map(|i| ids[*i]).collect();
+        let payload: Vec<u8> = match n.inner() {
+            Inner::Witness(..) => values.expect("values")[&(n as *const CommitNode)]
+                .iter()
+                .map(|b| u8::from(*b))
+                .collect(),
+            Inner::Jet(..) | Inner::Word(..) | Inner::Fail(..) | Inner::AssertL(..) | Inner::AssertR(..) => {
+                n.cmr().as_ref().to_vec()
+            }
+            _ => Vec::new(),
+        };
+        let key = (
+            inner_name(n.inner()),
+            kids,
+            payload,
+            n.arrow().source.tmr().to_byte_array(),
+            n.arrow().target.tmr().to_byte_array(),
+        );
+        if classes.contains_key(&key) {
+            return Err("the program's sharing is not maximal".into());
+        }
+        let id = classes.len();
+        classes.insert(key, id);
+        ids.push(id);
+    }
+    Ok(())
 }
 
 /// The cost of a decoded program: its cost program's bound, and its own
@@ -1837,17 +2047,21 @@ fn check_spend_widths(program: &[u8]) -> Result<(), String> {
 ///
 /// # Errors
 /// When the root cannot succeed.
-pub fn program_costs(node: &Arc<CommitNode>) -> Result<(u64, u64), String> {
+pub(crate) fn program_costs(node: &Arc<CommitNode>) -> Result<(u64, u64), String> {
     Ok((cost_program_milli(node)?, bound_of(node)))
 }
 
-/// Decodes a program ([`decode_program`]) and reads its root, its witness
+/// Decodes a program and reads its root, its witness
 /// nodes' types and its costs.
 ///
 /// # Errors
 /// Says why.
 pub fn read_program(bytes: &[u8]) -> Result<ProgramFacts, String> {
-    let (node, witness_types) = decode_program(bytes)?;
+    budget::reading(|| budget::sized(bytes.len(), || read_program_(bytes)))
+}
+
+fn read_program_(bytes: &[u8]) -> Result<ProgramFacts, String> {
+    let (node, witness_types) = decode_any(bytes, false)?;
     let (cost_milli, fail_at_zero_milli) = program_costs(&node)?;
     Ok(ProgramFacts {
         cmr: hex(node.cmr().as_ref()),
@@ -1857,13 +2071,6 @@ pub fn read_program(bytes: &[u8]) -> Result<ProgramFacts, String> {
     })
 }
 
-fn cost_milli(node: &RedeemNode) -> u64 {
-    let s = format!("{:?}", node.bounds().cost);
-    s.trim_start_matches("Cost(")
-        .trim_end_matches(')')
-        .parse()
-        .expect("Cost prints as Cost(n)")
-}
 
 /// `max_cost_wu`: the cost bound in weight units, rounded up.
 #[must_use]
@@ -1872,9 +2079,14 @@ pub fn milli_to_wu(milli: u64) -> u64 {
 }
 
 fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
-    // Decode (refusing a witness node too wide), compare the types, and only
+    budget::sized(leaf.program.len(), || check_program_(leaf))
+}
+
+fn check_program_(leaf: &SimplicityLeaf3) -> Result<(), String> {
+    // Decode (refusing a type too deep or a witness node too wide), count the
+    // written leaves of the witness nodes in all, compare the types, and only
     // then cost the program.
-    let (node, witness_types) = decode_program(&leaf.program)?;
+    let (node, witness_types) = decode_any(&leaf.program, false)?;
     let cmr = hex(node.cmr().as_ref());
     if cmr != leaf.cmr {
         return Err(format!(
@@ -1891,11 +2103,27 @@ fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
     }
     let declared: BTreeMap<&str, &Witness3> =
         leaf.witness.iter().map(|w| (w.name.as_str(), w)).collect();
-    for (i, (n, ty)) in leaf.witness_nodes.iter().zip(&witness_types).enumerate() {
+    let mut written: BTreeMap<&str, (Ty, u64)> = BTreeMap::new();
+    let mut total = 0u64;
+    for (i, n) in leaf.witness_nodes.iter().enumerate() {
         let w = declared.get(n.as_str()).ok_or_else(|| {
             format!("witness_nodes[{i}] names {n}, which is no declared witness")
         })?;
-        let want = structure(&parse_type(w.ty.as_deref().expect("a type"))?);
+        if !written.contains_key(n.as_str()) {
+            let t = parse_type(w.ty.as_deref().expect("a type"))?;
+            let c = leaf_count(&t);
+            written.insert(n.as_str(), (t, c));
+        }
+        total += written[n.as_str()].1;
+        if total > MAX_TYPE_LEAVES && budget::limit_on("nodes") {
+            return Err(format!(
+                "the leaf's witness nodes have more than {MAX_TYPE_LEAVES} leaves in all, over the limit of {MAX_TYPE_LEAVES}"
+            ));
+        }
+    }
+    for (i, (n, ty)) in leaf.witness_nodes.iter().zip(&witness_types).enumerate() {
+        let w = declared[n.as_str()];
+        let want = structure(&written[n.as_str()].0);
         if want.tmr() != ty.tmr() {
             return Err(format!(
                 "witness node {i} ({n}) is of type {}, not the structure of {}",
@@ -2100,11 +2328,17 @@ pub type Reading = BTreeMap<String, Value>;
 /// # Errors
 /// When the walk fails; it then reads nothing.
 pub fn walk(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Reading, String> {
-    let template = CommitNode::decode::<_, Elements>(BitIter::from(leaf.program.as_slice()))
+    budget::reading(|| budget::sized(leaf.program.len() + program.len(), || walk_(leaf, witness, program)))
+}
+
+/// Cheap checks first: the pruned program is decoded without its witness
+/// data, its root compared with the leaf's, its positions walked against the
+/// template's and each reached witness node's type checked against the
+/// written one, all before a single value is read.
+fn walk_(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Reading, String> {
+    let (template, _) = decode_any(&leaf.program, false)
         .map_err(|e| format!("the template's program does not decode: {e}"))?;
-    check_spend_widths(program)?;
-    let pruned = RedeemNode::decode::<_, _, Elements>(BitIter::from(program), BitIter::from(witness))
-        .map_err(|e| format!("the pruned program does not decode: {e}"))?;
+    let (pruned, _) = decode_any(program, true).map_err(|e| format!("the pruned program does not decode: {e}"))?;
     if hex(pruned.cmr().as_ref()) != leaf.cmr {
         return Err(format!(
             "the pruned program's root is {}, not the leaf's cmr {}",
@@ -2120,12 +2354,11 @@ pub fn walk(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Re
             index.insert(item.node as *const CommitNode, k);
         }
     }
-    let declared: BTreeMap<&str, &Witness3> =
-        leaf.witness.iter().map(|w| (w.name.as_str(), w)).collect();
-    let mut reached: BTreeMap<String, Value> = BTreeMap::new();
+    let mut reached: Vec<(usize, &CommitNode)> = Vec::new();
     let mut done: BTreeSet<(usize, usize)> = BTreeSet::new();
-    let mut stack: Vec<(&CommitNode, &RedeemNode)> = vec![(template.as_ref(), pruned.as_ref())];
+    let mut stack: Vec<(&CommitNode, &CommitNode)> = vec![(template.as_ref(), pruned.as_ref())];
     while let Some((t, p)) = stack.pop() {
+        budget::step(1);
         if !done.insert((t as *const _ as usize, p as *const _ as usize)) {
             continue;
         }
@@ -2165,37 +2398,52 @@ pub fn walk(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Re
             }
             (Inner::AssertL(a, h), Inner::AssertL(c, g)) if h == g => stack.push((a, c)),
             (Inner::AssertR(h, b), Inner::AssertR(g, d)) if h == g => stack.push((b, d)),
-            (Inner::Witness(..), Inner::Witness(v)) => {
-                let k = index[&(t as *const CommitNode)];
-                let name = &leaf.witness_nodes[k];
-                let w = declared[name.as_str()];
-                let ty = parse_type(w.ty.as_deref().expect("a type"))?;
-                let spend = &p.arrow().target;
-                if !narrows(spend, &structure(&ty)) {
-                    return Err(format!(
-                        "witness {name} is of type {} in the spend, which does not narrow the structure of {}",
-                        structure_brief(spend),
-                        w.ty.as_deref().unwrap_or("")
-                    ));
-                }
-                let bits: Vec<bool> = v.iter_compact().collect();
-                let mut at = 0;
-                let value = read_under(&ty, spend, &bits, &mut at)?;
-                if at != bits.len() {
-                    return Err(format!("witness {name}'s value is not of its type's width"));
-                }
-                let merged = match reached.get(name) {
-                    None => value,
-                    Some(prev) => merge(prev, &value).ok_or_else(|| {
-                        format!("witness {name} carries two values in one spend")
-                    })?,
-                };
-                reached.insert(name.clone(), merged);
-            }
+            (Inner::Witness(..), Inner::Witness(..)) => reached.push((index[&(t as *const CommitNode)], p)),
             _ => return Err(mismatch()),
         }
     }
-    Ok(reached)
+    reached.sort_by_key(|(k, p)| (*k, *p as *const CommitNode as usize));
+    // The types, before any value.
+    let declared: BTreeMap<&str, &Witness3> =
+        leaf.witness.iter().map(|w| (w.name.as_str(), w)).collect();
+    let mut written: BTreeMap<&str, Ty> = BTreeMap::new();
+    let mut readers: BTreeMap<&str, Reader> = BTreeMap::new();
+    for (k, p) in &reached {
+        let name = leaf.witness_nodes[*k].as_str();
+        let w = declared[name];
+        if !written.contains_key(name) {
+            written.insert(name, parse_type(w.ty.as_deref().expect("a type"))?);
+        }
+        let reader = readers.entry(name).or_insert_with(|| Reader { memo: HashMap::new() });
+        let declared_structure = reader.structure(&written[name]);
+        let spend = &p.arrow().target;
+        if !narrows(spend, &declared_structure) {
+            return Err(format!(
+                "witness {name} is of type {} in the spend, which does not narrow the structure of {}",
+                structure_brief(spend),
+                w.ty.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    let values = read_spend_witness(&pruned, witness).map_err(|e| format!("the pruned program does not decode: {e}"))?;
+    let mut out: BTreeMap<String, Value> = BTreeMap::new();
+    for (k, p) in &reached {
+        let name = leaf.witness_nodes[*k].as_str();
+        let bits = &values[&(*p as *const CommitNode)];
+        let mut at = 0;
+        let reader = readers.entry(name).or_insert_with(|| Reader { memo: HashMap::new() });
+        let value = reader.read(&written[name], &p.arrow().target, bits, &mut at)?;
+        if at != bits.len() {
+            return Err(format!("witness {name}'s value is not of its type's width"));
+        }
+        let merged = match out.get(name) {
+            None => value,
+            Some(prev) => merge(prev, &value)
+                .ok_or_else(|| format!("witness {name} carries two values in one spend"))?,
+        };
+        out.insert(name.to_string(), merged);
+    }
+    Ok(out)
 }
 
 fn inner_name<C, X, W>(i: &Inner<C, X, W>) -> &'static str {
@@ -2314,6 +2562,7 @@ pub fn narrows(s: &Final, t: &Final) -> bool {
     let mut seen = std::collections::HashSet::new();
     let mut stack = vec![(s, t)];
     while let Some((a, b)) = stack.pop() {
+        budget::step(1);
         if a.tmr() == b.tmr() || a.is_unit() || b.is_unit() || !seen.insert((a.tmr(), b.tmr())) {
             continue;
         }
@@ -2328,20 +2577,90 @@ pub fn narrows(s: &Final, t: &Final) -> bool {
     true
 }
 
-fn skip(s: &Final, bits: &[bool], at: &mut usize) -> Result<(), String> {
-    if s.bit_width() == 0 {
-        // A part of no width holds no bits, however large.
-        Ok(())
-    } else if let Some((a, b)) = s.as_sum() {
-        let bit = *bits.get(*at).ok_or("the bits run out")?;
-        *at += 1;
-        skip(if bit { b } else { a }, bits, at)
-    } else if let Some((a, b)) = s.as_product() {
-        skip(a, bits, at)?;
-        skip(b, bits, at)
-    } else {
-        Ok(())
+/// The part a value of type `f` is read as, as the library's typeSkip has
+/// it: `None` for a type of no width, a product with a side of no width read
+/// as its other side, any other type itself. Computed for every part of `f`
+/// without recursion, each once (memo by type root).
+fn type_skip(f: &Arc<Final>, memo: &mut HashMap<[u8; 32], Option<Arc<Final>>>) -> Option<Arc<Final>> {
+    let key = |x: &Final| -> [u8; 32] { x.tmr().to_byte_array() };
+    let mut stack: Vec<(Arc<Final>, bool)> = vec![(Arc::clone(f), false)];
+    while let Some((x, ready)) = stack.pop() {
+        budget::step(1);
+        let kx = key(&x);
+        if memo.contains_key(&kx) {
+            continue;
+        }
+        let out = if x.bit_width() == 0 {
+            Some(None)
+        } else if let Some((a, b)) = x.as_product() {
+            let a = Arc::clone(a);
+            let b = Arc::clone(b);
+            if a.bit_width() == 0 || b.bit_width() == 0 {
+                let other = if a.bit_width() == 0 { b } else { a };
+                if ready || memo.contains_key(&key(&other)) {
+                    Some(memo[&key(&other)].clone())
+                } else {
+                    stack.push((x, true));
+                    stack.push((other, false));
+                    None
+                }
+            } else {
+                Some(Some(Arc::clone(&x)))
+            }
+        } else {
+            Some(Some(Arc::clone(&x)))
+        };
+        if let Some(v) = out {
+            memo.insert(kx, v);
+        }
     }
+    memo[&key(f)].clone()
+}
+
+/// Skips a value of the spend's type `s`, as the decoder reads one: a part
+/// of no width is never visited, and a product with a side of no width is
+/// passed as its other side, so every node visited reads a bit or splits into
+/// two parts that both hold bits.
+fn skip(s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<(), String> {
+    let mut memo = HashMap::new();
+    let mut stack = vec![Arc::clone(s)];
+    while let Some(x) = stack.pop() {
+        budget::step(1);
+        let Some(x) = type_skip(&x, &mut memo) else { continue };
+        if let Some((a, b)) = x.as_sum() {
+            let bit = *bits.get(*at).ok_or("the bits run out")?;
+            *at += 1;
+            stack.push(Arc::clone(if bit { b } else { a }));
+        } else if let Some((a, b)) = x.as_product() {
+            stack.push(Arc::clone(b));
+            stack.push(Arc::clone(a));
+        }
+    }
+    Ok(())
+}
+
+/// A value's bits read from witness data, as the library reads them
+/// (typeSkip), without recursion.
+fn read_value_bits(
+    t: &Arc<Final>,
+    bits: &mut impl Iterator<Item = bool>,
+    memo: &mut HashMap<[u8; 32], Option<Arc<Final>>>,
+) -> Result<Vec<bool>, String> {
+    let mut out = Vec::new();
+    let mut stack = vec![Arc::clone(t)];
+    while let Some(x) = stack.pop() {
+        budget::step(1);
+        let Some(x) = type_skip(&x, memo) else { continue };
+        if let Some((a, b)) = x.as_sum() {
+            let bit = bits.next().ok_or("the bits end early")?;
+            out.push(bit);
+            stack.push(Arc::clone(if bit { b } else { a }));
+        } else if let Some((a, b)) = x.as_product() {
+            stack.push(Arc::clone(b));
+            stack.push(Arc::clone(a));
+        }
+    }
+    Ok(out)
 }
 
 /// Reads a witness value of declared type `t` from bits of the spend's type
@@ -2351,8 +2670,18 @@ fn skip(s: &Final, bits: &[bool], at: &mut usize) -> Result<(), String> {
 ///
 /// # Errors
 /// When the bits run out, or `s` does not have the shape `t` asks.
-pub fn read_under(t: &Ty, s: &Final, bits: &[bool], at: &mut usize) -> Result<Value, String> {
-    Reader { memo: HashMap::new() }.read(t, s, bits, at)
+pub fn read_under(t: &Ty, s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<Value, String> {
+    budget::reading(|| {
+        let mut i = *at;
+        let mut reader = Reader { memo: HashMap::new() };
+        reader.structure(t);
+        let v = reader.read(t, s, bits, &mut i)?;
+        Ok((v, i))
+    })
+    .map(|(v, i)| {
+        *at = i;
+        v
+    })
 }
 
 /// The written type `()`, at one address for the life of the process.
@@ -2372,6 +2701,8 @@ impl Reader {
         if let Some(f) = self.memo.get(&key) {
             return Arc::clone(f);
         }
+        budget::step(1);
+        let _level = is_container(t).then(Deeper::written);
         let f = match t {
             Ty::Tuple(items) if !items.is_empty() => {
                 let parts: Vec<Arc<Final>> = items.iter().map(|x| self.structure(x)).collect();
@@ -2389,8 +2720,13 @@ impl Reader {
         f
     }
 
-    fn read(&mut self, t: &Ty, s: &Final, bits: &[bool], at: &mut usize) -> Result<Value, String> {
+    fn read(&mut self, t: &Ty, s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<Value, String> {
+        // The structure first (a memo hit once the reading's first call has
+        // built it), so the two walks do not both count this level.
         let ts = self.structure(t);
+        budget::step(1);
+        // A container is a level; a leaf's level is the walk that reads its value.
+        let _level = is_container(t).then(Deeper::written);
         if ts.is_unit() {
             skip(s, bits, at)?;
             return Ok(Value::Null);
@@ -2435,7 +2771,7 @@ impl Reader {
         &mut self,
         a: &Ty,
         b: &Ty,
-        s: &Final,
+        s: &Arc<Final>,
         bits: &[bool],
         at: &mut usize,
     ) -> Result<(bool, Value), String> {
@@ -2448,7 +2784,7 @@ impl Reader {
         Ok((bit, v))
     }
 
-    fn fold(&mut self, items: &[&Ty], s: &Final, bits: &[bool], at: &mut usize) -> Result<Vec<Value>, String> {
+    fn fold(&mut self, items: &[&Ty], s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<Vec<Value>, String> {
         if items.len() == 1 {
             return Ok(vec![self.read(items[0], s, bits, at)?]);
         }
@@ -2481,10 +2817,15 @@ pub enum Next {
 /// # Errors
 /// When the program does not decode.
 pub fn read_pruned_cost(witness: &[u8], program: &[u8]) -> Result<u64, String> {
-    check_spend_widths(program)?;
-    let pruned = RedeemNode::decode::<_, _, Elements>(BitIter::from(program), BitIter::from(witness))
-        .map_err(|e| format!("the pruned program does not decode: {e}"))?;
-    Ok(cost_milli(&pruned))
+    budget::reading(|| {
+        budget::sized(program.len(), || {
+            let undecodable = |e: String| format!("the pruned program does not decode: {e}");
+            let (pruned, _) = decode_any(program, true).map_err(undecodable)?;
+            let cost = bound_of(&pruned);
+            read_spend_witness(&pruned, witness).map_err(undecodable)?;
+            Ok(cost)
+        })
+    })
 }
 
 /// Reads a spend of an instance: `stack` is the input's witness stack,
@@ -2495,6 +2836,15 @@ pub fn read_pruned_cost(witness: &[u8], program: &[u8]) -> Result<u64, String> {
 /// # Errors
 /// When the spend reveals no Simplicity leaf of the instance, or the walk fails.
 pub fn walk_stack(
+    d: &Descriptor3,
+    params: &BTreeMap<String, String>,
+    slots: &BTreeMap<String, String>,
+    stack: &[Vec<u8>],
+) -> Result<(String, Reading), String> {
+    budget::reading(|| walk_stack_(d, params, slots, stack))
+}
+
+fn walk_stack_(
     d: &Descriptor3,
     params: &BTreeMap<String, String>,
     slots: &BTreeMap<String, String>,
@@ -2523,6 +2873,16 @@ pub fn walk_stack(
 /// script and looks for it among `outputs` (each output's script, hex).
 #[must_use]
 pub fn follow_stack(
+    d: &Descriptor3,
+    params: &BTreeMap<String, String>,
+    slots: &BTreeMap<String, String>,
+    stack: &[Vec<u8>],
+    outputs: &[String],
+) -> Next {
+    budget::reading(|| Ok(follow_stack_(d, params, slots, stack, outputs))).unwrap_or_else(Next::Unknown)
+}
+
+fn follow_stack_(
     d: &Descriptor3,
     params: &BTreeMap<String, String>,
     slots: &BTreeMap<String, String>,

@@ -48,7 +48,16 @@ var typeWords = []struct {
 }{{"u256", 256}, {"u128", 128}, {"u64", 64}, {"u32", 32}, {"u16", 16}, {"u8", 8}, {"u4", 4}, {"u2", 2}, {"u1", 1}}
 
 // ParseType reads a witness type; no whitespace anywhere.
-func ParseType(s string) (*Ty, error) {
+func ParseType(s string) (t *Ty, err error) {
+	b := &budget{}
+	defer b.finish()
+	defer guard(&err)
+	return parseTypeB(b, s)
+}
+
+// parseTypeB parses a type within a reading: each node a step, and each
+// nested part a level on the gauge (64 at most).
+func parseTypeB(b *budget, s string) (*Ty, error) {
 	pos := 0
 	bad := fmt.Errorf("type %q is not in the grammar", s)
 	eat := func(lit string) bool {
@@ -60,7 +69,10 @@ func ParseType(s string) (*Ty, error) {
 	}
 	var ty func(depth int) (*Ty, error)
 	ty = func(depth int) (*Ty, error) {
-		if depth > maxTypeLevels {
+		b.step(1)
+		b.enter("written")
+		defer b.leave("written")
+		if depth > maxTypeLevels && limitOn("levels") {
 			return nil, fmt.Errorf("type %q has more than %d levels, over the limit of %d", s, maxTypeLevels, maxTypeLevels)
 		}
 		for _, w := range typeWords {
@@ -155,7 +167,7 @@ func ParseType(s string) (*Ty, error) {
 	if pos != len(s) {
 		return nil, bad
 	}
-	if leafCount(t) > maxTypeLeaves {
+	if leafCountB(b, t) > maxTypeLeaves && limitOn("leaves") {
 		return nil, fmt.Errorf("type %q has more than %d leaves, over the limit of %d", s, maxTypeLeaves, maxTypeLeaves)
 	}
 	return t, nil
@@ -174,8 +186,17 @@ const maxTypeLevels = 64
 // [T; n]; both arms' for Either; one more than its arm's for Option. Every
 // wrapper costs a leaf, so nesting cannot multiply a reading's work without
 // multiplying the count. The count stops at one past maxTypeLeaves.
-func leafCount(t *Ty) int {
+func leafCount(t *Ty) int { return leafCountB(nil, t) }
+
+func leafCountB(b *budget, t *Ty) int {
+	b.step(1)
+	b.enter("written")
+	defer b.leave("written")
+	leafCount := func(t *Ty) int { return leafCountB(b, t) }
 	over := maxTypeLeaves + 1
+	if !limitOn("leaves") {
+		over = 1 << 62
+	}
 	switch t.K {
 	case "tuple":
 		if len(t.Items) == 0 {
@@ -239,23 +260,28 @@ func fold(items []*sType) *sType {
 }
 
 // structure is a type's structure, as simplicity.go's types.
-func structure(t *Ty) *sType { return structureOf(t, nil) }
+func structure(t *Ty) *sType { return structureOf(nil, t, nil) }
 
 // structureOf is structure with a memo: given one, each written node's
 // structure is computed once.
-func structureOf(t *Ty, memo map[*Ty]*sType) *sType {
+func structureOf(b *budget, t *Ty, memo map[*Ty]*sType) *sType {
 	if s, ok := memo[t]; ok {
 		return s
 	}
-	s := structureOnce(t, memo)
+	b.step(1)
+	if isContainer(t) {
+		b.enter("written")
+		defer b.leave("written")
+	}
+	s := structureOnce(b, t, memo)
 	if memo != nil {
 		memo[t] = s
 	}
 	return s
 }
 
-func structureOnce(t *Ty, memo map[*Ty]*sType) *sType {
-	structure := func(t *Ty) *sType { return structureOf(t, memo) }
+func structureOnce(b *budget, t *Ty, memo map[*Ty]*sType) *sType {
+	structure := func(t *Ty) *sType { return structureOf(b, t, memo) }
 	switch t.K {
 	case "word":
 		return wordType(t.N)
@@ -1124,7 +1150,7 @@ func (x *desc3) check() error {
 	}
 	for _, l := range ls {
 		if l.kind == "simplicity" {
-			if err := checkProgram3(l); err != nil {
+			if err := checkProgram3Guarded(l); err != nil {
 				return fmt.Errorf("leaf %s: %v", l.name, err)
 			}
 		}
@@ -1253,11 +1279,22 @@ func (x *desc3) checkSource(lname string, w wit3, wits []wit3, tap bool) error {
 	return bad("source " + src + " is not one the specification lists")
 }
 
-func checkProgram3(l *leaf3) error {
+// checkProgram3Guarded checks a leaf's program within a reading of its own.
+func checkProgram3Guarded(l *leaf3) (err error) {
+	b := &budget{}
+	defer b.finish()
+	defer guard(&err)
+	return checkProgram3(b, l)
+}
+
+// checkProgram3 checks a leaf's program in the order the format gives:
+// decode (refusing a type too deep or a witness too wide), the root, the
+// witness nodes' written leaves in all, the types, and only then the cost.
+func checkProgram3(b *budget, l *leaf3) error {
 	if len(l.program) > maxProgramBytes {
 		return fmt.Errorf("the program is %d bytes, more than the limit of %d", len(l.program), maxProgramBytes)
 	}
-	nodes, err := decodeProgram(l.program, nil)
+	nodes, err := decodeProgramB(b, l.program, false)
 	if err != nil {
 		return fmt.Errorf("the program does not decode: %v", err)
 	}
@@ -1272,16 +1309,29 @@ func checkProgram3(l *leaf3) error {
 	for _, w := range l.witness {
 		declared[w.name] = w
 	}
+	written := map[string]*Ty{}
+	counts := map[string]int{}
+	total := 0
 	for i, n := range l.witnessNodes {
 		w, ok := declared[n]
 		if !ok {
 			return fmt.Errorf("witness_nodes[%d] names %s, which is no declared witness", i, n)
 		}
-		ty, err := ParseType(w.ty)
-		if err != nil {
-			return err
+		if _, ok := written[n]; !ok {
+			ty, err := parseTypeB(b, w.ty)
+			if err != nil {
+				return err
+			}
+			written[n], counts[n] = ty, leafCountB(b, ty)
 		}
-		if structure(ty) != wnodes[i].target {
+		total += counts[n]
+		if total > maxTypeLeaves && limitOn("nodes") {
+			return fmt.Errorf("the leaf's witness nodes have more than %d leaves in all, over the limit of %d", maxTypeLeaves, maxTypeLeaves)
+		}
+	}
+	for i, n := range l.witnessNodes {
+		w, ty := declared[n], written[n]
+		if structureOf(b, ty, nil) != wnodes[i].target {
 			return fmt.Errorf("witness node %d (%s) is of type %s, not the structure of %s", i, n, structureBrief(wnodes[i].target), w.ty)
 		}
 	}
@@ -1290,7 +1340,7 @@ func checkProgram3(l *leaf3) error {
 			return fmt.Errorf("witness %s is declared and names no witness node", w.name)
 		}
 	}
-	cp, err := costProgram(nodes)
+	cp, err := costProgramB(b, nodes)
 	if err != nil {
 		return err
 	}
@@ -1564,12 +1614,29 @@ func AnnexFor(items [][]byte, costWU uint64) ([]byte, error) {
 }
 
 // PrunedCost is the cost bound of a spend's pruned program, in milli weight units.
-func PrunedCost(witness, program []byte) (uint64, error) {
-	nodes, err := decodeProgram(program, witness)
-	if err != nil {
-		return 0, fmt.Errorf("the pruned program does not decode: %v", err)
+// PrunedCost is a spend's pruned program's cost bound, from its types alone;
+// its witness data is then read, and must be the program's.
+func PrunedCost(witness, program []byte) (cost uint64, err error) {
+	b := &budget{}
+	defer b.finish()
+	defer guard(&err)
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("the pruned program does not decode: %v", err)
+		}
+	}()
+	if len(program) > maxProgramBytes {
+		return 0, fmt.Errorf("the program is %d bytes, more than the limit of %d", len(program), maxProgramBytes)
 	}
-	return costMilli(nodes), nil
+	nodes, err := decodeProgramB(b, program, true)
+	if err != nil {
+		return 0, err
+	}
+	cost = costMilli(nodes)
+	if err := readWitness(b, nodes, witness); err != nil {
+		return 0, err
+	}
+	return cost, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1578,7 +1645,14 @@ func PrunedCost(witness, program []byte) (uint64, error) {
 // WalkStack reads a spend of an instance: stack is the input's witness stack,
 // witness values, pruned program, root and control block, then an annex if
 // any. It returns the leaf's name and each reached witness's value.
-func WalkStack(d Descriptor, params, slots map[string]string, stack [][]byte) (string, map[string]any, error) {
+func WalkStack(d Descriptor, params, slots map[string]string, stack [][]byte) (leaf string, values map[string]any, err error) {
+	b := &budget{}
+	defer b.finish()
+	defer guard(&err)
+	return walkStackB(b, d, params, slots, stack)
+}
+
+func walkStackB(b *budget, d Descriptor, params, slots map[string]string, stack [][]byte) (string, map[string]any, error) {
 	if !(len(stack) == 4 || len(stack) == 5 && len(stack[4]) > 0 && stack[4][0] == 0x50) {
 		return "", nil, errors.New("the spend's stack is not a Simplicity spend's")
 	}
@@ -1591,26 +1665,33 @@ func WalkStack(d Descriptor, params, slots map[string]string, stack [][]byte) (s
 			continue
 		}
 		if x.Leaves[l.name].ControlBlock == hex.EncodeToString(stack[3]) && hex.EncodeToString(stack[2]) == l.cmr {
-			r, err := walkLeaf(l, stack[0], stack[1])
+			r, err := walkLeaf(b, l, stack[0], stack[1])
 			return l.name, r, err
 		}
 	}
 	return "", nil, errors.New("the spend's leaf is not a Simplicity leaf of the instance")
 }
 
-func walkLeaf(l *leaf3, witness, program []byte) (map[string]any, error) {
-	template, err := decodeProgram(l.program, nil)
+// walkLeaf reads a spend with the cheap checks first: the pruned program is
+// decoded without its witness data, its root compared with the leaf's, its
+// positions walked against the template's and each reached witness node's
+// type checked against the written one, all before a single value is read.
+func walkLeaf(b *budget, l *leaf3, witness, program []byte) (map[string]any, error) {
+	if len(program) > maxProgramBytes {
+		return nil, fmt.Errorf("the pruned program does not decode: the program is %d bytes, more than the limit of %d", len(program), maxProgramBytes)
+	}
+	template, err := decodeProgramB(b, l.program, false)
 	if err != nil {
 		return nil, err
 	}
-	pruned, err := decodeProgram(program, witness)
+	pruned, err := decodeProgramB(b, program, true)
 	if err != nil {
 		return nil, fmt.Errorf("the pruned program does not decode: %v", err)
 	}
 	if r := programRoot(pruned); r != l.cmr {
 		return nil, fmt.Errorf("the pruned program's root is %s, not the leaf's cmr %s", r, l.cmr)
 	}
-	reached, err := walkPrograms(template, pruned)
+	reached, err := walkPrograms(b, template, pruned)
 	if err != nil {
 		return nil, err
 	}
@@ -1618,19 +1699,37 @@ func walkLeaf(l *leaf3, witness, program []byte) (map[string]any, error) {
 	for _, w := range l.witness {
 		declared[w.name] = w
 	}
-	out := map[string]any{}
-	for _, k := range sortedInts(reached) {
+	type written struct {
+		ty   *Ty
+		memo map[*Ty]*sType
+	}
+	types := map[string]written{}
+	keys := sortedInts(reached)
+	for _, k := range keys {
 		name := l.witnessNodes[k]
-		ty, err := ParseType(declared[name].ty)
-		if err != nil {
-			return nil, err
+		if _, ok := types[name]; !ok {
+			ty, err := parseTypeB(b, declared[name].ty)
+			if err != nil {
+				return nil, err
+			}
+			types[name] = written{ty, map[*Ty]*sType{}}
 		}
-		memo := map[*Ty]*sType{}
+		w := types[name]
 		for _, n := range reached[k] {
-			if !narrows(n.target, structureOf(ty, memo)) {
+			if !narrows(b, n.target, structureOf(b, w.ty, w.memo)) {
 				return nil, fmt.Errorf("witness %s is of type %s in the spend, which does not narrow the structure of %s", name, structureBrief(n.target), declared[name].ty)
 			}
-			v, at, err := readUnderMemo(ty, n.target, n.value, 0, memo)
+		}
+	}
+	if err := readWitness(b, pruned, witness); err != nil {
+		return nil, fmt.Errorf("the pruned program does not decode: %v", err)
+	}
+	out := map[string]any{}
+	for _, k := range keys {
+		name := l.witnessNodes[k]
+		w := types[name]
+		for _, n := range reached[k] {
+			v, at, err := readUnderMemo(b, w.ty, n.target, n.value, 0, w.memo)
 			if err != nil {
 				return nil, err
 			}
@@ -1734,13 +1833,14 @@ func join(a, b any) (any, bool) {
 // narrows says whether a spend's type s narrows a declared structure t:
 // equal; unit in the spend; unit in the declaration, whatever the spend's; or
 // both sums, or both products, part by part.
-func narrows(s, t *sType) bool {
+func narrows(b *budget, s, t *sType) bool {
 	// Each pair of parts is looked at once: the types are shared, and walking
 	// them as trees could take time exponential in their size.
 	type pair struct{ a, b *sType }
 	seen := map[pair]bool{}
 	stack := []pair{{s, t}}
 	for len(stack) > 0 {
+		b.step(1)
 		p := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if p.a == p.b || p.a == unitType || p.b == unitType || seen[p] {
@@ -1755,27 +1855,31 @@ func narrows(s, t *sType) bool {
 	return true
 }
 
-func skipBits(s *sType, bits []byte, at int) (int, error) {
+// skipBits skips a value of the spend's type s, as the decoder reads one: a
+// part of no width is never visited, and a product with a side of no width
+// is passed as its other side, so every node visited reads a bit or splits
+// into two parts that both hold bits.
+func skipBits(b *budget, s *sType, bits []byte, at int) (int, error) {
 	stack := []*sType{s}
 	for len(stack) > 0 {
-		x := stack[len(stack)-1]
+		b.step(1)
+		x := stack[len(stack)-1].skip
 		stack = stack[:len(stack)-1]
-		if x.width == 0 {
-			continue // a part of no width holds no bits, however large
+		if x == nil {
+			continue
 		}
-		switch x.k {
-		case '+':
+		if x.k == '+' {
 			if at >= len(bits) {
 				return 0, errors.New("the bits run out")
 			}
-			b := bits[at]
+			bit := bits[at]
 			at++
-			if b == 1 {
+			if bit == 1 {
 				stack = append(stack, x.b)
 			} else {
 				stack = append(stack, x.a)
 			}
-		case '*':
+		} else {
 			stack = append(stack, x.b, x.a)
 		}
 	}
@@ -1788,15 +1892,39 @@ func skipBits(s *sType, bits []byte, at int) (int, error) {
 // not whole in the spend reads as {"absent": null}.
 var unitTy = &Ty{K: "tuple"}
 
-func readUnder(t *Ty, s *sType, bits []byte, at int) (any, int, error) {
-	return readUnderMemo(t, s, bits, at, map[*Ty]*sType{})
+func readUnder(t *Ty, s *sType, bits []byte, at int) (v any, next int, err error) {
+	b := &budget{}
+	defer b.finish()
+	defer guard(&err)
+	memo := map[*Ty]*sType{}
+	structureOf(b, t, memo)
+	return readUnderMemo(b, t, s, bits, at, memo)
+}
+
+// isContainer says whether a written type holds parts: a level of a walk
+// over it. A leaf's level is the walk that reads or writes its value.
+func isContainer(t *Ty) bool {
+	switch t.K {
+	case "either", "option", "array":
+		return true
+	case "tuple":
+		return len(t.Items) > 0
+	}
+	return false
 }
 
 // readUnderMemo computes each written node's structure once per reading.
-func readUnderMemo(t *Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) (any, int, error) {
-	ts := structureOf(t, memo)
+func readUnderMemo(b *budget, t *Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) (any, int, error) {
+	// The structure first (a memo hit once the reading has built it), so the
+	// two walks do not both count this level.
+	ts := structureOf(b, t, memo)
+	b.step(1)
+	if isContainer(t) {
+		b.enter("written")
+		defer b.leave("written")
+	}
 	if ts == unitType {
-		next, err := skipBits(s, bits, at)
+		next, err := skipBits(b, s, bits, at)
 		return nil, next, err
 	}
 	if s == unitType {
@@ -1812,7 +1940,7 @@ func readUnderMemo(t *Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) (a
 			v, _, err := BitsValue(t, bits[at:at+w], 0)
 			return v, at + w, err
 		}
-		next, err := skipBits(s, bits, at)
+		next, err := skipBits(b, s, bits, at)
 		return absent(), next, err
 	case "bool", "either", "option":
 		if s.k != '+' {
@@ -1821,7 +1949,7 @@ func readUnderMemo(t *Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) (a
 		if at >= len(bits) {
 			return nil, 0, errors.New("the bits run out")
 		}
-		b := bits[at]
+		bit := bits[at]
 		at++
 		unit := unitTy
 		left, right := unit, unit
@@ -1832,21 +1960,21 @@ func readUnderMemo(t *Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) (a
 			right = t.A
 		}
 		arm, sArm := left, s.a
-		if b == 1 {
+		if bit == 1 {
 			arm, sArm = right, s.b
 		}
-		v, next, err := readUnderMemo(arm, sArm, bits, at, memo)
+		v, next, err := readUnderMemo(b, arm, sArm, bits, at, memo)
 		if err != nil {
 			return nil, 0, err
 		}
 		switch {
 		case t.K == "bool":
-			return b == 1, next, nil
-		case t.K == "option" && b == 1:
+			return bit == 1, next, nil
+		case t.K == "option" && bit == 1:
 			return map[string]any{"some": v}, next, nil
 		case t.K == "option":
 			return map[string]any{"none": nil}, next, nil
-		case b == 1:
+		case bit == 1:
 			return map[string]any{"right": v}, next, nil
 		}
 		return map[string]any{"left": v}, next, nil
@@ -1858,19 +1986,19 @@ func readUnderMemo(t *Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) (a
 			items[i] = t.A
 		}
 	}
-	vs, next, err := readFold(items, s, bits, at, memo)
+	vs, next, err := readFold(b, items, s, bits, at, memo)
 	return vs, next, err
 }
 
-func readFold(items []*Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) ([]any, int, error) {
+func readFold(b *budget, items []*Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) ([]any, int, error) {
 	if len(items) == 1 {
-		v, next, err := readUnderMemo(items[0], s, bits, at, memo)
+		v, next, err := readUnderMemo(b, items[0], s, bits, at, memo)
 		return []any{v}, next, err
 	}
 	if s == unitType {
 		out := make([]any, len(items))
 		for i, it := range items {
-			v, next, err := readUnderMemo(it, s, bits, at, memo)
+			v, next, err := readUnderMemo(b, it, s, bits, at, memo)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -1886,15 +2014,15 @@ func readFold(items []*Ty, s *sType, bits []byte, at int, memo map[*Ty]*sType) (
 		p *= 2
 	}
 	h := len(items) - p/2
-	a, mid, err := readFold(items[:h], s.a, bits, at, memo)
+	a, mid, err := readFold(b, items[:h], s.a, bits, at, memo)
 	if err != nil {
 		return nil, 0, err
 	}
-	b, end, err := readFold(items[h:], s.b, bits, mid, memo)
+	c, end, err := readFold(b, items[h:], s.b, bits, mid, memo)
 	if err != nil {
 		return nil, 0, err
 	}
-	return append(a, b...), end, nil
+	return append(a, c...), end, nil
 }
 
 func matches(v any, branch []string) (bool, error) {

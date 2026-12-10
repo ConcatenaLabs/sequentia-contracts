@@ -180,9 +180,12 @@ def programs():
             out.append(("hostile.json:" + c["name"], base64.b64decode(c["program"]), bytes.fromhex(c["witness"]),
                         None, c["answer"]["cost_milli"], None))
     for c in hostile["spends"]:
-        if c["stack"]:
-            st = [bytes.fromhex(x) for x in c["stack"]]
-            out.append(("hostile.json:" + c["name"], st[1], st[0], None, None, None))
+        st = [bytes.fromhex(x) for x in c["stack"]]
+        try:
+            S.decode(st[1], st[0])
+        except S.DecodeError:
+            continue  # refused by a stated limit before any cost
+        out.append(("hostile.json:" + c["name"], st[1], st[0], None, None, None))
     for name in ("walk.json", "continues.json"):
         for c in json.load(open(os.path.join(vec, name)))["cases"]:
             st = [bytes.fromhex(x) for x in c["stack"]]
@@ -215,8 +218,8 @@ def main():
                 hidden = sum(n.tag == "hidden" for n in cp)
             else:
                 given, ours, hidden = program, S.cost_milli(nodes), 0
-            args = [exe, given.hex()] + ([witness.hex()] if witness is not None else [])
-            r = subprocess.run(args, capture_output=True, text=True).stdout.split()
+            given_hex = given.hex() + ("" if witness is None else " w" + witness.hex())
+            r = subprocess.run([exe], input=given_hex, capture_output=True, text=True).stdout.split()
             if r[0] != "cmr":
                 print("FAIL %s: the library refuses it: %s" % (where, " ".join(r)))
                 failed += 1

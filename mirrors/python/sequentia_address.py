@@ -363,6 +363,11 @@ def check_descriptor(descriptor):
     other than an integer in [0, 2^53), text that is not printable ASCII in its
     template, a template hash that does not match, or a tree, parameter, slot or
     path that breaks a rule of the specification."""
+    with _simplicity().reading():
+        _check_descriptor(descriptor)
+
+
+def _check_descriptor(descriptor):
     _integers(descriptor, "descriptor")
     version = descriptor.get("descriptor") if isinstance(descriptor, dict) else None
     if type(version) is not int or version not in (1, 2, 3):
@@ -689,14 +694,53 @@ ONE_KEY_ROOT = "c1a71ea2b1ccb88c315419a16ab142eab3864976863ee3c23ccb6bcaeee546fa
 FORMS = ("key-alone-tapscript", "key-alone-simplicity", "lock-time-then-key", "relative-lock-then-key")
 
 
+_S_MODULE = []
+
+
 def _simplicity():
-    import importlib
-    import os
-    import sys
-    here = os.path.dirname(os.path.abspath(__file__))
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    return importlib.import_module("sequentia_simplicity")
+    if not _S_MODULE:
+        import importlib
+        import os
+        import sys
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        _S_MODULE.append(importlib.import_module("sequentia_simplicity"))
+    return _S_MODULE[0]
+
+
+def _level():
+    """One step, and one level of a recursive walk over a written type on the
+    reading's depth gauge (64 levels at most). A written type is at most 64
+    levels (refused at parsing), and each level costs at most two Python
+    frames here (a walk and its fold over at most log2(1024) halves, which a
+    type within 65,536 leaves keeps to 16 in all), so a walk takes at most
+    about 210 frames, well under Python's default limit of 1,000."""
+    S = _simplicity()
+    S.step()
+    return S.deeper("written")
+
+
+def _container(t):
+    """Whether a written type holds parts: a level of a walk over it. A
+    leaf's level is the walk that reads or writes its value."""
+    return t[0] in ("either", "option", "array") or t[0] == "tuple" and bool(t[1])
+
+
+class _NoLevel:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+def _level_of(t):
+    """_level() for a container, a step alone for a leaf."""
+    if _container(t):
+        return _level()
+    _simplicity().step()
+    return _NoLevel()
 
 
 # Types: ("word", n), ("bool",), ("Pubkey",), ("Signature",),
@@ -724,7 +768,11 @@ def parse_type(s):
             raise bad()
 
     def ty(depth):
-        if depth > MAX_TYPE_LEVELS:
+        with _level():
+            return ty_(depth)
+
+    def ty_(depth):
+        if depth > MAX_TYPE_LEVELS and _simplicity().limit_on("levels"):
             raise ValueError("type %r has more than %d levels, over the limit of %d"
                              % (s, MAX_TYPE_LEVELS, MAX_TYPE_LEVELS))
         for lit, n in _WORDS:
@@ -768,10 +816,12 @@ def parse_type(s):
             expect(")")
             return ("tuple", items)
         raise bad()
-    t = ty(1)
-    if pos[0] != len(s):
-        raise bad()
-    if leaf_count(t) > MAX_TYPE_LEAVES:
+    with _simplicity().reading():
+        t = ty(1)
+        if pos[0] != len(s):
+            raise bad()
+        n = leaf_count(t)
+    if n > MAX_TYPE_LEAVES and _simplicity().limit_on("leaves"):
         raise ValueError("type %r has more than %d leaves, over the limit of %d" % (s, MAX_TYPE_LEAVES, MAX_TYPE_LEAVES))
     return t
 
@@ -789,7 +839,14 @@ def leaf_count(t):
     [T; n]; both arms' for Either; one more than its arm's for Option. Every
     wrapper costs a leaf, so nesting cannot multiply a reading's work without
     multiplying the count. The count stops at one past MAX_TYPE_LEAVES."""
+    with _level():
+        return _leaf_count(t)
+
+
+def _leaf_count(t):
     over = MAX_TYPE_LEAVES + 1
+    if not _simplicity().limit_on("leaves"):
+        over = 1 << 62
     k = t[0]
     if k == "tuple" and len(t[1]) == 1:
         return min(1 + leaf_count(t[1][0]), over)
@@ -808,6 +865,11 @@ def leaf_count(t):
 
 
 def type_text(t):
+    with _level():
+        return _type_text(t)
+
+
+def _type_text(t):
     k = t[0]
     if k == "word":
         return "u%d" % t[1]
@@ -835,6 +897,11 @@ def structure(t, memo=None):
         hit = memo.get(id(t))
         if hit is not None and hit[0] is t:
             return hit[1]
+    with _level_of(t):
+        return _structure(S, t, memo)
+
+
+def _structure(S, t, memo):
 
     def fold(items):
         if len(items) == 1:
@@ -875,6 +942,10 @@ def value_bits(t, v):
         return ValueError("%s is not a value of type %s" % (json.dumps(v), type_text(t)))
 
     def put(t, v):
+        with _level():
+            put_(t, v)
+
+    def put_(t, v):
         k = t[0]
         if k == "word" and t[1] <= 4:
             if type(v) is not int or not 0 <= v < 2 ** t[1]:
@@ -933,6 +1004,10 @@ def bits_value(t, bits, at=0):
         return bytes(int("".join(map(str, b[i:i + 8])), 2) for i in range(0, len(b), 8)).hex()
 
     def get(t):
+        with _level():
+            return get_(t)
+
+    def get_(t):
         k = t[0]
         if k == "word" and t[1] <= 4:
             return int("".join(map(str, take(t[1]))), 2)
@@ -1171,6 +1246,11 @@ def _constructors(t):
 
 
 def _partitions(t, prefixes):
+    with _level():
+        return _partitions_(t, prefixes)
+
+
+def _partitions_(t, prefixes):
     if any(not p for p in prefixes):
         return len(prefixes) == 1
     cs = _constructors(t)
@@ -1329,10 +1409,20 @@ def _check_program(S, leaf):
         raise ValueError("witness_nodes lists %d names, the program has %d witness nodes"
                          % (len(leaf["witness_nodes"]), len(wnodes)))
     declared = {w["name"]: w for w in leaf["witness"]}
-    for i, (n, node) in enumerate(zip(leaf["witness_nodes"], wnodes)):
+    written, counts, total = {}, {}, 0
+    for i, n in enumerate(leaf["witness_nodes"]):
         if n not in declared:
             raise ValueError("witness_nodes[%d] names %s, which is no declared witness" % (i, n))
-        want = structure(parse_type(declared[n]["type"]))
+        if n not in written:
+            t = parse_type(declared[n]["type"])
+            written[n] = t
+            counts[n] = leaf_count(t)
+        total += counts[n]
+        if total > MAX_TYPE_LEAVES and S.limit_on("nodes"):
+            raise ValueError("the leaf's witness nodes have more than %d leaves in all, over the limit of %d"
+                             % (MAX_TYPE_LEAVES, MAX_TYPE_LEAVES))
+    for i, (n, node) in enumerate(zip(leaf["witness_nodes"], wnodes)):
+        want = structure(written[n])
         if want is not node.target:
             raise ValueError("witness node %d (%s) is of type %s, not the structure of %s"
                              % (i, n, S.structure_brief(node.target), declared[n]["type"]))
@@ -1492,11 +1582,20 @@ def annex_for(items, cost_wu):
 
 
 def pruned_cost(witness, program):
+    """A spend's pruned program's cost bound, from its types alone; its
+    witness data is then read, and must be the program's."""
     S = _simplicity()
-    try:
-        return S.cost_milli(S.decode(program, witness))
-    except S.DecodeError as e:
-        raise ValueError("the pruned program does not decode: %s" % e)
+    with S.reading():
+        try:
+            if len(program) > MAX_PROGRAM_BYTES:
+                raise S.DecodeError("the program is %d bytes, more than the limit of %d"
+                                    % (len(program), MAX_PROGRAM_BYTES))
+            nodes = S.decode(program, spend=True)
+            cost = S.cost_milli(nodes)
+            S.read_witness(nodes, witness)
+            return cost
+        except S.DecodeError as e:
+            raise ValueError("the pruned program does not decode: %s" % e)
 
 
 def walk_stack(d, params, slots, stack):
@@ -1504,6 +1603,11 @@ def walk_stack(d, params, slots, stack):
     program, root, control block (bytes), then an annex if any. Returns the
     leaf's name and the values of the witnesses the spend reached."""
     S = _simplicity()
+    with S.reading():
+        return _walk_stack(S, d, params, slots, stack)
+
+
+def _walk_stack(S, d, params, slots, stack):
     if not (len(stack) == 4 or len(stack) == 5 and stack[4][:1] == b"\x50"):
         raise ValueError("the spend's stack is not a Simplicity spend's")
     x = derive_tree(model(d), params, slots)
@@ -1517,9 +1621,16 @@ def walk_stack(d, params, slots, stack):
 
 
 def _walk(S, leaf, witness, program):
+    """Cheap checks first: the pruned program is decoded without its witness
+    data, its root compared with the leaf's, its positions walked against the
+    template's and each reached witness node's type checked against the
+    written one, all before a single value is read."""
+    if len(program) > MAX_PROGRAM_BYTES:
+        raise ValueError("the pruned program does not decode: the program is %d bytes, more than the limit of %d"
+                         % (len(program), MAX_PROGRAM_BYTES))
     template = S.decode(leaf["program"])
     try:
-        pruned = S.decode(program, witness)
+        pruned = S.decode(program, spend=True)
     except S.DecodeError as e:
         raise ValueError("the pruned program does not decode: %s" % e)
     if S.root(pruned) != leaf["cmr"]:
@@ -1529,15 +1640,26 @@ def _walk(S, leaf, witness, program):
     except S.DecodeError as e:
         raise ValueError(str(e))
     declared = {w["name"]: w for w in leaf["witness"]}
-    out = {}
+    written = {}
     for k in sorted(reached):
         name = leaf["witness_nodes"][k]
-        ty = parse_type(declared[name]["type"])
-        memo = {}
+        if name not in written:
+            ty = parse_type(declared[name]["type"])
+            written[name] = (ty, {})
+        ty, memo = written[name]
         for node in reached[k]:
             if not narrows(node.target, structure(ty, memo)):
                 raise ValueError("witness %s is of type %s in the spend, which does not narrow the structure of %s"
                                  % (name, S.structure_brief(node.target), declared[name]["type"]))
+    try:
+        S.read_witness(pruned, witness)
+    except S.DecodeError as e:
+        raise ValueError("the pruned program does not decode: %s" % e)
+    out = {}
+    for k in sorted(reached):
+        name = leaf["witness_nodes"][k]
+        ty, memo = written[name]
+        for node in reached[k]:
             v, at = read_under(ty, node.target, node.value, 0, memo)
             if at != len(node.value):
                 raise ValueError("witness %s's value is not of its type's width" % name)
@@ -1596,6 +1718,7 @@ def narrows(s, t):
     seen = set()
     stack = [(s, t)]
     while stack:
+        S.step()
         a, b = stack.pop()
         if a is b or a is S.UNIT or b is S.UNIT or (id(a), id(b)) in seen:
             continue
@@ -1608,19 +1731,24 @@ def narrows(s, t):
 
 
 def _skip(s, bits, at):
+    """Skips a value of the spend's type s, as the decoder reads one: a part
+    of no width is never visited, and a product with a side of no width is
+    passed as its other side, so every node visited reads a bit or splits
+    into two parts that both hold bits."""
     S = _simplicity()
     stack = [s]
     while stack:
-        x = stack.pop()
-        if S.bit_width(x) == 0:
-            continue  # a part of no width holds no bits, however large
+        S.step()
+        x = S._skip[id(stack.pop())]
+        if x is None:
+            continue
         if x[0] == "+":
             if at >= len(bits):
                 raise ValueError("the bits run out")
             b = bits[at]
             at += 1
             stack.append(x[2] if b else x[1])
-        elif x[0] == "*":
+        else:
             stack.append(x[2])
             stack.append(x[1])
     return at
@@ -1634,7 +1762,22 @@ def read_under(t, s, bits, at, memo=None):
     narrows t: (value, next position). A part unit in the declaration is
     skipped and reads as None; a part unit in the spend only reads as ABSENT;
     a word that is not whole in the spend reads as ABSENT. Each written node's
-    structure is computed once per reading."""
+    structure is computed once per reading (memo)."""
+    if memo is None:
+        memo = {}
+    with _simplicity().reading():
+        # The structure first, so the walks below find it and do not count a
+        # level twice.
+        structure(t, memo)
+        return _read_under_level(t, s, bits, at, memo)
+
+
+def _read_under_level(t, s, bits, at, memo):
+    with _level_of(t):
+        return _read_under(t, s, bits, at, memo)
+
+
+def _read_under(t, s, bits, at, memo):
     S = _simplicity()
     if memo is None:
         memo = {}
@@ -1662,7 +1805,7 @@ def read_under(t, s, bits, at, memo=None):
         unit = _UNIT_TY
         left, right = {"bool": (unit, unit), "either": (t[1], t[2]) if k == "either" else None,
                        "option": (unit, t[1]) if k == "option" else None}[k]
-        v, at = read_under(right if b else left, s[2] if b else s[1], bits, at, memo)
+        v, at = _read_under_level(right if b else left, s[2] if b else s[1], bits, at, memo)
         if k == "bool":
             return b == 1, at
         if k == "option":
@@ -1676,12 +1819,12 @@ def read_under(t, s, bits, at, memo=None):
 def _read_fold(items, s, bits, at, memo):
     S = _simplicity()
     if len(items) == 1:
-        v, at = read_under(items[0], s, bits, at, memo)
+        v, at = _read_under_level(items[0], s, bits, at, memo)
         return [v], at
     if s is S.UNIT:
         out = []
         for it in items:
-            v, at = read_under(it, s, bits, at, memo)
+            v, at = _read_under_level(it, s, bits, at, memo)
             out.append(v)
         return out, at
     if s[0] != "*":
@@ -1712,6 +1855,11 @@ def _matches(v, branch):
 def follow_stack(d, params, slots, stack, outputs):
     """Follows a spend. Returns {"output": i, "slots": {...}} or
     {"unknown": reason}."""
+    with _simplicity().reading():
+        return _follow_stack(d, params, slots, stack, outputs)
+
+
+def _follow_stack(d, params, slots, stack, outputs):
     try:
         leaf, reading = walk_stack(d, params, slots, stack)
     except ValueError as e:

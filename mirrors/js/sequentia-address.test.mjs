@@ -433,20 +433,66 @@ test('version 3: continues', () => {
 // run-hostile.mjs in a child process under the shell's `ulimit -v` (the
 // file's memory limit) and killed at its time limit, so that a blow-up is a
 // failed test and not a stuck or killed run.
+// A case run with a stated limit off is given OFF_SECONDS: the step budget
+// stops a runaway only after as many steps as four of the largest honest
+// readings take.
+const OFF_SECONDS = 120;
+const runHostile = (H, v, kind, i, off) => {
+  const runner = join(root, 'mirrors', 'js', 'run-hostile.mjs');
+  const name = `${kind} ${v[kind][i].name ?? `log ${v[kind][i].log}`}`;
+  const secs = off ? OFF_SECONDS : v.limits.seconds;
+  const r = spawnSync('sh', ['-c', `ulimit -v ${v.limits.memory_mb * 1024} && exec "$0" "$@"`, process.execPath, runner, kind, String(i), ...(off ? [off] : [])],
+    { encoding: 'utf8', timeout: secs * 1000, maxBuffer: 1 << 24 });
+  assert.ok(!r.error, `${name}: no answer within ${secs} s`);
+  const lines = r.stdout.split('\n');
+  const line = lines.find((l) => l.startsWith('HOSTILE-ANSWER '));
+  assert.ok(line, `${name}: no answer (exit ${r.status}): over ${v.limits.memory_mb} MB? ${r.stderr.slice(-300)}`);
+  const steps = Number(lines.find((l) => l.startsWith('HOSTILE-STEPS ')).split(' ')[1]);
+  return [JSON.parse(line.slice('HOSTILE-ANSWER '.length)), steps, name];
+};
+
 test('every hostile vector is answered within its limits', async () => {
   const H = await import('./run-hostile.mjs');
   const v = JSON.parse(read(H.VECTORS));
-  const runner = join(root, 'mirrors', 'js', 'run-hostile.mjs');
+  let most = 0;
   for (const kind of ['types', 'programs', 'descriptors', 'spends', 'pruned', 'words']) {
     v[kind].forEach((c, i) => {
-      const name = `${kind} ${c.name ?? `log ${c.log}`}`;
-      const r = spawnSync('sh', ['-c', `ulimit -v ${v.limits.memory_mb * 1024} && exec "$0" "$@"`, process.execPath, runner, kind, String(i)],
-        { encoding: 'utf8', timeout: v.limits.seconds * 1000, maxBuffer: 1 << 24 });
-      assert.ok(!r.error, `${name}: no answer within ${v.limits.seconds} s`);
-      const line = r.stdout.split('\n').find((l) => l.startsWith('HOSTILE-ANSWER '));
-      assert.ok(line, `${name}: no answer (exit ${r.status}): over ${v.limits.memory_mb} MB? ${r.stderr.slice(-300)}`);
-      const got = JSON.parse(line.slice('HOSTILE-ANSWER '.length));
-      assert.ok(H.agrees(got, H.expected(kind, c)), `${name}: ${JSON.stringify(got)}`);
+      const [got, steps, name] = runHostile(H, v, kind, i);
+      const want = H.expected(kind, c);
+      assert.ok(H.agrees(got, want), `${name}: ${JSON.stringify(got)}`);
+      if (!H.overALimit(want)) most = Math.max(most, steps);
+    });
+  }
+  console.log(`most steps of a vector within the stated limits: ${most}; budget ${S.STEP_BUDGET}`);
+  assert.ok(4 * most <= S.STEP_BUDGET);
+});
+
+// What stops each limit's vector in this reader when the limit is off: the
+// step budget, the depth gauge, or nothing at all (null: it is read in
+// bounded time, nothing growing with what the limit bounds).
+// A case whose reading is bounded by its witness bits may also be read whole
+// with these limits off; the time and memory of the child process are the
+// bound.
+const READ_OR_HELD = ['leaves,nodes'];
+const HELD = {
+  'leaves,nodes': 'steps, over the limit of',
+  nodes: 'steps, over the limit of',
+  levels: 'levels, over the limit of 64',
+  depth: null,
+  width: null,
+};
+
+test('each limit switched off is held by the budget or the gauge', async () => {
+  const H = await import('./run-hostile.mjs');
+  const v = JSON.parse(read(H.VECTORS));
+  for (const kind of ['types', 'programs', 'spends']) {
+    v[kind].forEach((c, i) => {
+      if (!c.limit) return;
+      const [got, , name] = runHostile(H, v, kind, i, c.limit);
+      const held = HELD[c.limit];
+      const read = READ_OR_HELD.includes(c.limit) && got.leaf !== undefined;
+      if (held) assert.ok(read || `${got.refused ?? ''}${got.fails ?? ''}`.includes(held), `${name} (${c.limit} off): ${JSON.stringify(got)}`);
+      console.log(`${c.limit} off, ${name}: ${JSON.stringify(got).slice(0, 160)}`);
     });
   }
 });

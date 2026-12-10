@@ -1,9 +1,11 @@
 /* The node's own Simplicity library on one program: its commitment root and
  * the cost bound simplicity_analyseBounds gives, in milli weight units.
  *
- *   cost_bound <program hex> [<witness hex>]
+ *   cost_bound < input
  *
- * prints "cmr <hex> cost_milli <n>", or "error <code>". Without witness data
+ * reads the program's hex, then optionally `w` and the witness data's hex
+ * (`w` alone for none), from standard input, separated by white space (a
+ * 256 KiB program's hex is longer than one argument may be), and prints "cmr <hex> cost_milli <n>", or "error <code>". Without witness data
  * the program is typed and bounded as it is committed, every branch kept,
  * which is what a descriptor's max_cost_wu is; with witness data it is decoded
  * as a spend's pruned program is. Built against a node checkout's
@@ -19,6 +21,21 @@
 #include "elements/primitive.h"
 #include "simplicity_alloc.h"
 
+/* The next token of standard input, or NULL at its end. */
+static char *token(void) {
+  size_t cap = 1024, n = 0;
+  char *s = malloc(cap);
+  int c;
+  while ((c = getchar()) != EOF && (c == ' ' || c == '\n' || c == '\t' || c == '\r'));
+  if (c == EOF) { free(s); return NULL; }
+  do {
+    if (n + 1 >= cap) s = realloc(s, cap *= 2);
+    s[n++] = (char)c;
+  } while ((c = getchar()) != EOF && c != ' ' && c != '\n' && c != '\t' && c != '\r');
+  s[n] = 0;
+  return s;
+}
+
 static unsigned char *unhex(const char *s, size_t *len) {
   size_t n = strlen(s) / 2;
   unsigned char *b = malloc(n ? n : 1);
@@ -27,11 +44,12 @@ static unsigned char *unhex(const char *s, size_t *len) {
   return b;
 }
 
-int main(int argc, char **argv) {
-  if (argc < 2) { fprintf(stderr, "usage: cost_bound <program hex> [<witness hex>]\n"); return 2; }
+int main(void) {
+  char *ph = token(), *wh = token();
+  if (!ph || (wh && wh[0] != 'w')) { fprintf(stderr, "usage: cost_bound < <program hex> [w<witness hex>]\n"); return 2; }
   size_t plen, wlen = 0;
-  unsigned char *prog = unhex(argv[1], &plen);
-  unsigned char *wit = argc > 2 ? unhex(argv[2], &wlen) : NULL;
+  unsigned char *prog = unhex(ph, &plen);
+  unsigned char *wit = wh ? unhex(wh + 1, &wlen) : NULL;
   bitstream stream = initializeBitstream(prog, plen);
   combinator_counters census;
   dag_node *dag = NULL;

@@ -354,7 +354,7 @@ func TestASharedTypeIsComparedAndSkippedInTime(t *testing.T) {
 		return s
 	}
 	units, word := doubled(unitType), doubled(internType('+', unitType, unitType))
-	if !within(t, 5*time.Second, "narrows", func() bool { return narrows(units, word) }) {
+	if !within(t, 5*time.Second, "narrows", func() bool { return narrows(nil, units, word) }) {
 		t.Error("2^40 units do not narrow the 2^40-bit word")
 	}
 	unit, _ := ParseType("()")

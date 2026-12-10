@@ -108,16 +108,110 @@ fn hostile_case() {
     let (kind, i) = which.split_once(' ').unwrap();
     let v = vectors();
     let c = &v[kind][i.parse::<usize>().unwrap()];
+    if let Ok(off) = std::env::var("HOSTILE_OFF") {
+        for name in off.split(',').filter(|n| !n.is_empty()) {
+            sequentia_contracts::budget::test_only_limit_off(Box::leak(name.to_string().into_boxed_str()), true);
+        }
+    }
     println!("HOSTILE-ANSWER {}", answer(kind, c));
+    println!(
+        "HOSTILE-STEPS {}",
+        sequentia_contracts::budget::MOST_STEPS.load(std::sync::atomic::Ordering::Relaxed)
+    );
+}
+
+/// A case answered in a child process of this test binary, under the file's
+/// memory limit (the shell's `ulimit -v`) and its time limit, with one stated
+/// limit switched off when `off` is given: the answer and the most steps its
+/// readings took, or why there is none.
+fn run_case(v: &Value, kind: &str, i: usize, off: &str) -> Result<(Value, u64), String> {
+    // An unoptimized build is given a case's seconds_unoptimized, where it
+    // names them: the largest honest readings.
+    let own = v[kind][i]["seconds_unoptimized"].as_u64().filter(|_| cfg!(debug_assertions));
+    let secs = if off.is_empty() { own.unwrap_or_else(|| v["limits"]["seconds"].as_u64().unwrap()) } else { OFF_SECONDS };
+    let kib = v["limits"]["memory_mb"].as_u64().unwrap() * 1024;
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(format!("ulimit -v {kib} && exec \"$0\" --exact hostile_case --nocapture --test-threads=1"))
+        .arg(std::env::current_exe().unwrap())
+        .env("HOSTILE_CASE", format!("{kind} {i}"))
+        .env("HOSTILE_OFF", off)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > Duration::from_secs(secs) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("no answer within {secs} s"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let field = |tag: &str| {
+        out.lines().find_map(|l| l.find(tag).map(|i| l[i + tag.len()..].trim().to_string()))
+    };
+    let got = field("HOSTILE-ANSWER ").ok_or(format!("no answer ({status}): over {} MB?", kib / 1024))?;
+    let steps = field("HOSTILE-STEPS ").and_then(|s| s.parse().ok()).unwrap_or(0);
+    Ok((serde_json::from_str(&got).unwrap(), steps))
+}
+
+/// The seconds a case run with a stated limit off is given: the step budget
+/// stops a runaway only after as many steps as four of the largest honest
+/// readings take.
+const OFF_SECONDS: u64 = 120;
+
+/// What stops each limit's vector in this reader when the limit is off: the
+/// step budget, the depth gauge, or nothing at all (`None`: it is read in
+/// bounded time, nothing growing with what the limit bounds).
+fn held(limit: &str) -> Option<&'static str> {
+    match limit {
+        "leaves,nodes" | "nodes" => Some("steps, over the limit of"),
+        "levels" => Some("levels, over the limit of 64"),
+        _ => None,
+    }
+}
+
+#[test]
+fn each_limit_switched_off_is_held_by_the_budget_or_the_gauge() {
+    let v = vectors();
+    let mut wrong = Vec::new();
+    for kind in ["types", "programs", "spends"] {
+        for (i, c) in v[kind].as_array().unwrap().iter().enumerate() {
+            let Some(off) = c["limit"].as_str() else { continue };
+            let name = c["name"].as_str().unwrap();
+            match run_case(&v, kind, i, off) {
+                Err(e) => wrong.push(format!("{kind} {name} ({off} off): {e}")),
+                Ok((got, _)) => {
+                    let msg = format!("{}{}", got["refused"].as_str().unwrap_or(""), got["fails"].as_str().unwrap_or(""));
+                    // A case whose reading is bounded by its witness bits may
+                    // also be read whole with leaves and nodes off; the child
+                    // process's limits are the bound.
+                    let read = off == "leaves,nodes" && got.get("leaf").is_some();
+                    if let Some(h) = held(off) {
+                        if !read && !msg.contains(h) {
+                            wrong.push(format!("{kind} {name} ({off} off): {got}"));
+                        }
+                    }
+                    println!("{off} off, {name}: {got}");
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
 fn every_hostile_vector_is_answered_within_its_limits() {
     let v = vectors();
-    let secs = v["limits"]["seconds"].as_u64().unwrap();
-    let kib = v["limits"]["memory_mb"].as_u64().unwrap() * 1024;
-    let exe = std::env::current_exe().unwrap();
     let mut wrong = Vec::new();
+    let mut most = 0;
     for kind in ["types", "programs", "descriptors", "spends", "pruned", "words"] {
         for (i, c) in v[kind].as_array().unwrap().iter().enumerate() {
             let name = c["name"].as_str().map_or_else(|| format!("log {}", c["log"]), str::to_string);
@@ -128,40 +222,24 @@ fn every_hostile_vector_is_answered_within_its_limits() {
             } else {
                 c["answer"].clone()
             };
-            let mut child = Command::new("sh")
-                .arg("-c")
-                .arg(format!("ulimit -v {kib} && exec \"$0\" --exact hostile_case --nocapture --test-threads=1"))
-                .arg(&exe)
-                .env("HOSTILE_CASE", format!("{kind} {i}"))
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            let start = Instant::now();
-            let status = loop {
-                if let Some(s) = child.try_wait().unwrap() {
-                    break Some(s);
+            match run_case(&v, kind, i, "") {
+                Err(e) => wrong.push(format!("{kind} {name}: {e}")),
+                Ok((g, steps)) => {
+                    if !agrees(&g, &want) {
+                        wrong.push(format!("{kind} {name}: {g}, not {want}"));
+                    }
+                    let refusal = format!("{}{}", want["refused"].as_str().unwrap_or(""), want["fails"].as_str().unwrap_or(""));
+                    if !refusal.contains("over the limit") {
+                        most = most.max(steps);
+                    }
                 }
-                if start.elapsed() > Duration::from_secs(secs) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            };
-            let mut out = String::new();
-            child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
-            let got = out
-                .lines()
-                .find_map(|l| l.find("HOSTILE-ANSWER ").map(|i| &l[i + "HOSTILE-ANSWER ".len()..]))
-                .map(|l| serde_json::from_str::<Value>(l).unwrap());
-            match (status, got) {
-                (None, _) => wrong.push(format!("{kind} {name}: no answer within {secs} s")),
-                (Some(s), None) => wrong.push(format!("{kind} {name}: no answer ({s}): over {} MB?", kib / 1024)),
-                (Some(_), Some(g)) if !agrees(&g, &want) => wrong.push(format!("{kind} {name}: {g}, not {want}")),
-                _ => {}
             }
         }
     }
+    println!(
+        "most steps of a vector within the stated limits: {most}; budget {}",
+        sequentia_contracts::budget::STEP_BUDGET
+    );
     assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(4 * most <= sequentia_contracts::budget::STEP_BUDGET);
 }
