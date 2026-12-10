@@ -13,7 +13,7 @@ import (
 
 func load(t *testing.T, path string) map[string]any {
 	t.Helper()
-	v, err := decodeNumbers(readFile(t, path))
+	v, err := decodeNumbers(newReading(), readFile(t, path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,8 +156,8 @@ func TestTypesAndValues(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if int64(leafCount(ty)) != num(c["leaves"]) {
-			t.Errorf("%s: %d leaves", c["type"], leafCount(ty))
+		if n := leafCount(newReading(), ty); int64(n) != num(c["leaves"]) {
+			t.Errorf("%s: %d leaves", c["type"], n)
 		}
 		if ty.String() != c["type"] || StructureText(ty) != c["structure"] || int64(BitWidth(ty)) != num(c["bit_width"]) {
 			t.Errorf("%s: %s %s %d", c["type"], ty, StructureText(ty), BitWidth(ty))
@@ -191,7 +191,7 @@ func TestTypesAndValues(t *testing.T) {
 			_, err := ParseType(s.(string))
 			return err
 		})
-		if err == nil || !strings.Contains(err.Error(), "over the limit of 65536") {
+		if err == nil || !strings.Contains(err.Error(), "over the limit of 512") {
 			t.Errorf("type %q: %v", s, err)
 		}
 	}
@@ -229,9 +229,9 @@ func TestPrograms(t *testing.T) {
 			}
 			var got []string
 			for _, n := range witnessNodeList(nodes) {
-				got = append(got, structureBrief(n.target))
+				got = append(got, structureBrief(newReading(), n.target))
 			}
-			return answer{nodes, got, costMilli(cp), costMilli(nodes), nil}
+			return answer{nodes, got, costMilli(newReading(), cp), costMilli(newReading(), nodes), nil}
 		})
 		if why, ok := p["refused"].(string); ok {
 			if a.err == nil || !strings.Contains(a.err.Error(), why) {
@@ -347,14 +347,15 @@ func TestContinues(t *testing.T) {
 // types visits each pair of parts once, and a part of no width is skipped
 // without descending. Here, 2^40 units against the 2^40-bit word.
 func TestASharedTypeIsComparedAndSkippedInTime(t *testing.T) {
+	bg := newReading()
 	doubled := func(s *sType) *sType {
 		for i := 0; i < 40; i++ {
-			s = internType('*', s, s)
+			s = bg.ty('*', s, s)
 		}
 		return s
 	}
-	units, word := doubled(unitType), doubled(internType('+', unitType, unitType))
-	if !within(t, 5*time.Second, "narrows", func() bool { return narrows(nil, units, word) }) {
+	units, word := doubled(unitType), doubled(bg.ty('+', unitType, unitType))
+	if !within(t, 5*time.Second, "narrows", func() bool { return narrows(bg, units, word) }) {
 		t.Error("2^40 units do not narrow the 2^40-bit word")
 	}
 	unit, _ := ParseType("()")

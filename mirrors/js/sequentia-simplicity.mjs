@@ -15,6 +15,14 @@ import { fileURLToPath } from 'node:url';
 const JETS_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'elements-jets.json');
 
 // ---------------------------------------------------------------------------
+// The stated limits (docs/descriptor.md, Limits): the same in every reader.
+
+export const MAX_PROGRAM_BYTES = 32 * 1024;
+export const MAX_NODE_DEPTH = 1024;
+export const MAX_TYPE_DEPTH = 512;
+export const MAX_WITNESS_BITS = 2 ** 21;
+
+// ---------------------------------------------------------------------------
 // SHA-256's compression function.
 
 const K = [
@@ -79,47 +87,48 @@ const JET_IV = tagIv('Simplicity\x1fJet');
 const TYPE_IV = Object.fromEntries(['unit', 'sum', 'prod'].map((n) => [n, tagIv(`Simplicity\x1fType\x1f${n}`)]));
 
 // ---------------------------------------------------------------------------
-// A reading's budget: the guard that keeps a reader's work in proportion to
-// its input. Every reading (a descriptor, a program, a spend) counts one step
-// for each program node decoded, each type node made or visited by a walk,
-// each value node read or skipped and each written type node parsed, and is
-// refused once the count passes STEP_BUDGET. A depth gauge rides with it:
-// each recursive call of a walk enters it, and a walk nested deeper than its
-// stated limit (64 levels for a written type, 1,024 for a program's type) is
-// refused from inside, whatever checks ran before it.
+// A reading's allowance. Every call that reads input (a descriptor parsed, a
+// program read, a spend walked or followed) is one reading with one
+// allowance. Every loop charges it by its trip count, in what the loop's work
+// scales with: a node decoded, a bit read, a compression, a type made or
+// visited, a value node read or skipped, a JSON element checked. A charge past
+// the allowance is a refusal. The stated limits bound every input, and the
+// allowance is at least twice the most any input within them takes in this
+// reader (the tests print that most), so it never refuses one.
+//
+// A depth gauge rides with it: each recursive call of a walk over a written
+// type or a program's type enters it, refused past 64 written or 512 program
+// levels. Everything a reading caches (its type table, its jets' types) lives
+// in the reading and is freed at its end.
 
-// At least four times the most steps the largest honest reading takes in
-// this reader: 6,291,264, the walk of the program of the most nodes 256 KiB
-// holds (docs/descriptor-vectors/hostile.json; the tests print it).
-export const STEP_BUDGET = 26_000_000;
+export const ALLOWANCE = 40_000_000;
 export const WRITTEN_LEVELS = 64;
-export const PROGRAM_LEVELS = 1024;
-// Test-only: the names of stated limits switched off, to show the budget and
-// the gauge hold without them ('leaves', 'levels', 'width', 'depth', 'nodes').
-export const LIMITS_OFF = new Set();
-export const limitOn = (name) => !LIMITS_OFF.has(name);
-export const MOST_STEPS = { steps: 0 };
+export const PROGRAM_LEVELS = MAX_TYPE_DEPTH;
+export const MOST = { steps: 0, written: 0, program: 0 };
 let current = null;
 
-// Runs f inside a reading: the outermost makes the budget, any reading
-// inside it uses the same one. Returns f's result.
+// Runs f inside a reading: the outermost makes the allowance and the
+// reading's caches, any reading inside it uses the same. Returns f's result.
 export function reading(f) {
   if (current) return f(current);
-  current = { steps: 0, written: 0, program: 0 };
+  current = { steps: 0, written: 0, program: 0, deepWritten: 0, deepProgram: 0, types: new Map(), jets: new Map() };
   const r = current;
   try {
     return f(r);
   } finally {
-    MOST_STEPS.steps = Math.max(MOST_STEPS.steps, r.steps);
+    MOST.steps = Math.max(MOST.steps, r.steps);
+    MOST.written = Math.max(MOST.written, r.deepWritten);
+    MOST.program = Math.max(MOST.program, r.deepProgram);
     current = null;
   }
 }
 
+// Charges n steps to the current reading (none outside one).
 export function step(n = 1) {
   if (current) {
     current.steps += n;
-    if (current.steps > STEP_BUDGET) {
-      throw new DecodeError(`the reading takes more than ${STEP_BUDGET} steps, over the limit of ${STEP_BUDGET}`);
+    if (current.steps > ALLOWANCE) {
+      throw new DecodeError(`the reading takes more than ${ALLOWANCE} steps, over the limit of ${ALLOWANCE}`);
     }
   }
 }
@@ -133,6 +142,8 @@ export function deeper(kind, f) {
     throw new DecodeError(`the reading nests more than ${limit} levels, over the limit of ${limit}`);
   }
   current[kind] += 1;
+  if (kind === 'written') current.deepWritten = Math.max(current.deepWritten, current[kind]);
+  else current.deepProgram = Math.max(current.deepProgram, current[kind]);
   try {
     return f();
   } finally {
@@ -141,148 +152,131 @@ export function deeper(kind, f) {
 }
 
 // ---------------------------------------------------------------------------
-// Types: one object per type, {k: '1' | '+' | '*', a, b, id}, so that equal
-// types are the same object. A type's width, word size, depth and skip
-// target are computed when it is made, from its parts', so no walk over a
-// type recurses; its root and text are computed on demand, without
-// recursion.
+// Types: one object per type within a reading, {k: '1' | '+' | '*', a, b, id},
+// so that equal types are the same object. A type's width, word size, depth
+// and skip target are computed when it is made, from its parts', so no walk
+// over a type recurses; its root and texts are kept on it when first asked.
+// The table goes with the reading; a type kept after it still answers for
+// itself.
 
-// The widest word a reader recognises: 2^25 bits, the widest a written type
-// can be. A wider word is written by its type root.
-export const MAX_WORD_LOG = 25;
-// The widest a witness node's type may be: 65,536 leaves of 512 bits.
-export const MAX_WITNESS_BITS = 2 ** 25;
-// The deepest a type of a program's node may be.
-export const MAX_TYPE_DEPTH = 1024;
+// The widest word a reader writes as wN: 2^21 bits, the widest a witness node
+// may be. A wider word is written by its type root.
+export const MAX_WORD_LOG = 21;
 
-const types = new Map();
-let nextId = 0;
+const loose = new Map(); // the table outside any reading: for builders and tests
+let nextId = 1;
+export const UNIT = { k: '1', a: null, b: null, id: 0, width: 0, wlog: null, depth: 1, skip: null };
+
 export function ty(k, a = null, b = null) {
-  const key = k === '1' ? '1' : `${k}:${a.id}:${b.id}`;
-  let t = types.get(key);
+  if (k === '1') return UNIT;
+  const table = current ? current.types : loose;
+  const key = `${k}:${a.id}:${b.id}`;
+  let t = table.get(key);
   if (!t) {
     step();
-    t = { k, a, b, id: nextId++ };
-    if (k === '1') Object.assign(t, { width: 0, wlog: null, depth: 1, skip: null });
-    else {
-      t.width = k === '+' ? Math.min(1 + Math.max(a.width, b.width), 0xffffffff) : Math.min(a.width + b.width, 0xffffffff);
-      t.depth = 1 + Math.max(a.depth, b.depth);
-      if (k === '+') {
-        t.wlog = a.k === '1' && b.k === '1' ? 0 : null;
-        t.skip = t;
-      } else {
-        t.wlog = a === b && a.wlog !== null ? a.wlog + 1 : null;
-        // The library's typeSkip: a product with a side of no width is read
-        // as its other side.
-        t.skip = t.width === 0 ? null : a.width === 0 ? b.skip : b.width === 0 ? a.skip : t;
-      }
+    const depth = 1 + Math.max(a.depth, b.depth);
+    if (depth > MAX_TYPE_DEPTH) {
+      throw new DecodeError(`a type of the program is more than ${MAX_TYPE_DEPTH} levels deep, over the limit of ${MAX_TYPE_DEPTH}`);
     }
-    types.set(key, t);
+    t = { k, a, b, id: nextId++, depth };
+    t.width = k === '+' ? Math.min(1 + Math.max(a.width, b.width), 0xffffffff) : Math.min(a.width + b.width, 0xffffffff);
+    if (k === '+') {
+      t.wlog = a.k === '1' && b.k === '1' ? 0 : null;
+      t.skip = t;
+    } else {
+      t.wlog = a === b && a.wlog !== null ? a.wlog + 1 : null;
+      // The library's typeSkip: a product with a side of no width is read
+      // as its other side.
+      t.skip = t.width === 0 ? null : a.width === 0 ? b.skip : b.width === 0 ? a.skip : t;
+    }
+    table.set(key, t);
   }
   return t;
 }
-export const UNIT = ty('1');
 
 export const bitWidth = (t) => t.width;
 export const typeDepth = (t) => t.depth;
 
-const wordMemo = new Map();
 // The word of `bits` bits, a power of two.
 export function wordType(bits) {
-  if (!wordMemo.has(bits)) {
-    let t = ty('+', UNIT, UNIT);
-    for (let n = 1; n < bits; n *= 2) t = ty('*', t, t);
-    wordMemo.set(bits, t);
-  }
-  return wordMemo.get(bits);
+  let t = ty('+', UNIT, UNIT);
+  for (let n = 1; n < bits; n *= 2) t = ty('*', t, t);
+  return t;
 }
 
-// N when the type is the N-bit word and N is at most 2^25, else null.
+// N when the type is the N-bit word and N is at most 2^21, else null.
 function wordBits(t) {
   return t.wlog !== null && t.wlog <= MAX_WORD_LOG ? 2 ** t.wlog : null;
 }
 
-// The parts of t not yet in `memo`, children before parents, without recursion.
-function postOrder(t, memo) {
+// The parts of t whose `slot` is not yet filled, children before parents,
+// without recursion.
+function postOrder(t, slot) {
   const out = [];
+  const seen = new Set();
   const stack = [[t, false]];
   while (stack.length) {
+    step();
     const [x, ready] = stack.pop();
-    if (memo.has(x)) continue;
+    if (x[slot] !== undefined || seen.has(x)) continue;
     if (ready || x.k === '1') {
-      memo.set(x, undefined);
+      seen.add(x);
       out.push(x);
       continue;
     }
     stack.push([x, true], [x.b, false], [x.a, false]);
   }
-  for (const x of out) memo.delete(x);
   return out;
 }
 
-const textMemo = new Map();
 // A type written out: 1, wN for the N-bit word, (A+B), (A*B). Only for a type
 // whose text is short: a written type's, or one structureBrief writes.
 export function structureText(t) {
-  if (!textMemo.has(t)) {
-    for (const x of postOrder(t, textMemo)) {
-      step();
-      textMemo.set(x, x === UNIT ? '1' : wordBits(x) ? `w${wordBits(x)}`
-        : `(${textMemo.get(x.a)}${x.k}${textMemo.get(x.b)})`);
+  for (const x of postOrder(t, 'text')) {
+    if (x.k === '1') x.text = '1';
+    else if (wordBits(x)) x.text = `w${wordBits(x)}`;
+    else {
+      step(x.a.text.length + x.b.text.length);
+      x.text = `(${x.a.text}${x.k}${x.b.text})`;
     }
   }
-  return textMemo.get(t);
+  return t.text;
 }
 
-const tmrMemo = new Map();
+// A type's Merkle root: one compression per part, each charged.
 export function typeRoot(t) {
-  if (!tmrMemo.has(t)) {
-    for (const x of postOrder(t, tmrMemo)) {
-      step();
-      tmrMemo.set(x, x.k === '1' ? TYPE_IV.unit
-        : compress(TYPE_IV[x.k === '+' ? 'sum' : 'prod'], cat(tmrMemo.get(x.a), tmrMemo.get(x.b))));
-    }
+  for (const x of postOrder(t, 'tmr')) {
+    x.tmr = x.k === '1' ? TYPE_IV.unit : compress(TYPE_IV[x.k === '+' ? 'sum' : 'prod'], cat(x.a.tmr, x.b.tmr));
   }
-  return tmrMemo.get(t);
+  return t.tmr;
 }
 
-const textLenMemo = new Map();
 function textLen(t) {
-  if (!textLenMemo.has(t)) {
-    for (const x of postOrder(t, textLenMemo)) {
-      step();
-      let n;
-      if (x === UNIT) n = 1;
-      else if (x.wlog !== null) n = wordBits(x) ? 1 + String(wordBits(x)).length : 2 ** 40;
-      else n = Math.min(3 + textLenMemo.get(x.a) + textLenMemo.get(x.b), 2 ** 40);
-      textLenMemo.set(x, n);
-    }
+  for (const x of postOrder(t, 'textLen')) {
+    if (x.k === '1') x.textLen = 1;
+    else if (x.wlog !== null) x.textLen = wordBits(x) ? 1 + String(wordBits(x)).length : 2 ** 40;
+    else x.textLen = Math.min(3 + x.a.textLen + x.b.textLen, 2 ** 40);
   }
-  return textLenMemo.get(t);
+  return t.textLen;
 }
 
 // A type for a message or a vector: its structure text when that is at most
-// 256 characters and holds no word wider than 2^25 bits, else its root. A type
+// 256 characters and holds no word wider than 2^21 bits, else its root. A type
 // is never expanded to find out.
 export function structureBrief(t) {
   return textLen(t) <= 256 ? structureText(t) : `the type of root ${hexOf(typeRoot(t))}`;
 }
 
 // ---------------------------------------------------------------------------
-// The jets.
+// The jets: their codes, roots and costs read once, their types as
+// descriptions, made into types within each reading.
 
 let JETS = null;
+let JET_TYPES = null;
 function jets() {
   if (JETS) return JETS;
   const data = JSON.parse(readFileSync(JETS_FILE, 'utf8'));
-  const named = new Map();
-  const resolve = (name) => {
-    if (!named.has(name)) {
-      const d = data.types[name];
-      named.set(name, d[0] === '1' ? UNIT : ty(d[0], resolve(d[1]), resolve(d[2])));
-    }
-    return named.get(name);
-  };
+  JET_TYPES = data.types;
   const trie = new Map();
   for (const j of data.jets) {
     let node = trie;
@@ -291,12 +285,30 @@ function jets() {
       node = node.get(c);
     }
     node.set(j.code[j.code.length - 1], {
-      name: j.name, cmr: Uint8Array.from(Buffer.from(j.cmr, 'hex')), source: resolve(j.source),
-      target: resolve(j.target), cost: j.cost,
+      name: j.name, cmr: Uint8Array.from(Buffer.from(j.cmr, 'hex')), source: j.source, target: j.target, cost: j.cost,
     });
   }
   JETS = trie;
   return JETS;
+}
+
+// A jet's type, by its name in the jet table, made within the reading without
+// recursion (each part once).
+export function jetType(name) {
+  jets();
+  const memo = current ? current.jets : new Map();
+  if (memo.has(name)) return memo.get(name);
+  const stack = [[name, false]];
+  while (stack.length) {
+    step();
+    const [x, ready] = stack.pop();
+    if (memo.has(x)) continue;
+    const d = JET_TYPES[x];
+    if (d[0] === '1') memo.set(x, UNIT);
+    else if (ready) memo.set(x, ty(d[0], memo.get(d[1]), memo.get(d[2])));
+    else stack.push([x, true], [d[2], false], [d[1], false]);
+  }
+  return memo.get(name);
 }
 
 // ---------------------------------------------------------------------------
@@ -307,6 +319,8 @@ export class DecodeError extends Error {}
 class Bits {
   constructor(data) { this.data = data; this.pos = 0; }
 
+  left() { return 8 * this.data.length - this.pos; }
+
   bit() {
     if (this.pos >= 8 * this.data.length) throw new DecodeError('the bits end early');
     const b = (this.data[this.pos >> 3] >> (7 - (this.pos & 7))) & 1;
@@ -314,13 +328,20 @@ class Bits {
     return b;
   }
 
-  bits(n) {
-    let v = 0n;
-    for (let i = 0; i < n; i++) v = (v << 1n) | BigInt(this.bit());
+  // n bits, n at most 52, as a number.
+  small(n) {
+    let v = 0;
+    for (let i = 0; i < n; i++) v = v * 2 + this.bit();
     return v;
   }
 
-  small(n) { return Number(this.bits(n)); }
+  // n bits, one to a byte.
+  many(n) {
+    if (n > this.left()) throw new DecodeError('the bits end early');
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) out[i] = this.bit();
+    return out;
+  }
 
   // A positive integer, as the library's decodeUptoMaxInt reads it.
   natural() {
@@ -347,7 +368,7 @@ class Bits {
   upto65535() { const [n, r] = this.prefixed(() => this.upto15()); return r + 2 ** n; }
 
   close() {
-    const left = 8 * this.data.length - this.pos;
+    const left = this.left();
     if (left >= 8) throw new DecodeError('the bits have bytes left over');
     if (left && this.small(left) !== 0) throw new DecodeError('the bits end in padding that is not zero');
   }
@@ -359,6 +380,7 @@ class Bits {
 function decodeJet(bits) {
   let node = jets().get(bits.bit());
   for (;;) {
+    step();
     if (!node) throw new DecodeError('an unknown jet');
     if (!(node instanceof Map)) return node;
     node = node.get(bits.natural());
@@ -367,18 +389,25 @@ function decodeJet(bits) {
 
 const bytesOf = (bits, n) => Uint8Array.from({ length: n }, () => bits.small(8));
 
-function decodeNode(bits, i) {
+function decodeNode(bits, i, committed) {
   if (bits.bit()) {
     if (bits.bit()) return { tag: 'jet', children: [], jet: decodeJet(bits) };
     const depth = bits.natural();
     if (depth > 32) throw new DecodeError('a word is too wide');
     const size = 2 ** (depth - 1);
-    return { tag: 'word', children: [], word: { size, value: bits.bits(size) } };
+    if (size > bits.left()) throw new DecodeError('the bits end early');
+    step(size);
+    return { tag: 'word', children: [], word: { size, bits: bits.many(size) } };
   }
   const code = bits.small(2);
   if (code === 3) {
     if (bits.bit()) return { tag: 'witness', children: [] };
-    return { tag: 'hidden', children: [], hidden: bytesOf(bits, 32) };
+    const hidden = bytesOf(bits, 32);
+    if (committed && !same(hidden, failRoot())) {
+      throw new DecodeError(`the program has a hidden node whose root ${hexOf(hidden)} is not a fail's; a program `
+        + 'compiled with debug symbols holds such nodes: seal one compiled without them');
+    }
+    return { tag: 'hidden', children: [], hidden };
   }
   const sub = bits.small(2);
   if (code === 2) {
@@ -419,14 +448,10 @@ function canonical(nodes) {
   }
 }
 
-// Decodes a program. Without witness data, as committed: witness nodes carry no
-// value. With witness data (bytes), as a spend's pruned program. Returns the
-// nodes, root last, each with its root, source and target types, and, given
-// witness data, each witness node's value as an array of bits.
-// Decodes a program. Without witness data, as committed. With witness data,
-// as a spend's pruned program, its values read after everything else is
-// checked. spend (default: whether witness data is given) reads the program
-// by a spend's rules.
+// Decodes a program. Without witness data, as committed: witness nodes carry
+// no value. With witness data (bytes), as a spend's pruned program, its values
+// read after everything else is checked. spend (default: whether witness data
+// is given) reads the program by a spend's rules.
 export function decode(program, witness = null, spend = witness !== null) {
   return reading(() => {
     const nodes = decodeProgram(program, spend);
@@ -435,52 +460,56 @@ export function decode(program, witness = null, spend = witness !== null) {
   });
 }
 
+// The checks in the order every reader makes them: the size; the encoding,
+// node by node; the padding; hidden nodes beside a case's visible arm only;
+// the node depth; the types (that they type, are finite, at most 512 levels
+// deep, and each witness node at most 2^21 bits wide); then canonical order
+// and sharing, and the roots.
 function decodeProgram(program, spend) {
+  if (program.length > MAX_PROGRAM_BYTES) {
+    throw new DecodeError(`the program is ${program.length} bytes, more than the limit of ${MAX_PROGRAM_BYTES}`);
+  }
   const bits = new Bits(program);
   const count = bits.natural();
-  step(count);
+  if (count > Math.floor(bits.left() / 4) + 1) throw new DecodeError('the bits end early');
   const nodes = [];
-  for (let i = 0; i < count; i++) nodes.push(decodeNode(bits, i));
+  for (let i = 0; i < count; i++) {
+    step();
+    nodes.push(decodeNode(bits, i, !spend));
+  }
   bits.close();
-  if (nodes[nodes.length - 1].tag === 'hidden') throw new DecodeError('the root is hidden');
   for (const n of nodes) {
+    step();
     const hidden = n.children.map((c) => nodes[c].tag === 'hidden');
     if (hidden.some(Boolean) && (n.tag !== 'case' || hidden.every(Boolean))) {
       throw new DecodeError("a hidden node outside a case, or both of a case's children hidden");
     }
   }
-  canonical(nodes);
-  if (!spend) {
-    for (const n of nodes) {
-      if (n.tag === 'hidden' && !same(n.hidden, failRoot())) {
-        throw new DecodeError(`the program has a hidden node whose root ${hexOf(n.hidden)} is not a fail's; a program `
-          + 'compiled with debug symbols holds such nodes: seal one compiled without them');
-      }
+  if (nodes[nodes.length - 1].tag === 'hidden') throw new DecodeError('the root is hidden');
+  const depth = [];
+  for (const n of nodes) {
+    step();
+    const d = 1 + Math.max(0, ...n.children.map((c) => depth[c]));
+    if (d > MAX_NODE_DEPTH) {
+      throw new DecodeError(`the program's nodes are more than ${MAX_NODE_DEPTH} deep, over the limit of ${MAX_NODE_DEPTH}`);
     }
+    depth.push(d);
   }
+  if (!spend) refersOnce(nodes);
+  infer(nodes, true);
+  canonical(nodes);
   const seenHidden = new Set();
   for (const n of nodes) {
+    step();
     if (n.tag === 'hidden') {
       const h = hexOf(n.hidden);
       if (seenHidden.has(h)) throw new DecodeError("the program's sharing is not maximal");
       seenHidden.add(h);
     }
   }
-  for (const n of nodes) n.cmr = cmrOf(n, nodes);
-  infer(nodes);
-  if (limitOn('depth')) {
-    for (const n of nodes) {
-      if (Math.max(n.source.depth, n.target.depth) > MAX_TYPE_DEPTH) {
-        throw new DecodeError(`a type of the program is more than ${MAX_TYPE_DEPTH} levels deep, over the limit of ${MAX_TYPE_DEPTH}`);
-      }
-    }
-  }
-  if (limitOn('width')) {
-    nodes.filter((n) => n.tag === 'witness').forEach((n, i) => {
-      if (n.target.width > MAX_WITNESS_BITS) {
-        throw new DecodeError(`witness node ${i} is wider than ${MAX_WITNESS_BITS} bits, over the limit of ${MAX_WITNESS_BITS}`);
-      }
-    });
+  for (const n of nodes) {
+    step();
+    n.cmr = cmrOf(n, nodes);
   }
   sharing(nodes, false);
   return nodes;
@@ -488,10 +517,33 @@ function decodeProgram(program, spend) {
 
 // Reads each witness node's value from a spend's witness data, in the order
 // the encoding lists the nodes, and checks the sharing with values.
+// A committed program refers once to a witness node and to every node above
+// one: they have no sharing identity without witness data, so the library's
+// maximal sharing counts each reference as its own node.
+function refersOnce(nodes) {
+  const above = [];
+  const refs = new Array(nodes.length).fill(0);
+  for (const n of nodes) {
+    step();
+    let aw = n.tag === 'witness';
+    for (const c of n.children) {
+      aw = aw || above[c];
+      refs[c] += 1;
+      if (refs[c] > 1 && above[c]) {
+        throw new DecodeError("the program's sharing is not maximal: it refers twice to a witness node or a node above one");
+      }
+    }
+    above.push(aw);
+  }
+}
+
 export function readWitness(nodes, witness) {
   return reading(() => {
     const wbits = new Bits(witness);
-    for (const n of nodes) if (n.tag === 'witness') n.value = readValue(n.target, wbits);
+    for (const n of nodes) {
+      step();
+      if (n.tag === 'witness') n.value = readValue(n.target, wbits);
+    }
     wbits.close();
     sharing(nodes, true);
     return nodes;
@@ -523,14 +575,32 @@ function readValue(t, bits) {
 // ---------------------------------------------------------------------------
 // Commitment roots.
 
-function wordCmr(size, value) {
-  const bitExpr = (b) => compress(CMR_IV[b ? 'injr' : 'injl'], cat(ZERO, CMR_IV.unit));
-  const expr = (sz, v) => {
-    if (sz === 1) return bitExpr(Number(v));
-    const half = sz / 2;
-    return compress(CMR_IV.pair, cat(expr(half, v >> BigInt(half)), expr(half, v & ((1n << BigInt(half)) - 1n))));
-  };
-  let ih = compress(IDENTITY_IV, cat(ZERO, expr(size, value)));
+// The root of a constant word, as the library's computeWordCMR builds it: the
+// root of the expression that writes the value (a pair of halves, down to injl
+// or injr of unit per bit), built level by level from the bits up, each pair
+// one compression (charged), equal pairs once per level; then its identity
+// root with the word's type, then the jet root with its width as weight.
+function wordCmr(size, bits) {
+  const leaf = [compress(CMR_IV.injl, cat(ZERO, CMR_IV.unit)), compress(CMR_IV.injr, cat(ZERO, CMR_IV.unit))];
+  let level = Array.from(bits, (b) => leaf[b]);
+  step(size);
+  while (level.length > 1) {
+    const memo = new Map();
+    const next = [];
+    for (let i = 0; i < level.length; i += 2) {
+      step();
+      const pair = cat(level[i], level[i + 1]);
+      const key = hexOf(pair);
+      let h = memo.get(key);
+      if (!h) {
+        h = compress(CMR_IV.pair, pair);
+        memo.set(key, h);
+      }
+      next.push(h);
+    }
+    level = next;
+  }
+  let ih = compress(IDENTITY_IV, cat(ZERO, level[0]));
   ih = compress(ih, cat(typeRoot(UNIT), typeRoot(wordType(size))));
   const weight = new Uint8Array(8);
   new DataView(weight.buffer).setBigUint64(0, BigInt(size));
@@ -539,7 +609,7 @@ function wordCmr(size, value) {
 
 function cmrOf(n, nodes) {
   if (n.tag === 'jet') return n.jet.cmr;
-  if (n.tag === 'word') return wordCmr(n.word.size, n.word.value);
+  if (n.tag === 'word') return wordCmr(n.word.size, n.word.bits);
   if (n.tag === 'hidden') return n.hidden;
   if (n.tag === 'fail') return compress(CMR_IV.fail, n.entropy);
   if (['iden', 'unit', 'witness'].includes(n.tag)) return CMR_IV[n.tag];
@@ -554,6 +624,7 @@ const v = (kind = null, args = []) => ({ parent: null, kind, args, frozen: null 
 
 function find(x) {
   while (x.parent) {
+    step();
     if (x.parent.parent) x.parent = x.parent.parent;
     x = x.parent;
   }
@@ -576,18 +647,24 @@ function unify(a, b) {
   }
 }
 
-// A known type (a jet's, or a word's) as variables. Recursive over the type,
-// whose depth the jet table and the word sizes fix (at most 13).
+// A known type (a jet's, or a word's) as variables, each part once, without
+// recursion.
 function varOf(t, memo) {
-  if (!memo.has(t)) {
+  const stack = [[t, false]];
+  while (stack.length) {
     step();
-    memo.set(t, t.k === '1' ? v('1') : deeper('program', () => v(t.k, [varOf(t.a, memo), varOf(t.b, memo)])));
+    const [x, ready] = stack.pop();
+    if (memo.has(x)) continue;
+    if (x.k === '1') memo.set(x, v('1'));
+    else if (ready) memo.set(x, v(x.k, [memo.get(x.a), memo.get(x.b)]));
+    else stack.push([x, true], [x.b, false], [x.a, false]);
   }
   return memo.get(t);
 }
 
 // The type of a variable, built children first without recursion. A variable
-// met again while its parts are open is an infinite type.
+// met again while its parts are open is an infinite type; a type deeper than
+// 512 levels is refused as it is made.
 function freeze(x, visiting) {
   x = find(x);
   if (x.frozen) return x.frozen;
@@ -606,7 +683,7 @@ function freeze(x, visiting) {
     if (visiting.has(y)) throw new DecodeError("the program's types are infinite");
     visiting.add(y);
     stack.push([y, true]);
-    for (const a0 of y.args) {
+    for (const a0 of [...y.args].reverse()) {
       const a = find(a0);
       if (!a.frozen) {
         if (visiting.has(a)) throw new DecodeError("the program's types are infinite");
@@ -617,11 +694,11 @@ function freeze(x, visiting) {
   return x.frozen;
 }
 
-function infer(nodes) {
+function infer(nodes, checkWidths = false) {
   const memo = new Map();
   const arrows = [];
-  step(nodes.length);
   for (const n of nodes) {
+    step();
     const k = n.children.map((c) => arrows[c]);
     const s = v();
     const t = v();
@@ -655,8 +732,8 @@ function infer(nodes) {
         }
       });
     } else if (n.tag === 'jet') {
-      unify(s, varOf(n.jet.source, memo));
-      unify(t, varOf(n.jet.target, memo));
+      unify(s, varOf(jetType(n.jet.source), memo));
+      unify(t, varOf(jetType(n.jet.target), memo));
     } else if (n.tag === 'word') {
       unify(s, v('1'));
       unify(t, varOf(wordType(n.word.size), memo));
@@ -667,21 +744,34 @@ function infer(nodes) {
   unify(root[0], v('1'));
   unify(root[1], v('1'));
   const visiting = new Set();
+  let index = 0;
   nodes.forEach((n, i) => {
+    step();
     n.source = freeze(arrows[i][0], visiting);
     n.target = freeze(arrows[i][1], visiting);
+    if (checkWidths && n.tag === 'witness') {
+      if (n.target.width > MAX_WITNESS_BITS) {
+        throw new DecodeError(`witness node ${index} is wider than ${MAX_WITNESS_BITS} bits, over the limit of ${MAX_WITNESS_BITS}`);
+      }
+      index++;
+    }
   });
 }
 
 // ---------------------------------------------------------------------------
 // Sharing: no two nodes may be the same expression.
 
+// Refuses two nodes that are one expression: the same combinator, jet or word
+// (by its root), the same children and the same types. Without witness
+// values, a witness node and the nodes above it are never alike; with values,
+// a witness node is alike another of the same value and type (each value
+// charged by its bits).
 function sharing(nodes, withValues) {
-  step(nodes.length);
   const classes = new Map();
   const ids = [];
   const aboveWitness = [];
   for (const n of nodes) {
+    step();
     const aw = n.tag === 'witness' || n.children.some((c) => aboveWitness[c]);
     aboveWitness.push(aw);
     let key;
@@ -689,9 +779,12 @@ function sharing(nodes, withValues) {
     else {
       let payload = '';
       if (n.tag === 'jet') payload = hexOf(n.jet.cmr);
-      else if (n.tag === 'word') payload = `${n.word.size}:${n.word.value}`;
+      else if (n.tag === 'word') payload = hexOf(n.cmr);
       else if (n.tag === 'fail') payload = hexOf(n.entropy);
-      else if (n.tag === 'witness') payload = withValues ? n.value.join('') : '';
+      else if (n.tag === 'witness' && withValues) {
+        step(n.value.length);
+        payload = n.value.join('');
+      }
       key = `${n.tag}|${n.children.map((c) => ids[c]).join(',')}|${payload}|${n.source.id}|${n.target.id}`;
     }
     if (aw && !withValues) {
@@ -709,7 +802,8 @@ function sharing(nodes, withValues) {
 
 // The one hidden node a committed program may hold: the commitment root of a
 // fail node of zero entropy, the arm the compiler's unwrap never takes.
-export const failRoot = () => compress(CMR_IV.fail, new Uint8Array(64));
+const FAIL_ROOT = compress(CMR_IV.fail, new Uint8Array(64));
+export const failRoot = () => FAIL_ROOT;
 
 // For each node of a committed program, whether it cannot succeed: a fail, or a
 // hidden node (a fail's root); a case both of whose arms cannot; any other
@@ -717,6 +811,7 @@ export const failRoot = () => compress(CMR_IV.fail, new Uint8Array(64));
 export function cannotSucceed(nodes) {
   const marks = [];
   for (const n of nodes) {
+    step();
     const k = n.children.map((c) => marks[c]);
     let m;
     if (n.tag === 'fail' || n.tag === 'hidden') m = true;
@@ -731,7 +826,6 @@ export function cannotSucceed(nodes) {
 // arm replaced by a hidden node of its root. It keeps the committed program's
 // sharing, is listed in canonical order, and has its types inferred again.
 export function costProgram(nodes) {
-  step(nodes.length);
   const marks = cannotSucceed(nodes);
   if (marks[marks.length - 1]) throw new DecodeError('the program cannot succeed: its root cannot succeed, so it has no cost program');
   const out = [];
@@ -744,21 +838,27 @@ export function costProgram(nodes) {
     }
     return index.get(key);
   };
-  // Post-order, children before parents, without recursion.
-  const stack = [[nodes.length - 1, false]];
+  // Left-first post-order from the root, without recursion: a node is emitted
+  // once its children are, and a case's arm that cannot succeed is emitted as
+  // a hidden node in its place among them, so that the order is canonical.
+  const hid = new Map();
+  const stack = [['node', nodes.length - 1, false]];
   while (stack.length) {
     step();
-    const [i, ready] = stack.pop();
+    const [what, i, ready] = stack.pop();
+    if (what === 'hide') { hid.set(i, hiddenOf(nodes[i].cmr)); continue; }
     if (index.has(i)) continue;
     const n = nodes[i];
     if (n.tag === 'hidden') { index.set(i, hiddenOf(n.hidden)); continue; }
-    const visible = n.children.filter((c) => !(n.tag === 'case' && marks[c]));
     if (!ready) {
-      stack.push([i, true]);
-      for (const c of [...visible].reverse()) if (!index.has(c)) stack.push([c, false]);
+      stack.push(['node', i, true]);
+      for (const c of [...n.children].reverse()) {
+        if (n.tag === 'case' && marks[c]) stack.push(['hide', c, false]);
+        else if (!index.has(c)) stack.push(['node', c, false]);
+      }
       continue;
     }
-    const kids = n.children.map((c) => (n.tag === 'case' && marks[c] ? hiddenOf(nodes[c].cmr) : index.get(c)));
+    const kids = n.children.map((c) => (n.tag === 'case' && marks[c] ? hid.get(c) : index.get(c)));
     out.push({ ...n, children: kids, source: undefined, target: undefined });
     index.set(i, out.length - 1);
   }
@@ -773,9 +873,9 @@ const OVERHEAD = 100;
 // which the library never decodes, the fail costs nothing: that number is not
 // max_cost_wu, which is the bound of costProgram(nodes).
 export function costMilli(nodes) {
-  step(nodes.length);
   const cost = [];
   for (const n of nodes) {
+    step();
     const k = n.children.map((c) => cost[c]);
     let c;
     if (n.tag === 'hidden' || n.tag === 'fail') c = 0;
@@ -803,7 +903,16 @@ export const root = (nodes) => hexOf(nodes[nodes.length - 1].cmr);
 // nodes at its positions.
 export function walk(template, pruned) {
   const tIndex = new Map();
-  template.forEach((n, i) => { if (n.tag === 'witness') tIndex.set(i, tIndex.size); });
+  // The walk goes down only where the template has a witness node below: a
+  // committed program refers once to each such node, so each has one
+  // position and one node of the spend. Below no witness there is nothing to
+  // read, and the equal roots already make the two alike.
+  const above = [];
+  template.forEach((n, i) => {
+    step();
+    if (n.tag === 'witness') tIndex.set(i, tIndex.size);
+    above.push(n.tag === 'witness' || n.children.some((c) => above[c]));
+  });
   const reached = new Map();
   const done = new Set();
   const differ = () => new DecodeError("the pruned program differs from the template's at a position");
@@ -812,14 +921,12 @@ export function walk(template, pruned) {
     step();
     const [ti, pi] = stack.pop();
     const key = `${ti}:${pi}`;
-    if (done.has(key)) continue;
+    if (!above[ti] || done.has(key)) continue;
     done.add(key);
     const t = template[ti];
     const p = pruned[pi];
     if (t.tag !== p.tag) throw differ();
-    if ((t.tag === 'jet' && !same(t.jet.cmr, p.jet.cmr))
-        || (t.tag === 'word' && (t.word.size !== p.word.size || t.word.value !== p.word.value))
-        || (t.tag === 'fail' && !same(t.entropy, p.entropy))) throw differ();
+    if ((t.tag === 'jet' || t.tag === 'word' || t.tag === 'fail') && !same(t.cmr, p.cmr)) throw differ();
     if (t.tag === 'witness') {
       const k = tIndex.get(ti);
       if (!reached.has(k)) reached.set(k, []);

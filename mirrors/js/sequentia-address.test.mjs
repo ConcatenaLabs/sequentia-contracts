@@ -4,7 +4,7 @@
 //   node --test mirrors/js/sequentia-address.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -334,7 +334,7 @@ test('version 3: types and values', () => {
       over: args.over_limit.map((t) => { try { A.parseType(t); return 'read'; } catch (e) { return e.message; } }),
     };`, v);
   v.types.forEach((c, i) => assert.deepEqual(got.types[i], [c.leaves, c.structure, c.bit_width], c.type));
-  v.over_limit.forEach((t, i) => assert.ok(got.over[i].includes('over the limit of 65536'), `${t}: ${got.over[i]}`));
+  v.over_limit.forEach((t, i) => assert.ok(got.over[i].includes('over the limit of 512'), `${t}: ${got.over[i]}`));
   for (const c of v.types) {
     const t = parseType(c.type);
     assert.equal(typeText(t), c.type);
@@ -432,69 +432,51 @@ test('version 3: continues', () => {
 // docs/descriptor-vectors/hostile.json: each case is answered by
 // run-hostile.mjs in a child process under the shell's `ulimit -v` (the
 // file's memory limit) and killed at its time limit, so that a blow-up is a
-// failed test and not a stuck or killed run.
-// A case run with a stated limit off is given OFF_SECONDS: the step budget
-// stops a runaway only after as many steps as four of the largest honest
-// readings take.
-const OFF_SECONDS = 120;
-const runHostile = (H, v, kind, i, off) => {
+// failed test and not a stuck or killed run. Each case's steps and the deepest
+// its gauges stood are pinned in hostile-counts.json beside this file: a charge
+// or a gauge entry taken out of the reader changes a count, and fails this
+// test. HOSTILE_RECORD=1 rewrites the file after a change meant to move them.
+const runHostile = (H, v, kind, i) => {
   const runner = join(root, 'mirrors', 'js', 'run-hostile.mjs');
-  const name = `${kind} ${v[kind][i].name ?? `log ${v[kind][i].log}`}`;
-  const secs = off ? OFF_SECONDS : v.limits.seconds;
-  const r = spawnSync('sh', ['-c', `ulimit -v ${v.limits.memory_mb * 1024} && exec "$0" "$@"`, process.execPath, runner, kind, String(i), ...(off ? [off] : [])],
+  const name = `${kind}: ${v[kind][i].name ?? `log ${v[kind][i].log}`}`;
+  const secs = v.limits.seconds;
+  const r = spawnSync('sh', ['-c', `ulimit -v ${v.limits.memory_mb * 1024} && exec "$0" "$@"`, process.execPath, runner, kind, String(i)],
     { encoding: 'utf8', timeout: secs * 1000, maxBuffer: 1 << 24 });
   assert.ok(!r.error, `${name}: no answer within ${secs} s`);
   const lines = r.stdout.split('\n');
   const line = lines.find((l) => l.startsWith('HOSTILE-ANSWER '));
   assert.ok(line, `${name}: no answer (exit ${r.status}): over ${v.limits.memory_mb} MB? ${r.stderr.slice(-300)}`);
-  const steps = Number(lines.find((l) => l.startsWith('HOSTILE-STEPS ')).split(' ')[1]);
-  return [JSON.parse(line.slice('HOSTILE-ANSWER '.length)), steps, name];
+  const counts = lines.find((l) => l.startsWith('HOSTILE-COUNTS ')).split(' ').slice(1).map(Number);
+  return [JSON.parse(line.slice('HOSTILE-ANSWER '.length)), counts, name];
 };
 
 test('every hostile vector is answered within its limits', async () => {
   const H = await import('./run-hostile.mjs');
   const v = JSON.parse(read(H.VECTORS));
-  let most = 0;
-  for (const kind of ['types', 'programs', 'descriptors', 'spends', 'pruned', 'words']) {
+  const counts = {};
+  let most = [0, ''];
+  for (const kind of H.KINDS) {
     v[kind].forEach((c, i) => {
-      const [got, steps, name] = runHostile(H, v, kind, i);
+      const [got, n, name] = runHostile(H, v, kind, i);
       const want = H.expected(kind, c);
-      assert.ok(H.agrees(got, want), `${name}: ${JSON.stringify(got)}`);
-      if (!H.overALimit(want)) most = Math.max(most, steps);
+      assert.ok(H.agrees(got, want), `${name}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+      assert.ok(!JSON.stringify(got).includes('steps, over the limit of'), `${name}: refused by the allowance, which only a stated limit should do`);
+      counts[name] = n;
+      if (n[0] > most[0]) most = [n[0], name];
     });
   }
-  console.log(`most steps of a vector within the stated limits: ${most}; budget ${S.STEP_BUDGET}`);
-  assert.ok(4 * most <= S.STEP_BUDGET);
-});
-
-// What stops each limit's vector in this reader when the limit is off: the
-// step budget, the depth gauge, or nothing at all (null: it is read in
-// bounded time, nothing growing with what the limit bounds).
-// A case whose reading is bounded by its witness bits may also be read whole
-// with these limits off; the time and memory of the child process are the
-// bound.
-const READ_OR_HELD = ['leaves,nodes'];
-const HELD = {
-  'leaves,nodes': 'steps, over the limit of',
-  nodes: 'steps, over the limit of',
-  levels: 'levels, over the limit of 64',
-  depth: null,
-  width: null,
-};
-
-test('each limit switched off is held by the budget or the gauge', async () => {
-  const H = await import('./run-hostile.mjs');
-  const v = JSON.parse(read(H.VECTORS));
-  for (const kind of ['types', 'programs', 'spends']) {
-    v[kind].forEach((c, i) => {
-      if (!c.limit) return;
-      const [got, , name] = runHostile(H, v, kind, i, c.limit);
-      const held = HELD[c.limit];
-      const read = READ_OR_HELD.includes(c.limit) && got.leaf !== undefined;
-      if (held) assert.ok(read || `${got.refused ?? ''}${got.fails ?? ''}`.includes(held), `${name} (${c.limit} off): ${JSON.stringify(got)}`);
-      console.log(`${c.limit} off, ${name}: ${JSON.stringify(got).slice(0, 160)}`);
-    });
+  console.log(`most steps of any case: ${most[0]} (${most[1]}); allowance ${S.ALLOWANCE}`);
+  assert.ok(2 * most[0] <= S.ALLOWANCE);
+  const path = join(root, 'mirrors', 'js', 'hostile-counts.json');
+  const sorted = Object.fromEntries(Object.keys(counts).sort().map((k) => [k, counts[k]]));
+  if (process.env.HOSTILE_RECORD) {
+    writeFileSync(path, `${JSON.stringify(sorted, null, 2)}\n`);
+    return;
   }
+  const pinned = JSON.parse(read(path));
+  const moved = Object.keys(sorted).filter((k) => JSON.stringify(pinned[k]) !== JSON.stringify(sorted[k]))
+    .map((k) => `${k}: ${JSON.stringify(sorted[k])}, pinned ${JSON.stringify(pinned[k])}`);
+  assert.deepEqual(moved, [], 'counts moved');
 });
 
 // A type shared at every level is never walked as a tree: comparing two such

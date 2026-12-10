@@ -19,7 +19,10 @@
 //! checked against the same vectors (`docs/descriptor-vectors/`) and the same
 //! refusals (`mirrors/fixtures/refusals.json`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+// A refusal is a value on every path: nothing here may panic on an input.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unreachable, clippy::todo, clippy::unimplemented, clippy::arithmetic_side_effects)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -28,7 +31,8 @@ use simplicityhl::simplicity::dag::{DagLike, InternalSharing};
 use simplicityhl::simplicity::jet::Elements;
 use simplicityhl::simplicity::node::Inner;
 
-use crate::budget::{self, Deeper};
+use crate::budget::{self, charge, charge_len, Deeper};
+use crate::scan3;
 use simplicityhl::simplicity::types::Final;
 use simplicityhl::simplicity::{BitIter, CommitNode};
 
@@ -41,14 +45,25 @@ use crate::hex;
 
 /// The descriptor version this module reads.
 pub const DESCRIPTOR_V3: u64 = 3;
-/// The largest descriptor file, programs included.
-pub const MAX_FILE_BYTES: usize = 512 * 1024;
-/// The largest encoding of one program.
-pub const MAX_PROGRAM_BYTES: usize = 256 * 1024;
+/// The largest descriptor file, programs included: eight times the largest
+/// carried file, 17,875 bytes.
+pub const MAX_FILE_BYTES: usize = 144 * 1024;
+pub use crate::scan3::{MAX_NODE_DEPTH, MAX_PROGRAM_BYTES, MAX_TYPE_DEPTH, MAX_WITNESS_BITS};
+/// The largest encodings of one descriptor's programs together.
+pub const MAX_PROGRAMS_BYTES: usize = 64 * 1024;
 /// The most witnesses one leaf declares.
-pub const MAX_WITNESSES: usize = 64;
-/// The most elements of an array type.
-pub const MAX_ARRAY: usize = 1024;
+pub const MAX_WITNESSES: usize = 256;
+/// The largest witness-data item of a spend: one witness node of the widest
+/// type, [`MAX_WITNESS_BITS`].
+pub const MAX_WITNESS_DATA: usize = (MAX_WITNESS_BITS / 8) as usize;
+/// The largest control block (consensus): 33 bytes and 32 per level of a tree
+/// 128 deep.
+pub const MAX_CONTROL_BLOCK: usize = 33 + 32 * 128;
+/// The most bits a walk reads in all, each reached node's bits counted once
+/// for every name that reads it. A spend may merge witness nodes the template
+/// keeps apart (every witness node has one commitment root, and consensus
+/// accepts it); honest reads total at most 2^18 bits.
+pub const MAX_WALK_BITS: u64 = 1 << 21;
 /// The largest tapscript stack item a node relays.
 pub const MAX_TAPSCRIPT_ITEM: usize = 80;
 /// The largest annex a node relays on a Simplicity spend, its tag included.
@@ -72,9 +87,11 @@ pub fn name_ok(s: &str) -> bool {
 }
 
 fn check_name(s: &str, what: &str) -> Result<(), String> {
+    charge_len(s.len().min(65))?;
     if name_ok(s) {
         Ok(())
     } else {
+        charge_len(s.len())?;
         Err(format!(
             "{what} name {s:?} is not 1 to 64 of A-Z a-z 0-9 _ -"
         ))
@@ -100,24 +117,28 @@ pub enum Ty {
 }
 
 impl std::fmt::Display for Ty {
+    /// A written type's text. Only for a type the grammar read, which is no
+    /// longer than its text in the descriptor.
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Ty::Word(n) => write!(f, "u{n}"),
             Ty::Bool => f.write_str("bool"),
             Ty::Pubkey => f.write_str("Pubkey"),
             Ty::Signature => f.write_str("Signature"),
-            Ty::Tuple(items) if items.is_empty() => f.write_str("()"),
-            Ty::Tuple(items) if items.len() == 1 => write!(f, "({},)", items[0]),
-            Ty::Tuple(items) => {
-                f.write_str("(")?;
-                for (i, t) in items.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(",")?;
+            Ty::Tuple(items) => match items.as_slice() {
+                [] => f.write_str("()"),
+                [one] => write!(f, "({one},)"),
+                _ => {
+                    f.write_str("(")?;
+                    for (i, t) in items.iter().enumerate() {
+                        if i > 0 {
+                            f.write_str(",")?;
+                        }
+                        write!(f, "{t}")?;
                     }
-                    write!(f, "{t}")?;
+                    f.write_str(")")
                 }
-                f.write_str(")")
-            }
+            },
             Ty::Either(a, b) => write!(f, "Either<{a},{b}>"),
             Ty::Option(t) => write!(f, "Option<{t}>"),
             Ty::Array(t, n) => write!(f, "[{t};{n}]"),
@@ -125,8 +146,9 @@ impl std::fmt::Display for Ty {
     }
 }
 
-/// The most leaves a written type may have.
-pub const MAX_TYPE_LEAVES: u64 = 65_536;
+/// The most leaves a written type may have, and the most the written types
+/// of one leaf's witness nodes may have in all.
+pub const MAX_TYPE_LEAVES: u64 = 512;
 
 /// The most levels a written type may have: a type with no brackets is
 /// level 1, any other one more than its deepest part.
@@ -137,29 +159,53 @@ pub const MAX_TYPE_LEVELS: usize = 64;
 /// element's for the one-element tuple `(T,)`; `n` times its element's for
 /// `[T; n]`; both arms' for `Either`; one more than its arm's for `Option`.
 /// Every wrapper costs a leaf, so nesting cannot multiply a reading's work
-/// without multiplying the count. The count stops at one past
-/// [`MAX_TYPE_LEAVES`].
-#[must_use]
-pub fn leaf_count(t: &Ty) -> u64 {
-    budget::step(1);
-    let _level = Deeper::written();
-    let over = if budget::limit_on("leaves") { MAX_TYPE_LEAVES + 1 } else { u64::MAX / 4 };
-    match t {
+/// without multiplying the count. The count stops, and the walk with it, at
+/// one past [`MAX_TYPE_LEAVES`].
+///
+/// # Errors
+/// A refusal by the allowance or the gauge.
+pub fn leaf_count(t: &Ty) -> Result<u64, String> {
+    budget::reading(|| leaf_count_(t))
+}
+
+fn leaf_count_(t: &Ty) -> Result<u64, String> {
+    const OVER: u64 = MAX_TYPE_LEAVES + 1;
+    charge(1)?;
+    let _level = Deeper::written()?;
+    Ok(match t {
         Ty::Word(_) | Ty::Bool | Ty::Pubkey | Ty::Signature => 1,
-        Ty::Tuple(items) if items.is_empty() => 1,
-        Ty::Tuple(items) if items.len() == 1 => (1 + leaf_count(&items[0])).min(over),
-        Ty::Tuple(items) => items.iter().fold(0, |n, x| (n + leaf_count(x)).min(over)),
-        Ty::Either(a, b) => (leaf_count(a) + leaf_count(b)).min(over),
-        Ty::Option(a) => (1 + leaf_count(a)).min(over),
-        Ty::Array(a, n) => (leaf_count(a) * *n as u64).min(over),
-    }
+        Ty::Tuple(items) => match items.as_slice() {
+            [] => 1,
+            [one] => leaf_count_(one)?.saturating_add(1).min(OVER),
+            _ => {
+                let mut n = 0u64;
+                for x in items {
+                    n = n.saturating_add(leaf_count_(x)?).min(OVER);
+                    if n >= OVER {
+                        break;
+                    }
+                }
+                n
+            }
+        },
+        Ty::Either(a, b) => {
+            let n = leaf_count_(a)?;
+            if n >= OVER {
+                OVER
+            } else {
+                n.saturating_add(leaf_count_(b)?).min(OVER)
+            }
+        }
+        Ty::Option(a) => leaf_count_(a)?.saturating_add(1).min(OVER),
+        Ty::Array(a, n) => leaf_count_(a)?.saturating_mul(*n as u64).min(OVER),
+    })
 }
 
 /// Reads a type string. No whitespace is allowed anywhere in it.
 ///
 /// # Errors
 /// When the string is not a type of the grammar, or has more than
-/// [`MAX_TYPE_LEAVES`] leaves.
+/// [`MAX_TYPE_LEVELS`] levels or [`MAX_TYPE_LEAVES`] leaves.
 pub fn parse_type(s: &str) -> Result<Ty, String> {
     budget::reading(|| parse_type_(s))
 }
@@ -168,15 +214,19 @@ fn parse_type_(s: &str) -> Result<Ty, String> {
     let mut p = TyParser { s: s.as_bytes(), i: 0, depth: 0 };
     let t = p.ty()?;
     if p.i != p.s.len() {
-        return Err(format!("type {s:?} is not in the grammar"));
+        return Err(p.bad());
     }
-    if leaf_count(&t) > MAX_TYPE_LEAVES && budget::limit_on("leaves") {
+    if leaf_count_(&t)? > MAX_TYPE_LEAVES {
+        charge_len(s.len())?;
         return Err(format!(
             "type {s:?} has more than {MAX_TYPE_LEAVES} leaves, over the limit of {MAX_TYPE_LEAVES}"
         ));
     }
     Ok(t)
 }
+
+/// The most elements of an array type.
+pub const MAX_ARRAY: usize = 256;
 
 struct TyParser<'a> {
     s: &'a [u8],
@@ -185,15 +235,19 @@ struct TyParser<'a> {
 }
 
 impl TyParser<'_> {
+    /// The refusal, naming the whole string: built once, charged by its length.
     fn bad(&self) -> String {
+        if charge_len(self.s.len()).is_err() {
+            return "a type is not in the grammar".into();
+        }
         format!(
             "type {:?} is not in the grammar",
             String::from_utf8_lossy(self.s)
         )
     }
     fn eat(&mut self, lit: &str) -> bool {
-        if self.s[self.i..].starts_with(lit.as_bytes()) {
-            self.i += lit.len();
+        if self.s.get(self.i..).is_some_and(|r| r.starts_with(lit.as_bytes())) {
+            self.i = self.i.saturating_add(lit.len());
             true
         } else {
             false
@@ -207,17 +261,19 @@ impl TyParser<'_> {
         }
     }
     fn ty(&mut self) -> Result<Ty, String> {
-        budget::step(1);
-        let _level = Deeper::written();
-        self.depth += 1;
-        if self.depth > MAX_TYPE_LEVELS && budget::limit_on("levels") {
+        charge(1)?;
+        self.depth = self.depth.saturating_add(1);
+        if self.depth > MAX_TYPE_LEVELS {
+            charge_len(self.s.len())?;
             return Err(format!(
                 "type {:?} has more than {MAX_TYPE_LEVELS} levels, over the limit of {MAX_TYPE_LEVELS}",
                 String::from_utf8_lossy(self.s)
             ));
         }
+        let level = Deeper::written()?;
         let t = self.ty_inner();
-        self.depth -= 1;
+        drop(level);
+        self.depth = self.depth.saturating_sub(1);
         t
     }
     fn ty_inner(&mut self) -> Result<Ty, String> {
@@ -261,10 +317,14 @@ impl TyParser<'_> {
             let a = self.ty()?;
             self.expect(";")?;
             let start = self.i;
-            while self.i < self.s.len() && self.s[self.i].is_ascii_digit() {
-                self.i += 1;
+            while self.s.get(self.i).is_some_and(u8::is_ascii_digit) && self.i.saturating_sub(start) < 5 {
+                self.i = self.i.saturating_add(1);
             }
-            let digits = std::str::from_utf8(&self.s[start..self.i]).map_err(|_| self.bad())?;
+            let digits = self
+                .s
+                .get(start..self.i)
+                .and_then(|d| std::str::from_utf8(d).ok())
+                .ok_or_else(|| self.bad())?;
             if digits.is_empty() || digits.starts_with('0') || digits.len() > 4 {
                 return Err(self.bad());
             }
@@ -307,45 +367,85 @@ fn is_container(t: &Ty) -> bool {
     }
 }
 
-/// The `fold` of a tuple's or an array's element structures.
-fn fold_structures(items: &[Arc<Final>]) -> Arc<Final> {
-    if items.len() == 1 {
-        return Arc::clone(&items[0]);
+/// How a run of `n` elements folds: the first `n - p/2` of them, `p` the
+/// power of two at or above `n`, then the rest.
+fn fold_split(n: usize) -> usize {
+    n.saturating_sub(n.next_power_of_two() / 2)
+}
+
+/// The `fold` of a tuple's element structures, without recursion deeper than
+/// log2 of their number: each product built charges one step.
+fn fold_structures(items: &[Arc<Final>]) -> Result<Arc<Final>, String> {
+    match items {
+        [] => Ok(Final::unit()),
+        [one] => Ok(Arc::clone(one)),
+        _ => {
+            let (a, b) = items.split_at(fold_split(items.len()));
+            let l = fold_structures(a)?;
+            let r = fold_structures(b)?;
+            charge(1)?;
+            Ok(Final::product(l, r))
+        }
     }
-    let n = items.len();
-    let p = n.next_power_of_two();
-    let h = n - p / 2;
-    Final::product(fold_structures(&items[..h]), fold_structures(&items[h..]))
+}
+
+/// The `fold` of `n` copies of one structure: runs of equal length fold
+/// alike, so each length is built once.
+fn fold_same(one: &Arc<Final>, n: usize, memo: &mut BTreeMap<usize, Arc<Final>>) -> Result<Arc<Final>, String> {
+    if n <= 1 {
+        return Ok(Arc::clone(one));
+    }
+    if let Some(f) = memo.get(&n) {
+        return Ok(Arc::clone(f));
+    }
+    let h = fold_split(n);
+    let l = fold_same(one, h, memo)?;
+    let r = fold_same(one, n.saturating_sub(h), memo)?;
+    charge(1)?;
+    let f = Final::product(l, r);
+    memo.insert(n, Arc::clone(&f));
+    Ok(f)
+}
+
+/// The word of `n` bits (a power of two) as a structure, built bottom up.
+fn word_structure(n: u32) -> Result<Arc<Final>, String> {
+    let mut w = Final::sum(Final::unit(), Final::unit());
+    let mut bits = 1;
+    while bits < n {
+        charge(1)?;
+        w = Final::product(Arc::clone(&w), w);
+        bits = bits.saturating_mul(2);
+    }
+    Ok(w)
 }
 
 /// The structure of a type as the Simplicity library's type, so that it
 /// compares with the type a decoder infers.
-#[must_use]
-pub fn structure(t: &Ty) -> Arc<Final> {
-    budget::step(1);
-    let _level = is_container(t).then(Deeper::written);
-    fn word(n: u32) -> Arc<Final> {
-        if n == 1 {
-            Final::sum(Final::unit(), Final::unit())
-        } else {
-            let half = word(n / 2);
-            Final::product(Arc::clone(&half), half)
-        }
-    }
-    let fold = fold_structures;
+///
+/// # Errors
+/// A refusal by the allowance or the gauge.
+pub fn structure(t: &Ty) -> Result<Arc<Final>, String> {
+    budget::reading(|| structure_(t))
+}
+
+fn structure_(t: &Ty) -> Result<Arc<Final>, String> {
+    charge(1)?;
+    let _level = if is_container(t) { Some(Deeper::written()?) } else { None };
     match t {
-        Ty::Word(n) => word(*n),
-        Ty::Bool => Final::sum(Final::unit(), Final::unit()),
-        Ty::Pubkey => word(256),
-        Ty::Signature => word(512),
-        Ty::Tuple(items) if items.is_empty() => Final::unit(),
-        Ty::Tuple(items) => fold(&items.iter().map(structure).collect::<Vec<_>>()),
-        Ty::Either(a, b) => Final::sum(structure(a), structure(b)),
-        Ty::Option(a) => Final::sum(Final::unit(), structure(a)),
-        Ty::Array(a, n) => {
-            let one = structure(a);
-            fold(&vec![one; *n])
+        Ty::Word(n) => word_structure(*n),
+        Ty::Bool => Ok(Final::sum(Final::unit(), Final::unit())),
+        Ty::Pubkey => word_structure(256),
+        Ty::Signature => word_structure(512),
+        Ty::Tuple(items) => {
+            let mut parts = Vec::with_capacity(items.len());
+            for x in items {
+                parts.push(structure_(x)?);
+            }
+            fold_structures(&parts)
         }
+        Ty::Either(a, b) => Ok(Final::sum(structure_(a)?, structure_(b)?)),
+        Ty::Option(a) => Ok(Final::sum(Final::unit(), structure_(a)?)),
+        Ty::Array(a, n) => fold_same(&structure_(a)?, *n, &mut BTreeMap::new()),
     }
 }
 
@@ -353,69 +453,88 @@ pub fn structure(t: &Ty) -> Arc<Final> {
 /// and the structure `s` the program infers: `t` where they agree, `()` for a
 /// part the program never reads. `None` when no type of the grammar has that
 /// structure (a word read in part).
-#[must_use]
-pub fn narrow_type(t: &Ty, s: &Final) -> Option<Ty> {
-    if structure(t).tmr() == s.tmr() {
-        return Some(t.clone());
+///
+/// # Errors
+/// A refusal by the allowance or the gauge.
+pub fn narrow_type(t: &Ty, s: &Final) -> Result<Option<Ty>, String> {
+    budget::reading(|| narrow_type_(t, s))
+}
+
+fn narrow_type_(t: &Ty, s: &Final) -> Result<Option<Ty>, String> {
+    charge(1)?;
+    let _level = Deeper::written()?;
+    if structure_(t)?.tmr() == s.tmr() {
+        return Ok(Some(t.clone()));
     }
     if s.is_unit() {
-        return Some(Ty::Tuple(Vec::new()));
+        return Ok(Some(Ty::Tuple(Vec::new())));
     }
     match t {
         Ty::Either(a, b) => {
-            let (sa, sb) = s.as_sum()?;
-            Some(Ty::Either(Box::new(narrow_type(a, sa)?), Box::new(narrow_type(b, sb)?)))
+            let Some((sa, sb)) = s.as_sum() else { return Ok(None) };
+            match (narrow_type_(a, sa)?, narrow_type_(b, sb)?) {
+                (Some(x), Some(y)) => Ok(Some(Ty::Either(Box::new(x), Box::new(y)))),
+                _ => Ok(None),
+            }
         }
         Ty::Option(a) => {
-            let (sa, sb) = s.as_sum()?;
+            let Some((sa, sb)) = s.as_sum() else { return Ok(None) };
             if !sa.is_unit() {
-                return None;
+                return Ok(None);
             }
-            Some(Ty::Option(Box::new(narrow_type(a, sb)?)))
+            Ok(narrow_type_(a, sb)?.map(|x| Ty::Option(Box::new(x))))
         }
         Ty::Tuple(items) if !items.is_empty() => {
-            let out = narrow_fold(items, s)?;
-            Some(Ty::Tuple(out))
+            let refs: Vec<&Ty> = items.iter().collect();
+            Ok(narrow_fold(&refs, s)?.map(Ty::Tuple))
         }
-        Ty::Array(one, n) => Some(Ty::Tuple(narrow_fold(&vec![(**one).clone(); *n], s)?)),
-        _ => None,
+        Ty::Array(one, n) => {
+            charge_len(*n)?;
+            let refs: Vec<&Ty> = vec![&**one; *n];
+            Ok(narrow_fold(&refs, s)?.map(Ty::Tuple))
+        }
+        _ => Ok(None),
     }
 }
 
-fn narrow_fold(items: &[Ty], s: &Final) -> Option<Vec<Ty>> {
-    if items.len() == 1 {
-        return Some(vec![narrow_type(&items[0], s)?]);
+fn narrow_fold(items: &[&Ty], s: &Final) -> Result<Option<Vec<Ty>>, String> {
+    charge(1)?;
+    if let [one] = items {
+        return Ok(narrow_type_(one, s)?.map(|x| vec![x]));
     }
     if s.is_unit() {
-        return Some(vec![Ty::Tuple(Vec::new()); items.len()]);
+        charge_len(items.len())?;
+        return Ok(Some(vec![Ty::Tuple(Vec::new()); items.len()]));
     }
-    let h = items.len() - items.len().next_power_of_two() / 2;
-    let (sa, sb) = s.as_product()?;
-    let mut out = narrow_fold(&items[..h], sa)?;
-    out.extend(narrow_fold(&items[h..], sb)?);
-    Some(out)
+    let (a, b) = items.split_at(fold_split(items.len()));
+    let Some((sa, sb)) = s.as_product() else { return Ok(None) };
+    let (Some(mut out), Some(rest)) = (narrow_fold(a, sa)?, narrow_fold(b, sb)?) else {
+        return Ok(None);
+    };
+    out.extend(rest);
+    Ok(Some(out))
 }
 
-/// The widest word a reader recognises: 2^25 bits, the widest a written type
-/// can be. A wider word is written by its type root.
-pub const MAX_WORD_LOG: u32 = 25;
+/// The widest word a reader writes as `wN`: 2^21 bits, the widest a witness
+/// node may be. A wider word is written by its type root.
+pub const MAX_WORD_LOG: u32 = 21;
 
 /// log2 of the word a type is, of any width (the type `1 + 1` doubled), or
 /// `None`. Memoised by type root, so a shared type is never walked as a tree.
-fn word_log(f: &Final, memo: &mut HashMap<[u8; 32], Option<u32>>) -> Option<u32> {
+fn word_log(f: &Final, memo: &mut HashMap<[u8; 32], Option<u32>>) -> Result<Option<u32>, String> {
     let key: [u8; 32] = f.tmr().to_byte_array();
     if let Some(n) = memo.get(&key) {
-        return *n;
+        return Ok(*n);
     }
     // Recursive over the type, under the gauge: a program's types are at most
-    // 1,024 levels deep (refused at decoding), and each level is one frame.
-    budget::step(1);
-    let _level = Deeper::program();
+    // 512 levels deep (refused before decoding), and each level is one frame.
+    charge(1)?;
+    let _level = Deeper::program()?;
     let n = if let Some((a, b)) = f.as_sum() {
         (a.is_unit() && b.is_unit()).then_some(0)
     } else if let Some((a, b)) = f.as_product() {
         if a.tmr() == b.tmr() {
-            word_log(a, memo).map(|n| n + 1)
+            word_log(a, memo)?.map(|n| n.saturating_add(1))
         } else {
             None
         }
@@ -423,85 +542,96 @@ fn word_log(f: &Final, memo: &mut HashMap<[u8; 32], Option<u32>>) -> Option<u32>
         None
     };
     memo.insert(key, n);
-    n
+    Ok(n)
 }
 
 /// A structure written out: `1` for unit, `wN` for the word of N bits (up to
-/// 2^25), `(A+B)` for a sum and `(A*B)` for a product. Only for a structure
+/// 2^21), `(A+B)` for a sum and `(A*B)` for a product. Only for a structure
 /// whose text is known to be short: a written type's, or one
 /// [`structure_brief`] writes out.
-#[must_use]
-pub fn structure_text(f: &Final) -> String {
+///
+/// # Errors
+/// A refusal by the allowance or the gauge.
+pub fn structure_text(f: &Final) -> Result<String, String> {
     fn go(
         f: &Final,
         memo: &mut HashMap<[u8; 32], String>,
         words: &mut HashMap<[u8; 32], Option<u32>>,
-    ) -> String {
+    ) -> Result<String, String> {
         let key: [u8; 32] = f.tmr().to_byte_array();
         if let Some(s) = memo.get(&key) {
-            return s.clone();
+            charge_len(s.len())?;
+            return Ok(s.clone());
         }
         // The word walk first, so the two walks do not both count this level.
-        let wl = word_log(f, words);
-        budget::step(1);
-        let _level = Deeper::program();
+        let wl = word_log(f, words)?;
+        charge(1)?;
+        let _level = Deeper::program()?;
         let s = if f.is_unit() {
             "1".to_string()
         } else if let Some(n) = wl.filter(|n| *n <= MAX_WORD_LOG) {
             format!("w{}", 1u64 << n)
         } else if let Some((a, b)) = f.as_sum() {
-            format!("({}+{})", go(a, memo, words), go(b, memo, words))
+            let (x, y) = (go(a, memo, words)?, go(b, memo, words)?);
+            charge_len(x.len().saturating_add(y.len()))?;
+            format!("({x}+{y})")
         } else if let Some((a, b)) = f.as_product() {
-            format!("({}*{})", go(a, memo, words), go(b, memo, words))
+            let (x, y) = (go(a, memo, words)?, go(b, memo, words)?);
+            charge_len(x.len().saturating_add(y.len()))?;
+            format!("({x}*{y})")
         } else {
-            unreachable!("a type is unit, a sum or a product")
+            return Err("a type is unit, a sum or a product".into());
         };
         memo.insert(key, s.clone());
-        s
+        Ok(s)
     }
-    go(f, &mut HashMap::new(), &mut HashMap::new())
+    budget::reading(|| go(f, &mut HashMap::new(), &mut HashMap::new()))
 }
 
 /// A structure for a message or a vector: its text when that is at most 256
-/// characters and holds no word wider than 2^25 bits, else its type root. A
+/// characters and holds no word wider than 2^21 bits, else its type root. A
 /// type is never expanded to find out. Every reader writes it alike.
-#[must_use]
-pub fn structure_brief(f: &Final) -> String {
+///
+/// # Errors
+/// A refusal by the allowance or the gauge.
+pub fn structure_brief(f: &Final) -> Result<String, String> {
     const LONG: u64 = 1 << 40;
     fn len(
         f: &Final,
         memo: &mut HashMap<[u8; 32], u64>,
         words: &mut HashMap<[u8; 32], Option<u32>>,
-    ) -> u64 {
+    ) -> Result<u64, String> {
         let key: [u8; 32] = f.tmr().to_byte_array();
         if let Some(n) = memo.get(&key) {
-            return *n;
+            return Ok(*n);
         }
         // The word walk first, so the two walks do not both count this level.
-        let wl = word_log(f, words);
-        budget::step(1);
-        let _level = Deeper::program();
+        let wl = word_log(f, words)?;
+        charge(1)?;
+        let _level = Deeper::program()?;
         let n = if f.is_unit() {
             1
         } else if let Some(n) = wl {
             if n <= MAX_WORD_LOG {
-                1 + (1u64 << n).to_string().len() as u64
+                1u64.checked_shl(n).map_or(LONG, |w| (w.to_string().len() as u64).saturating_add(1))
             } else {
                 LONG
             }
         } else if let Some((a, b)) = f.as_sum().or_else(|| f.as_product()) {
-            (3 + len(a, memo, words) + len(b, memo, words)).min(LONG)
+            3u64.saturating_add(len(a, memo, words)?).saturating_add(len(b, memo, words)?).min(LONG)
         } else {
-            unreachable!("a type is unit, a sum or a product")
+            return Err("a type is unit, a sum or a product".into());
         };
         memo.insert(key, n);
-        n
+        Ok(n)
     }
-    if len(f, &mut HashMap::new(), &mut HashMap::new()) <= 256 {
-        structure_text(f)
-    } else {
-        format!("the type of root {}", f.tmr())
-    }
+    budget::reading(|| {
+        if len(f, &mut HashMap::new(), &mut HashMap::new())? <= 256 {
+            structure_text(f)
+        } else {
+            Ok(format!("the type of root {}", f.tmr()))
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -514,15 +644,17 @@ pub fn structure_brief(f: &Final) -> String {
 /// # Errors
 /// When the JSON is not a value of the type.
 pub fn value_bits(t: &Ty, v: &Value) -> Result<Vec<bool>, String> {
-    let mut out = Vec::new();
-    put_value(t, v, &mut out)?;
-    Ok(out)
+    budget::reading(|| {
+        let mut out = Vec::new();
+        put_value(t, v, &mut out)?;
+        Ok(out)
+    })
 }
 
 fn put_value(t: &Ty, v: &Value, out: &mut Vec<bool>) -> Result<(), String> {
-    budget::step(1);
-    let _level = Deeper::written();
-    let bad = || format!("{v} is not a value of type {t}");
+    charge(1)?;
+    let _level = Deeper::written()?;
+    let bad = || format!("a value is not of type {t}");
     match t {
         Ty::Word(n) if *n <= 4 => {
             let x = v.as_u64().filter(|x| *x < (1 << n)).ok_or_else(bad)?;
@@ -590,7 +722,9 @@ fn single_entry(v: &Value) -> Option<(&str, &Value)> {
 
 fn put_hex(v: &Value, width: usize, out: &mut Vec<bool>) -> Result<(), String> {
     let s = v.as_str().ok_or("not a string")?;
+    charge_len(s.len().min(width.saturating_mul(2).saturating_add(2)))?;
     let bytes = unhex_exact(s, width)?;
+    charge_len(bytes.len().saturating_mul(8))?;
     for b in bytes {
         for i in (0..8).rev() {
             out.push((b >> i) & 1 == 1);
@@ -599,58 +733,70 @@ fn put_hex(v: &Value, width: usize, out: &mut Vec<bool>) -> Result<(), String> {
     Ok(())
 }
 
+/// Bits, eight to a byte, as lowercase hex: charged by their number.
+fn bits_hex(b: &[bool]) -> Result<String, String> {
+    charge_len(b.len())?;
+    Ok(hex(&b
+        .chunks(8)
+        .map(|c| c.iter().fold(0u8, |acc, x| (acc << 1) | u8::from(*x)))
+        .collect::<Vec<_>>()))
+}
+
 /// Reads bits back into the JSON value of a type: the inverse of [`value_bits`].
 ///
 /// # Errors
 /// When the bits run out.
 pub fn bits_value(t: &Ty, bits: &[bool], at: &mut usize) -> Result<Value, String> {
-    budget::step(1);
-    let _level = Deeper::written();
-    let take = |n: usize, at: &mut usize| -> Result<Vec<bool>, String> {
-        if *at + n > bits.len() {
-            return Err("the bits run out".into());
-        }
-        let v = bits[*at..*at + n].to_vec();
-        *at += n;
-        Ok(v)
-    };
-    let to_hex = |b: &[bool]| -> String {
-        hex(&b
-            .chunks(8)
-            .map(|c| c.iter().fold(0u8, |acc, x| (acc << 1) | u8::from(*x)))
-            .collect::<Vec<_>>())
+    budget::reading(|| bits_value_(t, bits, at))
+}
+
+fn take_bits<'b>(bits: &'b [bool], at: &mut usize, n: usize) -> Result<&'b [bool], String> {
+    let end = at.checked_add(n).ok_or("the bits run out")?;
+    let v = bits.get(*at..end).ok_or("the bits run out")?;
+    *at = end;
+    Ok(v)
+}
+
+fn bits_value_(t: &Ty, bits: &[bool], at: &mut usize) -> Result<Value, String> {
+    charge(1)?;
+    let _level = Deeper::written()?;
+    let one = |at: &mut usize| -> Result<bool, String> {
+        take_bits(bits, at, 1)?.first().copied().ok_or_else(|| "the bits run out".to_string())
     };
     Ok(match t {
         Ty::Word(n) if *n <= 4 => {
-            let b = take(*n as usize, at)?;
+            let b = take_bits(bits, at, *n as usize)?;
             Value::from(b.iter().fold(0u64, |acc, x| (acc << 1) | u64::from(*x)))
         }
-        Ty::Word(n) => Value::from(to_hex(&take(*n as usize, at)?)),
-        Ty::Pubkey => Value::from(to_hex(&take(256, at)?)),
-        Ty::Signature => Value::from(to_hex(&take(512, at)?)),
-        Ty::Bool => Value::from(take(1, at)?[0]),
+        Ty::Word(n) => Value::from(bits_hex(take_bits(bits, at, *n as usize)?)?),
+        Ty::Pubkey => Value::from(bits_hex(take_bits(bits, at, 256)?)?),
+        Ty::Signature => Value::from(bits_hex(take_bits(bits, at, 512)?)?),
+        Ty::Bool => Value::from(one(at)?),
         Ty::Tuple(items) if items.is_empty() => Value::Null,
-        Ty::Tuple(items) => Value::Array(
-            items
-                .iter()
-                .map(|t| bits_value(t, bits, at))
-                .collect::<Result<_, _>>()?,
-        ),
-        Ty::Array(t1, n) => Value::Array(
-            (0..*n)
-                .map(|_| bits_value(t1, bits, at))
-                .collect::<Result<_, _>>()?,
-        ),
+        Ty::Tuple(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for x in items {
+                out.push(bits_value_(x, bits, at)?);
+            }
+            Value::Array(out)
+        }
+        Ty::Array(t1, n) => {
+            let mut out = Vec::with_capacity(*n);
+            for _ in 0..*n {
+                out.push(bits_value_(t1, bits, at)?);
+            }
+            Value::Array(out)
+        }
         Ty::Either(a, b) => {
-            if take(1, at)?[0] {
-                serde_json::json!({"right": bits_value(b, bits, at)?})
+            if one(at)? {
+                serde_json::json!({"right": bits_value_(b, bits, at)?})
             } else {
-                serde_json::json!({"left": bits_value(a, bits, at)?})
+                serde_json::json!({"left": bits_value_(a, bits, at)?})
             }
         }
         Ty::Option(a) => {
-            if take(1, at)?[0] {
-                serde_json::json!({"some": bits_value(a, bits, at)?})
+            if one(at)? {
+                serde_json::json!({"some": bits_value_(a, bits, at)?})
             } else {
                 serde_json::json!({"none": null})
             }
@@ -695,13 +841,14 @@ impl Node3 {
     fn leaves_into<'a>(&'a self, depth: usize, out: &mut Vec<(&'a Node3, usize)>) {
         match self {
             Node3::Branch(a, b) => {
-                a.leaves_into(depth + 1, out);
-                b.leaves_into(depth + 1, out);
+                a.leaves_into(depth.saturating_add(1), out);
+                b.leaves_into(depth.saturating_add(1), out);
             }
             leaf => out.push((leaf, depth)),
         }
     }
-    /// The leaves, left before right, with their depths.
+    /// The leaves, left before right, with their depths. A tree is at most
+    /// [`crate::descriptor::MAX_TREE_DEPTH`] deep, so this recursion is too.
     #[must_use]
     pub fn leaves(&self) -> Vec<(&Node3, usize)> {
         let mut out = Vec::new();
@@ -765,10 +912,64 @@ pub struct Descriptor3 {
 
 type Obj = Map<String, Value>;
 
-fn fields(v: &Value, at: &str, required: &[&str], optional: &[&str]) -> Result<Obj, String> {
-    let obj = v
-        .as_object()
-        .ok_or_else(|| format!("{at} is not an object"))?;
+/// Where in the file a value is, written out only when a refusal names it.
+#[derive(Clone, Copy)]
+enum Seg<'a> {
+    Root(&'a str),
+    Key(&'a str),
+    Index(usize),
+}
+
+#[derive(Clone, Copy)]
+struct At<'a> {
+    up: Option<&'a At<'a>>,
+    seg: Seg<'a>,
+}
+
+impl<'a> At<'a> {
+    const fn root(name: &'a str) -> Self {
+        At { up: None, seg: Seg::Root(name) }
+    }
+    fn key(&'a self, k: &'a str) -> At<'a> {
+        At { up: Some(self), seg: Seg::Key(k) }
+    }
+    fn index(&'a self, i: usize) -> At<'a> {
+        At { up: Some(self), seg: Seg::Index(i) }
+    }
+    /// The path's text, charged by its number of parts (a file nests at most
+    /// 300 levels).
+    fn text(&self) -> String {
+        let mut parts = Vec::new();
+        let mut cur = Some(self);
+        while let Some(a) = cur {
+            parts.push(a.seg);
+            cur = a.up;
+        }
+        let _ = charge_len(parts.len());
+        let mut s = String::new();
+        for p in parts.iter().rev() {
+            match p {
+                Seg::Root(r) => s.push_str(r),
+                Seg::Key(k) => {
+                    s.push('.');
+                    s.push_str(k);
+                }
+                Seg::Index(i) => s.push_str(&format!("[{i}]")),
+            }
+        }
+        s
+    }
+}
+
+impl std::fmt::Display for At<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.text())
+    }
+}
+
+fn fields<'v>(v: &'v Value, at: &At, required: &[&str], optional: &[&str]) -> Result<&'v Obj, String> {
+    let obj = v.as_object().ok_or_else(|| format!("{at} is not an object"))?;
+    charge_len(obj.len().saturating_add(required.len()))?;
     for k in obj.keys() {
         if !required.contains(&k.as_str()) && !optional.contains(&k.as_str()) {
             return Err(format!("{at}: unknown field {k}"));
@@ -779,95 +980,132 @@ fn fields(v: &Value, at: &str, required: &[&str], optional: &[&str]) -> Result<O
             return Err(format!("{at}: missing field {k}"));
         }
     }
-    Ok(obj.clone())
+    Ok(obj)
 }
 
-fn string(o: &Obj, k: &str, at: &str) -> Result<String, String> {
-    o.get(k)
+fn get<'v>(o: &'v Obj, k: &str, at: &At) -> Result<&'v Value, String> {
+    o.get(k).ok_or_else(|| format!("{at}: missing field {k}"))
+}
+
+fn string(o: &Obj, k: &str, at: &At) -> Result<String, String> {
+    let s = o
+        .get(k)
         .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| format!("{at}.{k} is not a string"))
+        .ok_or_else(|| format!("{at}.{k} is not a string"))?;
+    charge_len(s.len())?;
+    Ok(s.to_string())
 }
 
-fn opt_string(o: &Obj, k: &str, at: &str) -> Result<Option<String>, String> {
+fn opt_string(o: &Obj, k: &str, at: &At) -> Result<Option<String>, String> {
     match o.get(k) {
         None => Ok(None),
         Some(_) => string(o, k, at).map(Some),
     }
 }
 
-fn integer(o: &Obj, k: &str, at: &str) -> Result<u64, String> {
+fn integer(o: &Obj, k: &str, at: &At) -> Result<u64, String> {
     o.get(k)
         .and_then(Value::as_u64)
         .ok_or_else(|| format!("{at}.{k} is not an integer"))
 }
 
-fn array<'a>(o: &'a Obj, k: &str, at: &str) -> Result<&'a Vec<Value>, String> {
+fn array<'a>(o: &'a Obj, k: &str, at: &At) -> Result<&'a Vec<Value>, String> {
     o.get(k)
         .and_then(Value::as_array)
         .ok_or_else(|| format!("{at}.{k} is not an array"))
 }
 
-fn read_param(v: &Value, at: &str) -> Result<Param, String> {
+/// An array of strings, each one charged by its length.
+fn strings(v: &Value, at: &At, what: &str) -> Result<Vec<String>, String> {
+    let items = v.as_array().ok_or_else(|| format!("{at} is not an array"))?;
+    let mut out = Vec::with_capacity(items.len());
+    for x in items {
+        charge(1)?;
+        let s = x.as_str().ok_or_else(|| format!("{at} holds a value that is not {what}"))?;
+        charge_len(s.len())?;
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
+fn read_param(v: &Value, at: &At) -> Result<Param, String> {
     let o = fields(v, at, &["name", "type", "role", "label"], &[])?;
     Ok(Param {
-        name: string(&o, "name", at)?,
-        ty: string(&o, "type", at)?,
-        role: string(&o, "role", at)?,
-        label: string(&o, "label", at)?,
+        name: string(o, "name", at)?,
+        ty: string(o, "type", at)?,
+        role: string(o, "role", at)?,
+        label: string(o, "label", at)?,
     })
 }
 
-fn read_witness(v: &Value, at: &str, tapscript: bool) -> Result<Witness3, String> {
+fn read_witness(v: &Value, at: &At, tapscript: bool) -> Result<Witness3, String> {
     let o = if tapscript {
         fields(v, at, &["name", "source"], &["type", "role", "label"])?
     } else {
         fields(v, at, &["name", "type", "source"], &["role", "label"])?
     };
     if o.contains_key("label") {
-        string(&o, "label", at)?;
+        string(o, "label", at)?;
     }
     Ok(Witness3 {
-        name: string(&o, "name", at)?,
-        ty: opt_string(&o, "type", at)?,
-        source: string(&o, "source", at)?,
-        role: opt_string(&o, "role", at)?,
+        name: string(o, "name", at)?,
+        ty: opt_string(o, "type", at)?,
+        source: string(o, "source", at)?,
+        role: opt_string(o, "role", at)?,
     })
 }
 
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_value(c: u8) -> Option<u32> {
+    match c {
+        b'A'..=b'Z' => Some(u32::from(c.wrapping_sub(b'A'))),
+        b'a'..=b'z' => Some(u32::from(c.wrapping_sub(b'a')).wrapping_add(26)),
+        b'0'..=b'9' => Some(u32::from(c.wrapping_sub(b'0')).wrapping_add(52)),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
 /// Decodes standard, padded base64, refusing any text that is not exactly
-/// what encoding its bytes gives (so one program has one spelling).
+/// what encoding its bytes gives (so one program has one spelling). Charged by
+/// its length, twice (the decoding and the re-encoding it is compared with).
 ///
 /// # Errors
 /// When it is not.
 pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bad = || "program is not canonical base64".to_string();
-    if s.len() % 4 != 0 {
+    if !s.len().is_multiple_of(4) {
         return Err(bad());
     }
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    charge_len(s.len())?;
     let b = s.as_bytes();
+    let chunks = b.len() / 4;
+    let mut out = Vec::with_capacity(chunks.saturating_mul(3));
     for (ci, chunk) in b.chunks(4).enumerate() {
-        let last = ci == b.len() / 4 - 1;
+        let last = ci.saturating_add(1) == chunks;
         let mut vals = [0u32; 4];
-        let mut pad = 0;
+        let mut pad = 0usize;
         for (i, c) in chunk.iter().enumerate() {
             if *c == b'=' {
                 if !last || i < 2 {
                     return Err(bad());
                 }
-                pad += 1;
+                pad = pad.saturating_add(1);
                 continue;
             }
             if pad > 0 {
                 return Err(bad());
             }
-            vals[i] = A.iter().position(|x| x == c).ok_or_else(bad)? as u32;
+            if let Some(slot) = vals.get_mut(i) {
+                *slot = base64_value(*c).ok_or_else(bad)?;
+            }
         }
-        let n = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
+        let [v0, v1, v2, v3] = vals;
+        let n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
         let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
-        out.extend_from_slice(&bytes[..3 - pad]);
+        out.extend_from_slice(bytes.get(..3usize.saturating_sub(pad)).ok_or_else(bad)?);
     }
     if base64_encode(&out) != s {
         return Err(bad());
@@ -875,18 +1113,19 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Standard, padded base64.
+/// Standard, padded base64, charged by its length.
 #[must_use]
 pub fn base64_encode(b: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
+    let _ = charge_len(b.len());
+    let mut out = String::with_capacity(b.len().div_ceil(3).saturating_mul(4));
     for chunk in b.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
+        let at = |i: usize| u32::from(chunk.get(i).copied().unwrap_or(0));
+        let n = (at(0) << 16) | (at(1) << 8) | at(2);
+        for i in 0u32..4 {
+            if (i as usize) <= chunk.len() {
+                let shift = 18u32.saturating_sub(6u32.saturating_mul(i));
+                let c = BASE64.get(((n >> shift) & 63) as usize).copied().unwrap_or(b'=');
+                out.push(c as char);
             } else {
                 out.push('=');
             }
@@ -895,26 +1134,61 @@ pub fn base64_encode(b: &[u8]) -> String {
     out
 }
 
-fn read_node(v: &Value, depth: usize, at: &str) -> Result<Node3, String> {
+/// The items of a tapscript leaf's script.
+fn read_items(v: &Value, at: &At) -> Result<Vec<ScriptItem>, String> {
+    let items = v.as_array().ok_or_else(|| format!("{at} is not an array"))?;
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        charge(1)?;
+        let iat = at.index(i);
+        out.push(match item {
+            Value::String(s) => {
+                let b = crate::descriptor::unhex_any(s).map_err(|e| format!("{iat}: {e}"))?;
+                if b.is_empty() {
+                    return Err(format!("{iat}: empty"));
+                }
+                ScriptItem::Bytes(b)
+            }
+            Value::Object(m) if m.len() == 1 => {
+                let Some((k, x)) = m.iter().next() else {
+                    return Err(format!("{iat}: an item is hex, {{\"push\": P}} or {{\"num\": P}}"));
+                };
+                let p = x.as_str().ok_or_else(|| format!("{iat}.{k} is not a string"))?;
+                charge_len(p.len())?;
+                match k.as_str() {
+                    "push" => ScriptItem::Push(p.to_string()),
+                    "num" => ScriptItem::Num(p.to_string()),
+                    _ => return Err(format!("{iat}: unknown field {k}")),
+                }
+            }
+            _ => return Err(format!("{iat}: an item is hex, {{\"push\": P}} or {{\"num\": P}}")),
+        });
+    }
+    Ok(out)
+}
+
+fn read_node(v: &Value, depth: usize, at: &At) -> Result<Node3, String> {
+    charge(1)?;
     if depth > crate::descriptor::MAX_TREE_DEPTH {
         return Err(format!("{at}: the tree is deeper than 128"));
     }
     let obj = v.as_object().ok_or_else(|| format!("{at} is not an object"))?;
     if obj.contains_key("branch") {
         let o = fields(v, at, &["branch"], &[])?;
-        let c = o["branch"]
+        let bat = at.key("branch");
+        let c = get(o, "branch", at)?
             .as_array()
             .filter(|a| a.len() == 2)
-            .ok_or_else(|| format!("{at}.branch is not an array of two nodes"))?;
+            .ok_or_else(|| format!("{bat} is not an array of two nodes"))?;
+        let (Some(l), Some(r)) = (c.first(), c.get(1)) else {
+            return Err(format!("{bat} is not an array of two nodes"));
+        };
         return Ok(Node3::Branch(
-            Box::new(read_node(&c[0], depth + 1, &format!("{at}.branch[0]"))?),
-            Box::new(read_node(&c[1], depth + 1, &format!("{at}.branch[1]"))?),
+            Box::new(read_node(l, depth.saturating_add(1), &bat.index(0))?),
+            Box::new(read_node(r, depth.saturating_add(1), &bat.index(1))?),
         ));
     }
-    let kinds: Vec<&str> = ["simplicity", "tapscript", "data"]
-        .into_iter()
-        .filter(|k| obj.contains_key(*k))
-        .collect();
+    charge_len(obj.len())?;
     if let Some(k) = obj
         .keys()
         .find(|k| !["leaf", "simplicity", "tapscript", "data", "witness"].contains(&k.as_str()))
@@ -924,27 +1198,29 @@ fn read_node(v: &Value, depth: usize, at: &str) -> Result<Node3, String> {
     if !obj.contains_key("leaf") {
         return Err(format!("{at}: missing field leaf"));
     }
-    if kinds.len() != 1 {
+    let kinds: Vec<&str> = ["simplicity", "tapscript", "data"]
+        .into_iter()
+        .filter(|k| obj.contains_key(*k))
+        .collect();
+    let [kind] = kinds.as_slice() else {
         return Err(format!(
             "{at}: a leaf has exactly one of simplicity, tapscript and data"
         ));
-    }
-    let name = obj["leaf"]
-        .as_str()
-        .ok_or_else(|| format!("{at}.leaf is not a string"))?
-        .to_string();
-    match kinds[0] {
+    };
+    let name = string(obj, "leaf", at).map_err(|_| format!("{at}.leaf is not a string"))?;
+    match *kind {
         "simplicity" => {
             fields(v, at, &["leaf", "simplicity"], &[])?;
-            let sat = format!("{at}.simplicity");
+            let sat = at.key("simplicity");
             let o = fields(
-                &obj["simplicity"],
+                get(obj, "simplicity", at)?,
                 &sat,
                 &["program", "cmr", "max_cost_wu", "witness", "witness_nodes"],
                 &["source", "source_sha256", "compiler"],
             )?;
             if let Some(s) = o.get("source") {
                 let s = s.as_str().ok_or_else(|| format!("{sat}.source is not a string"))?;
+                charge_len(s.len())?;
                 if !crate::descriptor::source_name_ok(s) {
                     return Err(format!(
                         "{sat}: source {s:?} is not a file name of the form <name>.simf beside the descriptor"
@@ -952,35 +1228,46 @@ fn read_node(v: &Value, depth: usize, at: &str) -> Result<Node3, String> {
                 }
             }
             if o.contains_key("source_sha256") {
-                unhex_exact(&string(&o, "source_sha256", &sat)?, 32)
+                unhex_exact(&string(o, "source_sha256", &sat)?, 32)
                     .map_err(|e| format!("{sat}.source_sha256: {e}"))?;
             }
             if let Some(c) = o.get("compiler") {
-                let co = fields(c, &format!("{sat}.compiler"), &["name", "version"], &[])?;
-                string(&co, "name", &sat)?;
-                string(&co, "version", &sat)?;
+                let cat = sat.key("compiler");
+                let co = fields(c, &cat, &["name", "version"], &[])?;
+                string(co, "name", &sat)?;
+                string(co, "version", &sat)?;
             }
-            let program_b64 = string(&o, "program", &sat)?;
-            let cmr = string(&o, "cmr", &sat)?;
+            let program_b64 = string(o, "program", &sat)?;
+            // A program's text is checked against the limit before it is decoded.
+            if program_b64.len() > MAX_PROGRAM_BYTES.div_ceil(3).saturating_mul(4) {
+                return Err(format!(
+                    "{sat}: the program is more than {MAX_PROGRAM_BYTES} bytes, over the limit of {MAX_PROGRAM_BYTES}"
+                ));
+            }
+            let cmr = string(o, "cmr", &sat)?;
             unhex_exact(&cmr, 32).map_err(|e| format!("{sat}.cmr: {e}"))?;
             let program = base64_decode(&program_b64).map_err(|e| format!("{sat}: {e}"))?;
-            let witness = array(&o, "witness", &sat)?
-                .iter()
-                .enumerate()
-                .map(|(i, w)| read_witness(w, &format!("{sat}.witness[{i}]"), false))
-                .collect::<Result<Vec<_>, _>>()?;
-            let witness_nodes = array(&o, "witness_nodes", &sat)?
-                .iter()
-                .map(|x| x.as_str().map(str::to_string))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| format!("{sat}.witness_nodes holds a value that is not a name"))?;
+            let wat = sat.key("witness");
+            let wits = array(o, "witness", &sat)?;
+            if wits.len() > MAX_WITNESSES {
+                return Err(format!(
+                    "leaf {name} declares {} witnesses, more than {MAX_WITNESSES}",
+                    wits.len()
+                ));
+            }
+            let mut witness = Vec::with_capacity(wits.len());
+            for (i, w) in wits.iter().enumerate() {
+                witness.push(read_witness(w, &wat.index(i), false)?);
+            }
+            let nat = sat.key("witness_nodes");
+            let witness_nodes = strings(get(o, "witness_nodes", &sat)?, &nat, "a name")?;
             Ok(Node3::Simplicity {
                 name,
                 leaf: SimplicityLeaf3 {
                     program,
                     program_b64,
                     cmr,
-                    max_cost_wu: integer(&o, "max_cost_wu", &sat)?,
+                    max_cost_wu: integer(o, "max_cost_wu", &sat)?,
                     witness,
                     witness_nodes,
                 },
@@ -988,36 +1275,30 @@ fn read_node(v: &Value, depth: usize, at: &str) -> Result<Node3, String> {
         }
         "tapscript" => {
             let o = fields(v, at, &["leaf", "tapscript", "witness"], &[])?;
-            let items = crate::descriptor::parse_node(
-                &serde_json::json!({"leaf": name, "tapscript": o["tapscript"]}),
-                0,
-                at,
-            )?;
-            let Node::Tapscript { items, .. } = items else {
-                unreachable!("a tapscript leaf")
-            };
-            let witness = array(&o, "witness", at)?
-                .iter()
-                .enumerate()
-                .map(|(i, w)| read_witness(w, &format!("{at}.witness[{i}]"), true))
-                .collect::<Result<Vec<_>, _>>()?;
+            let items = read_items(get(o, "tapscript", at)?, &at.key("tapscript"))?;
+            let wat = at.key("witness");
+            let wits = array(o, "witness", at)?;
+            if wits.len() > MAX_WITNESSES {
+                return Err(format!(
+                    "leaf {name} declares {} witnesses, more than {MAX_WITNESSES}",
+                    wits.len()
+                ));
+            }
+            let mut witness = Vec::with_capacity(wits.len());
+            for (i, w) in wits.iter().enumerate() {
+                witness.push(read_witness(w, &wat.index(i), true)?);
+            }
             Ok(Node3::Tapscript { name, items, witness })
         }
         _ => {
             let o = fields(v, at, &["leaf", "data"], &[])?;
-            let values = o["data"]
-                .as_array()
-                .ok_or_else(|| format!("{at}.data is not an array"))?
-                .iter()
-                .map(|v| v.as_str().map(str::to_string))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| format!("{at}.data holds a value that is not a name"))?;
+            let values = strings(get(o, "data", at)?, &at.key("data"), "a name")?;
             Ok(Node3::Data { name, values })
         }
     }
 }
 
-fn read_path(v: &Value, at: &str) -> Result<Path3, String> {
+fn read_path(v: &Value, at: &At) -> Result<Path3, String> {
     let o = fields(
         v,
         at,
@@ -1027,45 +1308,80 @@ fn read_path(v: &Value, at: &str) -> Result<Path3, String> {
     let select = match o.get("select") {
         None => None,
         Some(s) => {
-            let sat = format!("{at}.select");
+            let sat = at.key("select");
             let so = fields(s, &sat, &["witness", "branch"], &[])?;
-            let branch = array(&so, "branch", &sat)?
-                .iter()
-                .map(|x| x.as_str().map(str::to_string))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| format!("{sat}.branch holds a value that is not a constructor"))?;
-            Some(Select { witness: string(&so, "witness", &sat)?, branch })
+            let branch = strings(get(so, "branch", &sat)?, &sat.key("branch"), "a constructor")?;
+            Some(Select { witness: string(so, "witness", &sat)?, branch })
         }
     };
     let continues = match o.get("continues") {
         None => None,
         Some(c) => {
-            let cat = format!("{at}.continues");
+            let cat = at.key("continues");
             let co = fields(c, &cat, &["slots"], &[])?;
-            let slots = co["slots"]
+            let slots = get(co, "slots", &cat)?
                 .as_object()
                 .ok_or_else(|| format!("{cat}.slots is not an object"))?;
             let mut m = BTreeMap::new();
             for (k, x) in slots {
-                m.insert(
-                    k.clone(),
-                    x.as_str()
-                        .ok_or_else(|| format!("{cat}.slots.{k} is not a string"))?
-                        .to_string(),
-                );
+                charge(1)?;
+                let s = x
+                    .as_str()
+                    .ok_or_else(|| format!("{cat}.slots.{k} is not a string"))?;
+                charge_len(k.len().saturating_add(s.len()))?;
+                m.insert(k.clone(), s.to_string());
             }
             Some(m)
         }
     };
     Ok(Path3 {
-        name: string(&o, "name", at)?,
-        who: string(&o, "who", at)?,
-        effect: string(&o, "effect", at)?,
-        leaf: opt_string(&o, "leaf", at)?,
+        name: string(o, "name", at)?,
+        who: string(o, "who", at)?,
+        effect: string(o, "effect", at)?,
+        leaf: opt_string(o, "leaf", at)?,
         select,
-        signer: opt_string(&o, "signer", at)?,
+        signer: opt_string(o, "signer", at)?,
         continues,
     })
+}
+
+/// A descriptor given as a JSON value rather than as text is held to what a
+/// file within the limits can hold: at most [`crate::descriptor::MAX_JSON_DEPTH`]
+/// levels, and at most [`MAX_FILE_BYTES`] values and bytes of strings and
+/// keys. Walked without recursion, and stopped as soon as it is over.
+/// Returns the values and the bytes, which bound every later pass.
+fn value_bounds(v: &Value) -> Result<(usize, usize), String> {
+    // An array or object nests one level deeper than the one holding it, as
+    // the text's brackets do; a scalar adds no level.
+    let mut stack = vec![(v, 1usize)];
+    let (mut values, mut bytes) = (0usize, 0usize);
+    while let Some((x, depth)) = stack.pop() {
+        charge(1)?;
+        values = values.saturating_add(1);
+        if (x.is_array() || x.is_object()) && depth > crate::descriptor::MAX_JSON_DEPTH {
+            return Err(format!(
+                "the JSON nests deeper than {} levels",
+                crate::descriptor::MAX_JSON_DEPTH
+            ));
+        }
+        match x {
+            Value::String(s) => bytes = bytes.saturating_add(s.len()),
+            Value::Array(a) => stack.extend(a.iter().map(|y| (y, depth.saturating_add(1)))),
+            Value::Object(m) => {
+                for (k, y) in m {
+                    bytes = bytes.saturating_add(k.len());
+                    stack.push((y, depth.saturating_add(1)));
+                }
+            }
+            _ => {}
+        }
+        if values > MAX_FILE_BYTES || bytes > MAX_FILE_BYTES {
+            return Err(format!(
+                "the descriptor holds more than a file of {MAX_FILE_BYTES} bytes can, over the limit of {MAX_FILE_BYTES}"
+            ));
+        }
+    }
+    Ok((values, bytes))
 }
 
 impl Descriptor3 {
@@ -1076,19 +1392,23 @@ impl Descriptor3 {
     /// # Errors
     /// The first rule the file breaks.
     pub fn parse(text: &str) -> Result<Self, String> {
-        if text.len() > MAX_FILE_BYTES {
-            return Err(format!(
-                "the file is {} bytes, more than the limit of {MAX_FILE_BYTES}",
-                text.len()
-            ));
-        }
-        check_json_depth(text)?;
-        let value = parse_json(text)?;
-        check_integers(&value, "descriptor")?;
-        Self::from_value(&value)
+        budget::reading(|| {
+            if text.len() > MAX_FILE_BYTES {
+                return Err(format!(
+                    "the file is {} bytes, more than the limit of {MAX_FILE_BYTES}",
+                    text.len()
+                ));
+            }
+            charge_len(text.len())?;
+            check_json_depth(text)?;
+            charge_len(text.len())?;
+            let value = parse_json(text)?;
+            Self::from_value_(&value)
+        })
     }
 
-    /// [`Descriptor3::parse`] of a value already read as JSON.
+    /// [`Descriptor3::parse`] of a value already read as JSON, held to the
+    /// same limits.
     ///
     /// # Errors
     /// The first rule the file breaks.
@@ -1097,80 +1417,99 @@ impl Descriptor3 {
     }
 
     fn from_value_(value: &Value) -> Result<Self, String> {
+        let (values, bytes) = value_bounds(value)?;
+        check_integers(value, "descriptor")?;
+        let root = At::root("descriptor");
         let top = fields(
             value,
-            "descriptor",
+            &root,
             &["descriptor", "template", "template_hash", "chains"],
             &["measured"],
         )?;
-        let version = integer(&top, "descriptor", "descriptor")?;
+        let version = integer(top, "descriptor", &root)?;
         if version != DESCRIPTOR_V3 {
             return Err(format!("descriptor version {version} is not 3"));
         }
-        let template_value = top["template"].clone();
-        printable_value(&template_value, "template")?;
-        let hash = string(&top, "template_hash", "descriptor")?;
-        let chains: Vec<Chain> = serde_json::from_value(top["chains"].clone())
-            .map_err(|e| format!("chains: {e}"))?;
+        let tv = get(top, "template", &root)?;
+        printable_value(tv, "template")?;
+        let hash = string(top, "template_hash", &root)?;
+        let chains_value = get(top, "chains", &root)?;
+        let (cv, cb) = value_bounds(chains_value)?;
+        charge_len(cv.saturating_add(cb))?;
+        let chains: Vec<Chain> =
+            serde_json::from_value(chains_value.clone()).map_err(|e| format!("chains: {e}"))?;
         for c in &chains {
+            charge(1)?;
             if let Some(g) = &c.genesis {
                 unhex_exact(g, 32).map_err(|e| format!("chain {}: genesis: {e}", c.name))?;
             }
         }
+        let tat = At::root("template");
         let t = fields(
-            &template_value,
-            "template",
+            tv,
+            &tat,
             &["name", "version", "summary", "internal_key", "params", "slots", "budget", "tree", "paths"],
             &["key_path"],
         )?;
-        let budget_obj = fields(&t["budget"], "template.budget", &["per_witness_byte", "offset", "max"], &[])?;
+        let bat = tat.key("budget");
+        let budget_obj = fields(get(t, "budget", &tat)?, &bat, &["per_witness_byte", "offset", "max"], &[])?;
         let budget = Budget {
-            per_witness_byte: integer(&budget_obj, "per_witness_byte", "template.budget")?,
-            offset: integer(&budget_obj, "offset", "template.budget")?,
-            max: integer(&budget_obj, "max", "template.budget")?,
+            per_witness_byte: integer(budget_obj, "per_witness_byte", &bat)?,
+            offset: integer(budget_obj, "offset", &bat)?,
+            max: integer(budget_obj, "max", &bat)?,
         };
+        let mut params = Vec::new();
+        let pat = tat.key("params");
+        for (i, p) in array(t, "params", &tat)?.iter().enumerate() {
+            params.push(read_param(p, &pat.index(i))?);
+        }
+        let mut slots = Vec::new();
+        let sat = tat.key("slots");
+        for (i, p) in array(t, "slots", &tat)?.iter().enumerate() {
+            slots.push(read_param(p, &sat.index(i))?);
+        }
+        let mut paths = Vec::new();
+        let qat = tat.key("paths");
+        for (i, p) in array(t, "paths", &tat)?.iter().enumerate() {
+            paths.push(read_path(p, &qat.index(i))?);
+        }
         let template = Template3 {
-            name: string(&t, "name", "template")?,
-            version: integer(&t, "version", "template")?,
-            summary: string(&t, "summary", "template")?,
-            internal_key: string(&t, "internal_key", "template")?,
-            key_path: opt_string(&t, "key_path", "template")?,
-            params: array(&t, "params", "template")?
-                .iter()
-                .enumerate()
-                .map(|(i, p)| read_param(p, &format!("template.params[{i}]")))
-                .collect::<Result<_, _>>()?,
-            slots: array(&t, "slots", "template")?
-                .iter()
-                .enumerate()
-                .map(|(i, p)| read_param(p, &format!("template.slots[{i}]")))
-                .collect::<Result<_, _>>()?,
+            name: string(t, "name", &tat)?,
+            version: integer(t, "version", &tat)?,
+            summary: string(t, "summary", &tat)?,
+            internal_key: string(t, "internal_key", &tat)?,
+            key_path: opt_string(t, "key_path", &tat)?,
+            params,
+            slots,
             budget,
-            tree: read_node(&t["tree"], 0, "template.tree")?,
-            paths: array(&t, "paths", "template")?
-                .iter()
-                .enumerate()
-                .map(|(i, p)| read_path(p, &format!("template.paths[{i}]")))
-                .collect::<Result<_, _>>()?,
+            tree: read_node(get(t, "tree", &tat)?, 0, &tat.key("tree"))?,
+            paths,
         };
-        let computed = template_hash(&template_value);
+        // The template's canonical text, hashed, and its copy kept: each
+        // charged by the values and bytes it holds.
+        charge_len(values.saturating_add(bytes))?;
+        let computed = template_hash(tv);
         if computed != hash {
             return Err(format!(
                 "template_hash is {hash}, the template hashes to {computed}"
             ));
         }
-        let d = Descriptor3 { template, template_value, template_hash: hash, chains };
+        charge_len(values.saturating_add(bytes))?;
+        let d = Descriptor3 { template, template_value: tv.clone(), template_hash: hash, chains };
         d.check()?;
         Ok(d)
     }
 
     /// The version 2 model of the same tree: what an instance's output is
     /// derived from.
-    #[must_use]
-    pub fn model(&self) -> Model {
-        fn conv(n: &Node3) -> Node {
-            match n {
-                Node3::Branch(a, b) => Node::Branch(Box::new(conv(a)), Box::new(conv(b))),
+    ///
+    /// # Errors
+    /// A refusal by the allowance.
+    pub fn model(&self) -> Result<Model, String> {
+        fn conv(n: &Node3) -> Result<Node, String> {
+            charge(1)?;
+            Ok(match n {
+                Node3::Branch(a, b) => Node::Branch(Box::new(conv(a)?), Box::new(conv(b)?)),
                 Node3::Simplicity { name, leaf } => Node::Simplicity {
                     name: name.clone(),
                     // Version 2's model checks a source name and hash that
@@ -1187,24 +1526,25 @@ impl Descriptor3 {
                         max_cost_wu: leaf.max_cost_wu,
                     },
                 },
-                Node3::Tapscript { name, items, .. } => Node::Tapscript {
-                    name: name.clone(),
-                    items: items.clone(),
-                },
-                Node3::Data { name, values } => Node::Data {
-                    name: name.clone(),
-                    values: values.clone(),
-                },
-            }
+                Node3::Tapscript { name, items, .. } => {
+                    charge_len(items.len())?;
+                    Node::Tapscript { name: name.clone(), items: items.clone() }
+                }
+                Node3::Data { name, values } => {
+                    charge_len(values.len())?;
+                    Node::Data { name: name.clone(), values: values.clone() }
+                }
+            })
         }
         let t = &self.template;
-        Model {
+        charge_len(t.params.len().saturating_add(t.slots.len()).saturating_add(t.paths.len()))?;
+        Ok(Model {
             internal_key: t.internal_key.clone(),
             key_path: t.key_path.clone(),
             params: t.params.clone(),
             slots: t.slots.clone(),
             budget: t.budget,
-            tree: conv(&t.tree),
+            tree: conv(&t.tree)?,
             paths: t
                 .paths
                 .iter()
@@ -1215,7 +1555,7 @@ impl Descriptor3 {
                     leaf: p.leaf.clone(),
                 })
                 .collect(),
-        }
+        })
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1224,25 +1564,38 @@ impl Descriptor3 {
         // Version 2's rules on the tree, parameters, slots, roles and paths.
         // Its witness rules are version 2's and are replaced below, so the
         // model is checked with every witness list empty.
-        self.model().check()?;
+        self.model()?.check()?;
         if t.budget != SEQUENTIA_BUDGET {
             return Err(format!(
                 "budget {:?} is not the rule a Sequentia node applies, {SEQUENTIA_BUDGET:?}",
                 t.budget
             ));
         }
+        let leaves = t.tree.leaves();
+        charge_len(leaves.len())?;
+
+        // The programs together, before any is decoded.
+        let mut together = 0usize;
+        for (leaf, _) in &leaves {
+            if let Node3::Simplicity { leaf, .. } = leaf {
+                together = together.saturating_add(leaf.program.len());
+            }
+        }
+        if together > MAX_PROGRAMS_BYTES {
+            return Err(format!(
+                "the programs are {together} bytes together, more than the limit of {MAX_PROGRAMS_BYTES}"
+            ));
+        }
 
         // Names.
         let mut all = BTreeSet::new();
-        let leaves = t.tree.leaves();
-        let named: Vec<(&str, &str)> = t
-            .params
-            .iter()
-            .map(|p| (p.name.as_str(), "parameter"))
-            .chain(t.slots.iter().map(|p| (p.name.as_str(), "slot")))
-            .chain(t.paths.iter().map(|p| (p.name.as_str(), "path")))
-            .chain(leaves.iter().map(|(l, _)| (l.name().expect("a leaf"), "leaf")))
-            .collect();
+        let mut named: Vec<(&str, &str)> = Vec::new();
+        named.extend(t.params.iter().map(|p| (p.name.as_str(), "parameter")));
+        named.extend(t.slots.iter().map(|p| (p.name.as_str(), "slot")));
+        named.extend(t.paths.iter().map(|p| (p.name.as_str(), "path")));
+        for (l, _) in &leaves {
+            named.push((l.name().unwrap_or(""), "leaf"));
+        }
         for (n, what) in &named {
             check_name(n, what)?;
             if !all.insert(*n) {
@@ -1251,6 +1604,12 @@ impl Descriptor3 {
                 ));
             }
         }
+        let fields_by_name: BTreeMap<&str, (&Param, bool)> = t
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), (p, false)))
+            .chain(t.slots.iter().map(|p| (p.name.as_str(), (p, true))))
+            .collect();
 
         // Every witness, in every leaf.
         let mut seen: BTreeMap<&str, (Option<&str>, &str)> = BTreeMap::new();
@@ -1266,8 +1625,10 @@ impl Descriptor3 {
                     wits.len()
                 ));
             }
+            let by_name: BTreeMap<&str, &Witness3> = wits.iter().map(|w| (w.name.as_str(), w)).collect();
             let mut here = BTreeSet::new();
             for w in wits {
+                charge(1)?;
                 check_name(&w.name, "witness")?;
                 if !here.insert(w.name.as_str()) {
                     return Err(format!("leaf {lname}: witness {} is named twice", w.name));
@@ -1277,7 +1638,7 @@ impl Descriptor3 {
                         return Err(format!("leaf {lname}: witness {}: role {r} is not allowed", w.name));
                     }
                 }
-                check_witness_source(t, lname, w, wits, tapscript)?;
+                check_witness_source(&fields_by_name, lname, w, &by_name, tapscript)?;
                 let from_instance = w.source.starts_with("param:") || w.source.starts_with("slot:");
                 if !from_instance && all.contains(w.name.as_str()) {
                     return Err(format!(
@@ -1297,9 +1658,8 @@ impl Descriptor3 {
                     }
                 }
             }
-            if tapscript {
-                let Node3::Tapscript { items, .. } = leaf else { unreachable!() };
-                check_signature_pushes(t, lname, items, wits)?;
+            if let Node3::Tapscript { items, .. } = leaf {
+                check_signature_pushes(lname, items, wits)?;
             }
         }
 
@@ -1311,9 +1671,11 @@ impl Descriptor3 {
         }
 
         // The paths.
-        let leaf_of = |n: &str| leaves.iter().map(|(l, _)| *l).find(|l| l.name() == Some(n));
+        let leaf_by_name: BTreeMap<&str, &Node3> =
+            leaves.iter().filter_map(|(l, _)| l.name().map(|n| (n, *l))).collect();
         let mut by_leaf: BTreeMap<&str, Vec<&Path3>> = BTreeMap::new();
         for p in &t.paths {
+            charge(1)?;
             if let Some(l) = &p.leaf {
                 by_leaf.entry(l.as_str()).or_default().push(p);
             } else if p.select.is_some() || p.signer.is_some() || p.continues.is_some() {
@@ -1324,19 +1686,24 @@ impl Descriptor3 {
             }
         }
         for (lname, paths) in &by_leaf {
-            let leaf = leaf_of(lname).expect("checked by the model");
+            let leaf = leaf_by_name
+                .get(lname)
+                .copied()
+                .ok_or_else(|| format!("path names leaf {lname}, which the tree does not hold"))?;
             let wits: &[Witness3] = match leaf {
                 Node3::Simplicity { leaf, .. } => &leaf.witness,
                 Node3::Tapscript { witness, .. } => witness,
-                _ => unreachable!("checked by the model"),
+                _ => return Err(format!("leaf {lname} is not a Simplicity or tapscript leaf")),
             };
-            check_selects(lname, paths, wits)?;
+            let by_name: BTreeMap<&str, &Witness3> = wits.iter().map(|w| (w.name.as_str(), w)).collect();
+            check_selects(lname, paths, &by_name)?;
             for p in paths {
+                charge(1)?;
                 if let Some(s) = &p.signer {
-                    check_signer(p, s, leaf, wits)?;
+                    check_signer(p, s, leaf, &by_name)?;
                 }
                 if let Some(c) = &p.continues {
-                    check_continues(t, p, c, wits)?;
+                    check_continues(t, p, c, &by_name)?;
                 }
             }
         }
@@ -1345,26 +1712,21 @@ impl Descriptor3 {
 }
 
 fn check_witness_source(
-    t: &Template3,
+    fields_by_name: &BTreeMap<&str, (&Param, bool)>,
     lname: &str,
     w: &Witness3,
-    wits: &[Witness3],
+    wits: &BTreeMap<&str, &Witness3>,
     tapscript: bool,
 ) -> Result<(), String> {
-    let field = |n: &str| -> Option<(&Param, bool)> {
-        t.params
-            .iter()
-            .find(|p| p.name == n)
-            .map(|p| (p, false))
-            .or_else(|| t.slots.iter().find(|p| p.name == n).map(|p| (p, true)))
-    };
+    let field = |n: &str| fields_by_name.get(n).copied();
+    let param = |n: &str| field(n).filter(|(_, slot)| !slot).map(|(p, _)| p);
     let bad = |why: String| Err(format!("leaf {lname}: witness {}: {why}", w.name));
     if tapscript {
         if let Some(k) = w.source.strip_prefix("signature:bip341_default:") {
             if w.ty.is_some() {
                 return bad("a signature item has no type".into());
             }
-            return match t.params.iter().find(|p| p.name == k) {
+            return match param(k) {
                 Some(p) if p.ty == "Pubkey" => Ok(()),
                 _ => bad(format!("{k} is no Pubkey parameter")),
             };
@@ -1374,7 +1736,7 @@ fn check_witness_source(
             let n = ty
                 .strip_prefix("bytes<")
                 .and_then(|r| r.strip_suffix('>'))
-                .filter(|d| !d.is_empty() && !d.starts_with('0') && d.bytes().all(|b| b.is_ascii_digit()))
+                .filter(|d| !d.is_empty() && d.len() <= 4 && !d.starts_with('0') && d.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|d| d.parse::<usize>().ok());
             return match n {
                 Some(n) if (1..=MAX_TAPSCRIPT_ITEM).contains(&n) => Ok(()),
@@ -1387,8 +1749,8 @@ fn check_witness_source(
             w.source
         ));
     }
-    let ty_s = w.ty.as_deref().expect("a Simplicity witness has a type");
-    let ty = parse_type(ty_s).map_err(|e| format!("leaf {lname}: witness {}: {e}", w.name))?;
+    let ty_s = w.ty.as_deref().ok_or_else(|| format!("leaf {lname}: witness {}: a Simplicity witness has a type", w.name))?;
+    let ty = parse_type_(ty_s).map_err(|e| format!("leaf {lname}: witness {}: {e}", w.name))?;
     if let Some(r) = &w.role {
         if r == "pubkey" && ty != Ty::Pubkey {
             return bad("a pubkey is of type Pubkey".into());
@@ -1423,15 +1785,15 @@ fn check_witness_source(
         }
         if let Some(key) = rest.strip_prefix("spender:") {
             return if wits
-                .iter()
-                .any(|k| k.name == key && k.source == "spender" && k.ty.as_deref() == Some("Pubkey"))
+                .get(key)
+                .is_some_and(|k| k.source == "spender" && k.ty.as_deref() == Some("Pubkey"))
             {
                 Ok(())
             } else {
                 bad(format!("{key} is no spender witness of type Pubkey"))
             };
         }
-        return match t.params.iter().find(|p| p.name == rest) {
+        return match param(rest) {
             Some(p) if p.ty == "Pubkey" => Ok(()),
             Some(_) => bad("a signature is of type Signature, by a Pubkey parameter".into()),
             None => bad(format!("{rest} is no parameter")),
@@ -1443,22 +1805,23 @@ fn check_witness_source(
     ))
 }
 
-fn check_signature_pushes(
-    t: &Template3,
-    lname: &str,
-    items: &[ScriptItem],
-    wits: &[Witness3],
-) -> Result<(), String> {
-    let _ = t;
+fn check_signature_pushes(lname: &str, items: &[ScriptItem], wits: &[Witness3]) -> Result<(), String> {
+    // The parameters pushed right before a signature opcode, once.
+    let mut pushed: BTreeSet<&str> = BTreeSet::new();
+    for pair in items.windows(2) {
+        charge(1)?;
+        if let [ScriptItem::Push(p), ScriptItem::Bytes(b)] = pair {
+            if matches!(b.first(), Some(0xac | 0xad | 0xba)) {
+                pushed.insert(p.as_str());
+            }
+        }
+    }
     for w in wits {
+        charge(1)?;
         let Some(k) = w.source.strip_prefix("signature:bip341_default:") else {
             continue;
         };
-        let ok = items.windows(2).any(|pair| {
-            matches!(&pair[0], ScriptItem::Push(p) if p == k)
-                && matches!(&pair[1], ScriptItem::Bytes(b) if matches!(b.first(), Some(0xac | 0xad | 0xba)))
-        });
-        if !ok {
+        if !pushed.contains(k) {
             return Err(format!(
                 "leaf {lname}: witness {}: {k} is not pushed right before a signature opcode",
                 w.name
@@ -1469,12 +1832,11 @@ fn check_signature_pushes(
 }
 
 /// The constructors a step may take on a type, and the type it moves to.
-fn step<'a>(t: &'a Ty, c: &str) -> Option<Ty> {
+fn select_step<'a>(t: &'a Ty, c: &str) -> Option<&'a Ty> {
     match (t, c) {
-        (Ty::Either(a, _), "left") => Some((**a).clone()),
-        (Ty::Either(_, b), "right") => Some((**b).clone()),
-        (Ty::Option(_), "none") | (Ty::Bool, "false" | "true") => Some(Ty::Tuple(Vec::new())),
-        (Ty::Option(a), "some") => Some((**a).clone()),
+        (Ty::Either(a, _), "left") | (Ty::Option(a), "some") => Some(a),
+        (Ty::Either(_, b), "right") => Some(b),
+        (Ty::Option(_), "none") | (Ty::Bool, "false" | "true") => Some(&UNIT_TY),
         _ => None,
     }
 }
@@ -1489,36 +1851,45 @@ fn constructors(t: &Ty) -> Option<[&'static str; 2]> {
 }
 
 /// True when the branch prefixes cover every value of `t` exactly once.
-fn partitions(t: &Ty, prefixes: &[&[String]]) -> bool {
-    budget::step(1);
-    let _level = Deeper::written();
+/// Each call visits the prefixes it is given; the recursion follows a
+/// written type, at most 64 levels.
+fn partitions(t: &Ty, prefixes: &[&[String]]) -> Result<bool, String> {
+    charge_len(prefixes.len().max(1))?;
+    let _level = Deeper::written()?;
     if prefixes.iter().any(|p| p.is_empty()) {
-        return prefixes.len() == 1;
+        return Ok(prefixes.len() == 1);
     }
-    let Some(cs) = constructors(t) else { return false };
-    cs.iter().all(|c| {
+    let Some(cs) = constructors(t) else { return Ok(false) };
+    for c in cs {
         let tails: Vec<&[String]> = prefixes
             .iter()
-            .filter(|p| p[0] == *c)
-            .map(|p| &p[1..])
+            .filter_map(|p| p.split_first())
+            .filter(|(h, _)| h.as_str() == c)
+            .map(|(_, rest)| rest)
             .collect();
-        !tails.is_empty() && partitions(&step(t, c).expect("a constructor of t"), &tails)
-    })
+        let Some(next) = select_step(t, c) else { return Ok(false) };
+        if tails.is_empty() || !partitions(next, &tails)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-fn check_selects(lname: &str, paths: &[&Path3], wits: &[Witness3]) -> Result<(), String> {
-    if paths.len() == 1 {
-        if let Some(p) = paths.iter().find(|p| p.select.is_some()) {
+fn check_selects(lname: &str, paths: &[&Path3], wits: &BTreeMap<&str, &Witness3>) -> Result<(), String> {
+    if let [one] = paths {
+        if one.select.is_some() {
             return Err(format!(
                 "path {}: select is refused on a path whose leaf has one path",
-                p.name
+                one.name
             ));
         }
         return Ok(());
     }
-    let mut witness: Option<&str> = None;
-    let mut ty: Option<Ty> = None;
+    // The selecting witness's type is read once, whatever the number of paths.
+    let mut chosen: Option<(&str, Ty)> = None;
+    let mut prefixes: Vec<&[String]> = Vec::with_capacity(paths.len());
     for p in paths {
+        charge(1)?;
         let s = p.select.as_ref().ok_or_else(|| {
             format!(
                 "path {}: select is required, since leaf {lname} has more than one path",
@@ -1526,62 +1897,56 @@ fn check_selects(lname: &str, paths: &[&Path3], wits: &[Witness3]) -> Result<(),
             )
         })?;
         let w = wits
-            .iter()
-            .find(|w| w.name == s.witness && w.source == "spender" && w.ty.is_some())
+            .get(s.witness.as_str())
+            .filter(|w| w.source == "spender" && w.ty.is_some())
             .ok_or_else(|| {
                 format!(
                     "path {}: select names {}, which is no spender witness of leaf {lname}",
                     p.name, s.witness
                 )
             })?;
-        let wt = parse_type(w.ty.as_deref().expect("checked"))?;
-        let mut cur = wt.clone();
+        if chosen.is_none() {
+            chosen = Some((w.name.as_str(), parse_type_(w.ty.as_deref().unwrap_or(""))?));
+        }
+        let Some((name, wt)) = &chosen else { continue };
+        if *name != w.name {
+            return Err(format!(
+                "leaf {lname}: its paths select by more than one witness ({name}, {})",
+                w.name
+            ));
+        }
+        let mut cur = wt;
         for c in &s.branch {
-            cur = step(&cur, c).ok_or_else(|| {
+            charge(1)?;
+            cur = select_step(cur, c).ok_or_else(|| {
                 format!(
                     "path {}: select step {c} does not apply to type {cur}",
                     p.name
                 )
             })?;
         }
-        match witness {
-            None => {
-                witness = Some(&w.name);
-                ty = Some(wt);
-            }
-            Some(other) if other != w.name => {
-                return Err(format!(
-                    "leaf {lname}: its paths select by more than one witness ({other}, {})",
-                    w.name
-                ))
-            }
-            _ => {}
-        }
+        prefixes.push(s.branch.as_slice());
     }
-    let prefixes: Vec<&[String]> = paths
-        .iter()
-        .map(|p| p.select.as_ref().expect("checked").branch.as_slice())
-        .collect();
-    if !partitions(ty.as_ref().expect("at least two paths"), &prefixes) {
+    let Some((witness, ty)) = &chosen else { return Ok(()) };
+    if !partitions(ty, &prefixes)? {
         return Err(format!(
-            "leaf {lname}: the paths' selects do not partition the type of {}: some value matches none or two",
-            witness.expect("set")
+            "leaf {lname}: the paths' selects do not partition the type of {witness}: some value matches none or two"
         ));
     }
     Ok(())
 }
 
-fn check_signer(p: &Path3, s: &str, leaf: &Node3, wits: &[Witness3]) -> Result<(), String> {
-    let w = wits.iter().find(|w| w.name == s).ok_or_else(|| {
+fn check_signer(p: &Path3, s: &str, leaf: &Node3, wits: &BTreeMap<&str, &Witness3>) -> Result<(), String> {
+    let w = wits.get(s).ok_or_else(|| {
         format!("path {}: signer {s} names no witness of its leaf", p.name)
     })?;
     match leaf {
         Node3::Simplicity { .. } => {
             if let Some(rest) = w.source.strip_prefix("signature:sig_all_hash:") {
                 if let Some(key) = rest.strip_prefix("spender:") {
-                    let ok = wits.iter().any(|k| {
-                        k.name == key && k.source == "spender" && k.ty.as_deref() == Some("Pubkey")
-                    });
+                    let ok = wits
+                        .get(key)
+                        .is_some_and(|k| k.source == "spender" && k.ty.as_deref() == Some("Pubkey"));
                     if !ok {
                         return Err(format!(
                             "path {}: signer {s}: {key} is no spender witness of type Pubkey",
@@ -1607,7 +1972,7 @@ fn check_signer(p: &Path3, s: &str, leaf: &Node3, wits: &[Witness3]) -> Result<(
                 ))
             }
         }
-        _ => unreachable!("a path spends a Simplicity or tapscript leaf"),
+        _ => Err(format!("path {}: a path spends a Simplicity or tapscript leaf", p.name)),
     }
 }
 
@@ -1615,17 +1980,20 @@ fn check_continues(
     t: &Template3,
     p: &Path3,
     c: &BTreeMap<String, String>,
-    wits: &[Witness3],
+    wits: &BTreeMap<&str, &Witness3>,
 ) -> Result<(), String> {
-    let want: BTreeSet<&str> = t.slots.iter().map(|s| s.name.as_str()).collect();
+    charge_len(t.slots.len().saturating_add(c.len()))?;
+    let want: BTreeMap<&str, &str> = t.slots.iter().map(|s| (s.name.as_str(), s.ty.as_str())).collect();
     let got: BTreeSet<&str> = c.keys().map(String::as_str).collect();
-    if want != got {
+    if !want.keys().copied().eq(got.iter().copied()) {
+        let want_names: BTreeSet<&str> = want.keys().copied().collect();
         return Err(format!(
-            "path {}: continues lists {got:?}; it lists every slot of the template, {want:?}",
+            "path {}: continues lists {got:?}; it lists every slot of the template, {want_names:?}",
             p.name
         ));
     }
     for (slot, how) in c {
+        charge(1)?;
         if how == "same" {
             continue;
         }
@@ -1635,15 +2003,22 @@ fn check_continues(
                 p.name
             ));
         };
-        let decl = wits.iter().find(|x| x.name == w).ok_or_else(|| {
+        let decl = wits.get(w).ok_or_else(|| {
             format!("path {}: continues {slot}: {w} is no witness of its leaf", p.name)
         })?;
-        let slot_ty = &t.slots.iter().find(|s| &s.name == slot).expect("checked").ty;
+        let slot_ty = want.get(slot.as_str()).copied().unwrap_or("");
         let wty = decl.ty.as_deref().unwrap_or("");
-        let same = wty == slot_ty
-            || (decl.ty.is_some()
-                && parse_type(wty).ok() == parse_type(slot_ty).ok()
-                && parse_type(wty).is_ok());
+        // A type the grammar refuses is not the slot's; a refusal by the
+        // allowance or the gauge is the reading's, and stops it.
+        let parsed = |t: &str| match parse_type_(t) {
+            Ok(x) => Ok(Some(x)),
+            Err(e) if is_budget_refusal(&e) => Err(e),
+            Err(_) => Ok(None),
+        };
+        let same = wty == slot_ty || (decl.ty.is_some() && {
+            let a = parsed(wty)?;
+            a.is_some() && a == parsed(slot_ty)?
+        });
         if !same {
             return Err(format!(
                 "path {}: continues {slot}: witness {w} is of type {wty}, not the slot's {slot_ty}",
@@ -1652,6 +2027,12 @@ fn check_continues(
         }
     }
     Ok(())
+}
+
+/// Whether a refusal is the allowance's or the gauge's: the reading's own,
+/// which no caller may read as anything else.
+fn is_budget_refusal(e: &str) -> bool {
+    e.contains("steps, over the limit of") || e.contains("the reading nests more than")
 }
 
 // ---------------------------------------------------------------------------
@@ -1669,7 +2050,9 @@ pub fn fail_root() -> simplicityhl::simplicity::Cmr {
 #[derive(Debug, Clone)]
 pub struct ProgramFacts {
     pub cmr: String,
-    /// Each witness node's type, in the order the encoding lists them.
+    /// Each witness node's type, in the order the encoding lists them: at
+    /// most [`MAX_TYPE_DEPTH`] levels deep, so dropping one recurses at most
+    /// that deep.
     pub witness_types: Vec<Arc<Final>>,
     /// The cost bound of the cost program, in milli weight units: what
     /// `max_cost_wu` is (rounded up to weight units).
@@ -1680,10 +2063,6 @@ pub struct ProgramFacts {
     pub fail_at_zero_milli: u64,
 }
 
-/// The widest a witness node's type may be: 2^25 bits, the widest a written
-/// type within the leaf limit can be (65,536 leaves of 512 bits).
-pub const MAX_WITNESS_BITS: usize = 1 << 25;
-
 const COST_CAP: u64 = 0xffff_ffff;
 const OVERHEAD_MILLI: u64 = 100;
 
@@ -1691,191 +2070,171 @@ fn width_capped(t: &Final) -> u64 {
     (t.bit_width() as u64).min(COST_CAP)
 }
 
-fn jet_cost(j: &dyn simplicityhl::simplicity::jet::Jet) -> u64 {
+fn jet_cost(j: &dyn simplicityhl::simplicity::jet::Jet) -> Result<u64, String> {
     let s = format!("{:?}", j.cost());
     s.trim_start_matches("Cost(")
         .trim_end_matches(')')
         .parse()
-        .expect("Cost prints as Cost(n)")
+        .map_err(|_| "a jet's cost does not read".to_string())
+}
+
+/// A node's key in the maps of a walk: its address.
+fn key(n: &CommitNode) -> *const CommitNode {
+    n as *const CommitNode
+}
+
+fn got<T: Copy>(m: &HashMap<*const CommitNode, T>, n: &Arc<CommitNode>) -> Result<T, String> {
+    m.get(&key(n)).copied().ok_or_else(|| "a node's child was not seen before it".to_string())
 }
 
 /// The cost bound, in milli weight units, of a program whose types are final,
 /// as the library's analyseBounds computes it: from each node's combinator and
 /// its types' widths alone, so no value of any type is built. A `fail` and a
 /// hidden node cost nothing.
-fn bound_of(node: &CommitNode) -> u64 {
+fn bound_of(node: &CommitNode) -> Result<u64, String> {
     let mut cost: HashMap<*const CommitNode, u64> = HashMap::new();
     let mut last = 0;
     for item in node.post_order_iter::<InternalSharing>() {
-        budget::step(1);
+        charge(1)?;
         let n = item.node;
-        let k = |c: &Arc<CommitNode>| cost[&(c.as_ref() as *const CommitNode)];
         let arrow = n.arrow();
         let c = match n.inner() {
             Inner::Fail(_) | Inner::Disconnect(..) => 0,
-            Inner::Iden => OVERHEAD_MILLI + width_capped(&arrow.source),
+            Inner::Iden => OVERHEAD_MILLI.saturating_add(width_capped(&arrow.source)),
             Inner::Unit => OVERHEAD_MILLI,
-            Inner::Witness(_) | Inner::Word(_) => OVERHEAD_MILLI + width_capped(&arrow.target),
-            Inner::Jet(j) => OVERHEAD_MILLI + jet_cost(j.as_ref()),
-            Inner::InjL(a) | Inner::InjR(a) | Inner::Take(a) | Inner::Drop(a) => OVERHEAD_MILLI + k(a),
-            Inner::AssertL(a, _) | Inner::AssertR(_, a) => OVERHEAD_MILLI + k(a),
-            Inner::Case(a, b) => OVERHEAD_MILLI + k(a).max(k(b)),
-            Inner::Pair(a, b) => OVERHEAD_MILLI + k(a) + k(b),
-            Inner::Comp(a, b) => OVERHEAD_MILLI + width_capped(&a.arrow().target) + k(a) + k(b),
+            Inner::Witness(_) | Inner::Word(_) => OVERHEAD_MILLI.saturating_add(width_capped(&arrow.target)),
+            Inner::Jet(j) => OVERHEAD_MILLI.saturating_add(jet_cost(j.as_ref())?),
+            Inner::InjL(a) | Inner::InjR(a) | Inner::Take(a) | Inner::Drop(a) => OVERHEAD_MILLI.saturating_add(got(&cost, a)?),
+            Inner::AssertL(a, _) | Inner::AssertR(_, a) => OVERHEAD_MILLI.saturating_add(got(&cost, a)?),
+            Inner::Case(a, b) => OVERHEAD_MILLI.saturating_add(got(&cost, a)?.max(got(&cost, b)?)),
+            Inner::Pair(a, b) => OVERHEAD_MILLI.saturating_add(got(&cost, a)?).saturating_add(got(&cost, b)?),
+            Inner::Comp(a, b) => OVERHEAD_MILLI
+                .saturating_add(width_capped(&a.arrow().target))
+                .saturating_add(got(&cost, a)?)
+                .saturating_add(got(&cost, b)?),
         };
         last = c.min(COST_CAP);
-        cost.insert(n as *const CommitNode, last);
+        cost.insert(key(n), last);
     }
-    last
+    Ok(last)
 }
 
 /// Which nodes of a committed program cannot succeed: a `fail`; a `case`
 /// both of whose arms cannot; any other combinator with a child that cannot.
 /// Decided bottom-up, children before parents.
-fn cannot_succeed(node: &CommitNode) -> HashMap<*const CommitNode, bool> {
+fn cannot_succeed(node: &CommitNode) -> Result<HashMap<*const CommitNode, bool>, String> {
     let mut marks: HashMap<*const CommitNode, bool> = HashMap::new();
     for item in node.post_order_iter::<InternalSharing>() {
-        budget::step(1);
+        charge(1)?;
         let n = item.node;
-        let m = |c: &Arc<CommitNode>| marks[&(c.as_ref() as *const CommitNode)];
         let cannot = match n.inner() {
             Inner::Fail(_) => true,
-            Inner::Case(a, b) => m(a) && m(b),
-            Inner::InjL(c) | Inner::InjR(c) | Inner::Take(c) | Inner::Drop(c) => m(c),
-            Inner::Comp(a, b) | Inner::Pair(a, b) => m(a) || m(b),
+            Inner::Case(a, b) => got(&marks, a)? && got(&marks, b)?,
+            Inner::InjL(c) | Inner::InjR(c) | Inner::Take(c) | Inner::Drop(c) => got(&marks, c)?,
+            Inner::Comp(a, b) | Inner::Pair(a, b) => got(&marks, a)? || got(&marks, b)?,
             // A committed hidden arm is a `fail`'s root: it cannot succeed,
             // so its `case` can only by its visible arm, and it stays.
-            Inner::AssertL(a, _) | Inner::AssertR(_, a) => m(a),
+            Inner::AssertL(a, _) | Inner::AssertR(_, a) => got(&marks, a)?,
             _ => false,
         };
-        marks.insert(n as *const CommitNode, cannot);
+        marks.insert(key(n), cannot);
     }
-    marks
+    Ok(marks)
 }
 
 /// The bound of the cost program: the committed program in which every `case`
 /// with exactly one arm that cannot succeed has that arm replaced by a hidden
 /// node of its root, with the committed program's sharing, its types inferred
-/// again.
+/// again by the library. Its types are no deeper than the committed
+/// program's (an arm taken away only frees variables), and its nodes no
+/// deeper, so the library recurses no deeper than when it decoded it.
 ///
 /// # Errors
 /// When the root cannot succeed: there is no cost program.
-pub(crate) fn cost_program_milli(node: &Arc<CommitNode>) -> Result<u64, String> {
-    // The library finalizes the cost program's types recursively, and drops
-    // its nodes so: on a stack made for as many nodes as bytes, which is more
-    // than the program's bytes. Its work is a fixed number of passes over the
-    // program's nodes, counted here.
-    let nodes = node.as_ref().post_order_iter::<InternalSharing>().count();
-    budget::step(4 * nodes as u64);
-    budget::sized(nodes, || cost_program_on_stack(node))
-}
-
-fn cost_program_on_stack(node: &Arc<CommitNode>) -> Result<u64, String> {
+pub(crate) fn cost_program_milli(node: &Arc<CommitNode>, inference: u64) -> Result<u64, String> {
     use simplicityhl::simplicity::node::{
         ConstructNode, CoreConstructible, JetConstructible, WitnessConstructible,
     };
     use simplicityhl::simplicity::types::Context;
-    let marks = cannot_succeed(node);
-    if marks[&(node.as_ref() as *const CommitNode)] {
+    let marks = cannot_succeed(node)?;
+    if got(&marks, node)? {
         return Err(
             "the program cannot succeed: its root cannot succeed, so it has no cost program".into(),
         );
     }
+    // The library's inference of the cost program repeats the program's.
+    charge(inference)?;
     Context::with_context(|ctx| {
         let mut built: HashMap<*const CommitNode, Arc<ConstructNode>> = HashMap::new();
         let mut last = None;
         for item in node.as_ref().post_order_iter::<InternalSharing>() {
+            charge(1)?;
             let n = item.node;
-            let key = n as *const CommitNode;
-            if marks[&key] {
+            if marks.get(&key(n)).copied().unwrap_or(true) {
                 continue;
             }
-            let b = |c: &Arc<CommitNode>| Arc::clone(&built[&(c.as_ref() as *const CommitNode)]);
-            let cannot = |c: &Arc<CommitNode>| marks[&(c.as_ref() as *const CommitNode)];
+            let b = |c: &Arc<CommitNode>| -> Result<Arc<ConstructNode>, String> {
+                built.get(&key(c)).map(Arc::clone).ok_or_else(|| "a node's child was not built before it".to_string())
+            };
+            let cannot = |c: &Arc<CommitNode>| marks.get(&key(c)).copied().unwrap_or(true);
             let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
             let new: Arc<ConstructNode> = match n.inner() {
                 Inner::Iden => Arc::<ConstructNode>::iden(&ctx),
                 Inner::Unit => Arc::<ConstructNode>::unit(&ctx),
-                Inner::InjL(c) => Arc::<ConstructNode>::injl(&b(c)),
-                Inner::InjR(c) => Arc::<ConstructNode>::injr(&b(c)),
-                Inner::Take(c) => Arc::<ConstructNode>::take(&b(c)),
-                Inner::Drop(c) => Arc::<ConstructNode>::drop_(&b(c)),
-                Inner::Comp(x, y) => Arc::<ConstructNode>::comp(&b(x), &b(y)).map_err(e)?,
-                Inner::Pair(x, y) => Arc::<ConstructNode>::pair(&b(x), &b(y)).map_err(e)?,
+                Inner::InjL(c) => Arc::<ConstructNode>::injl(&b(c)?),
+                Inner::InjR(c) => Arc::<ConstructNode>::injr(&b(c)?),
+                Inner::Take(c) => Arc::<ConstructNode>::take(&b(c)?),
+                Inner::Drop(c) => Arc::<ConstructNode>::drop_(&b(c)?),
+                Inner::Comp(x, y) => Arc::<ConstructNode>::comp(&b(x)?, &b(y)?).map_err(e)?,
+                Inner::Pair(x, y) => Arc::<ConstructNode>::pair(&b(x)?, &b(y)?).map_err(e)?,
                 Inner::Case(x, y) => match (cannot(x), cannot(y)) {
-                    (false, false) => Arc::<ConstructNode>::case(&b(x), &b(y)).map_err(e)?,
-                    (true, false) => Arc::<ConstructNode>::assertr(x.cmr(), &b(y)).map_err(e)?,
-                    (false, true) => Arc::<ConstructNode>::assertl(&b(x), y.cmr()).map_err(e)?,
-                    (true, true) => unreachable!("a case of two arms that cannot succeed cannot"),
+                    (false, false) => Arc::<ConstructNode>::case(&b(x)?, &b(y)?).map_err(e)?,
+                    (true, false) => Arc::<ConstructNode>::assertr(x.cmr(), &b(y)?).map_err(e)?,
+                    (false, true) => Arc::<ConstructNode>::assertl(&b(x)?, y.cmr()).map_err(e)?,
+                    (true, true) => return Err("a case of two arms that cannot succeed cannot".to_string()),
                 },
                 Inner::Witness(_) => Arc::<ConstructNode>::witness(&ctx, None),
                 Inner::Jet(j) => Arc::<ConstructNode>::jet(&ctx, j.as_ref()),
                 Inner::Word(w) => Arc::<ConstructNode>::const_word(&ctx, w.shallow_clone()),
-                Inner::AssertL(x, h) => Arc::<ConstructNode>::assertl(&b(x), *h).map_err(e)?,
-                Inner::AssertR(h, y) => Arc::<ConstructNode>::assertr(*h, &b(y)).map_err(e)?,
+                Inner::AssertL(x, h) => Arc::<ConstructNode>::assertl(&b(x)?, *h).map_err(e)?,
+                Inner::AssertR(h, y) => Arc::<ConstructNode>::assertr(*h, &b(y)?).map_err(e)?,
                 Inner::Fail(_) | Inner::Disconnect(..) => {
                     return Err("the program has a node the cost program cannot hold".to_string())
                 }
             };
-            built.insert(key, Arc::clone(&new));
+            built.insert(key(n), Arc::clone(&new));
             last = Some(new);
         }
         let root = last.ok_or("an empty program")?;
         let commit = root
             .finalize_types()
             .map_err(|e| format!("the cost program does not type: {e}"))?;
-        Ok(bound_of(&commit))
+        bound_of(&commit)
     })
 }
 
-/// The deepest a type of a program's node may be.
-pub const MAX_TYPE_DEPTH: usize = 1024;
+/// A decoded program: the library's node, its witness nodes' types in
+/// encoding order, and the steps its own inference took (what the library's
+/// inference of it repeats).
+type Decoded = (Arc<CommitNode>, Vec<Arc<Final>>, u64);
 
 /// Decodes a committed program, or a spend's pruned program (`spend`), without
-/// witness data, and refuses one whose types are deeper than
-/// [`MAX_TYPE_DEPTH`] or with a witness node wider than [`MAX_WITNESS_BITS`].
-/// Runs on a stack made for the program ([`budget::sized`]): the library's
-/// decoder recurses per level of a type, and a refused program is dropped
-/// there. A caller that keeps the node holds it on such a stack too.
-fn decode_any(bytes: &[u8], spend: bool) -> Result<(Arc<CommitNode>, Vec<Arc<Final>>), String> {
-    if bytes.len() > MAX_PROGRAM_BYTES {
-        return Err(format!(
-            "the program is {} bytes, more than the limit of {MAX_PROGRAM_BYTES}",
-            bytes.len()
-        ));
-    }
-    // The depth limit is not switched off even in the tests: it is what keeps
-    // the library's own recursion on a program's types (its decoder, its type
-    // finalizer, and the drop of those types) within the thread sized for it.
-    // The library cannot be gauged; this reader's own walks are.
-    let depth_on = true;
-    let width_on = budget::limit_on("width");
-    // On a thread sized for the library's recursion, which counts its work
-    // for the caller to add: a refused program is dropped there.
-    let (result, work) = budget::sized(bytes.len(), || {
-        let mut work = 0u64;
-        let r = decode_checked(bytes, spend, depth_on, width_on, &mut work);
-        (r, work)
-    });
-    budget::step(work);
-    let (node, witness_types) = result?;
-    if spend {
-        check_sharing(&node, None)?;
-    }
-    Ok((node, witness_types))
-}
-
-fn decode_checked(
-    bytes: &[u8],
-    spend: bool,
-    depth_on: bool,
-    width_on: bool,
-    work: &mut u64,
-) -> Result<(Arc<CommitNode>, Vec<Arc<Final>>), String> {
+/// witness data. The program's own scan and inference come first
+/// ([`crate::scan3`]): its size, its encoding, its node depth, its types, their
+/// depth and its witness nodes' widths are all checked before the library
+/// sees it, so the library's recursion is at most [`MAX_NODE_DEPTH`] node
+/// levels and [`MAX_TYPE_DEPTH`] type levels deep.
+fn decode_any(bytes: &[u8], spend: bool) -> Result<Decoded, String> {
+    let nodes = scan3::scan(bytes, !spend)?;
+    let inferred = scan3::infer(&nodes)?;
+    // The library's decoding: its loop over the nodes, and its inference,
+    // which repeats this one's.
+    charge_len(nodes.len())?;
+    charge(inferred.steps)?;
     // A committed program is decoded with the library's sharing check; a
     // spend's pruned program by the library's redeem decoder's steps (its
-    // types finalized as encoded), its sharing checked by the caller, without
-    // and then with its witness values.
+    // types finalized as encoded), its sharing checked below, without and
+    // then with its witness values.
     let node = if spend {
         simplicityhl::simplicity::types::Context::with_context(|ctx| {
             simplicityhl::simplicity::node::ConstructNode::decode::<_, Elements>(&ctx, BitIter::from(bytes))
@@ -1890,76 +2249,15 @@ fn decode_checked(
     };
     let mut witness_types = Vec::new();
     for item in node.as_ref().post_order_iter::<InternalSharing>() {
-        *work += 1;
-        match item.node.inner() {
-            Inner::Disconnect(..) => return Err("the program has a disconnect node".into()),
-            Inner::AssertL(_, h) | Inner::AssertR(h, _) if !spend && *h != fail_root() => {
-                return Err(format!(
-                    "the program does not decode: the program has a hidden node whose root {h} is not a fail's; \
-                     a program compiled with debug symbols holds such nodes: seal one compiled without them"
-                ))
-            }
-            Inner::Witness(..) => witness_types.push(Arc::clone(&item.node.arrow().target)),
-            _ => {}
+        charge(1)?;
+        if let Inner::Witness(..) = item.node.inner() {
+            witness_types.push(Arc::clone(&item.node.arrow().target));
         }
     }
-    if depth_on {
-        let mut depths = HashMap::new();
-        for item in node.as_ref().post_order_iter::<InternalSharing>() {
-            let arrow = item.node.arrow();
-            for t in [&arrow.source, &arrow.target] {
-                if type_depth(t, &mut depths, work) > MAX_TYPE_DEPTH {
-                    return Err(format!(
-                        "a type of the program is more than {MAX_TYPE_DEPTH} levels deep, over the limit of {MAX_TYPE_DEPTH}"
-                    ));
-                }
-            }
-        }
+    if spend {
+        check_sharing(&node, None)?;
     }
-    if width_on {
-        check_witness_widths(&witness_types)?;
-    }
-    Ok((node, witness_types))
-}
-
-/// A type's depth (unit is 1, a sum or a product one more than its deeper
-/// part), computed for every part without recursion, each once.
-fn type_depth(t: &Arc<Final>, memo: &mut HashMap<[u8; 32], usize>, work: &mut u64) -> usize {
-    let key = |x: &Final| -> [u8; 32] { x.tmr().to_byte_array() };
-    let mut stack: Vec<(Arc<Final>, bool)> = vec![(Arc::clone(t), false)];
-    while let Some((x, ready)) = stack.pop() {
-        *work += 1;
-        if memo.contains_key(&key(&x)) {
-            continue;
-        }
-        let Some((a, b)) = x.as_sum().or_else(|| x.as_product()) else {
-            memo.insert(key(&x), 1);
-            continue;
-        };
-        let (a, b) = (Arc::clone(a), Arc::clone(b));
-        if ready {
-            let d = 1 + memo[&key(&a)].max(memo[&key(&b)]);
-            memo.insert(key(&x), d);
-        } else {
-            stack.push((x, true));
-            for c in [a, b] {
-                if !memo.contains_key(&key(&c)) {
-                    stack.push((c, false));
-                }
-            }
-        }
-    }
-    memo[&key(t)]
-}
-
-/// Refuses a witness node wider than [`MAX_WITNESS_BITS`].
-fn check_witness_widths(types: &[Arc<Final>]) -> Result<(), String> {
-    match types.iter().position(|t| t.bit_width() > MAX_WITNESS_BITS) {
-        Some(i) => Err(format!(
-            "witness node {i} is wider than {MAX_WITNESS_BITS} bits, over the limit of {MAX_WITNESS_BITS}"
-        )),
-        None => Ok(()),
-    }
+    Ok((node, witness_types, inferred.steps))
 }
 
 /// Reads each witness node's value of a spend's pruned program from its
@@ -1975,9 +2273,10 @@ fn read_spend_witness(
     let mut memo = HashMap::new();
     let mut values: HashMap<*const CommitNode, Vec<bool>> = HashMap::new();
     for item in pruned.as_ref().post_order_iter::<InternalSharing>() {
+        charge(1)?;
         if let Inner::Witness(..) = item.node.inner() {
             let v = read_value_bits(&item.node.arrow().target, &mut bits, &mut memo)?;
-            values.insert(item.node as *const CommitNode, v);
+            values.insert(key(item.node), v);
         }
     }
     // The witness data ends with the last value, padded to a whole byte with zeros.
@@ -1996,81 +2295,79 @@ fn read_spend_witness(
 /// combinator, jet, word or hidden root, children alike, the same types, and,
 /// once the witness values are known (`values`), for a witness node the same
 /// value. Without values, a witness node and the nodes above it are never
-/// alike another.
+/// alike another. Each witness value is copied into its key once, charged by
+/// its bits.
 fn check_sharing(
     pruned: &Arc<CommitNode>,
     values: Option<&HashMap<*const CommitNode, Vec<bool>>>,
 ) -> Result<(), String> {
-    let mut classes: HashMap<(&'static str, Vec<usize>, Vec<u8>, [u8; 32], [u8; 32]), usize> = HashMap::new();
+    type Class = (&'static str, Vec<usize>, Vec<u8>, [u8; 32], [u8; 32]);
+    let mut classes: HashMap<Class, usize> = HashMap::new();
     let mut ids: Vec<usize> = Vec::new();
     let mut above: Vec<bool> = Vec::new();
     for item in pruned.as_ref().post_order_iter::<InternalSharing>() {
-        budget::step(1);
+        charge(1)?;
         let n = item.node;
         let children: Vec<usize> = [item.left_index, item.right_index].into_iter().flatten().collect();
-        let aw = matches!(n.inner(), Inner::Witness(..)) || children.iter().any(|c| above[*c]);
+        let aw = matches!(n.inner(), Inner::Witness(..)) || children.iter().any(|c| above.get(*c).copied().unwrap_or(false));
         above.push(aw);
         if aw && values.is_none() {
-            ids.push(usize::MAX - ids.len());
+            ids.push(usize::MAX.saturating_sub(ids.len()));
             continue;
         }
-        let kids: Vec<usize> = children.iter().map(|i| ids[*i]).collect();
+        let mut kids = Vec::with_capacity(children.len());
+        for c in &children {
+            kids.push(*ids.get(*c).ok_or("a node's child was not seen before it")?);
+        }
         let payload: Vec<u8> = match n.inner() {
-            Inner::Witness(..) => values.expect("values")[&(n as *const CommitNode)]
-                .iter()
-                .map(|b| u8::from(*b))
-                .collect(),
+            Inner::Witness(..) => {
+                let v = values
+                    .and_then(|m| m.get(&key(n)))
+                    .ok_or("a witness node has no value")?;
+                charge_len(v.len())?;
+                v.iter().map(|b| u8::from(*b)).collect()
+            }
             Inner::Jet(..) | Inner::Word(..) | Inner::Fail(..) | Inner::AssertL(..) | Inner::AssertR(..) => {
                 n.cmr().as_ref().to_vec()
             }
             _ => Vec::new(),
         };
-        let key = (
+        let class = (
             inner_name(n.inner()),
             kids,
             payload,
             n.arrow().source.tmr().to_byte_array(),
             n.arrow().target.tmr().to_byte_array(),
         );
-        if classes.contains_key(&key) {
+        if classes.contains_key(&class) {
             return Err("the program's sharing is not maximal".into());
         }
         let id = classes.len();
-        classes.insert(key, id);
+        classes.insert(class, id);
         ids.push(id);
     }
     Ok(())
 }
 
-/// The cost of a decoded program: its cost program's bound, and its own
-/// bound with each `fail` at nothing.
-///
-/// # Errors
-/// When the root cannot succeed.
-pub(crate) fn program_costs(node: &Arc<CommitNode>) -> Result<(u64, u64), String> {
-    Ok((cost_program_milli(node)?, bound_of(node)))
-}
-
-/// Decodes a program and reads its root, its witness
-/// nodes' types and its costs.
+/// Decodes a program and reads its root, its witness nodes' types and its
+/// costs.
 ///
 /// # Errors
 /// Says why.
 pub fn read_program(bytes: &[u8]) -> Result<ProgramFacts, String> {
-    budget::reading(|| budget::sized(bytes.len(), || read_program_(bytes)))
-}
-
-fn read_program_(bytes: &[u8]) -> Result<ProgramFacts, String> {
-    let (node, witness_types) = decode_any(bytes, false)?;
-    let (cost_milli, fail_at_zero_milli) = program_costs(&node)?;
-    Ok(ProgramFacts {
-        cmr: hex(node.cmr().as_ref()),
-        witness_types,
-        cost_milli,
-        fail_at_zero_milli,
+    budget::reading(|| {
+        let (node, witness_types, inference) = decode_any(bytes, false)?;
+        let cost_milli = cost_program_milli(&node, inference)?;
+        let fail_at_zero_milli = bound_of(&node)?;
+        charge(32)?;
+        Ok(ProgramFacts {
+            cmr: hex(node.cmr().as_ref()),
+            witness_types,
+            cost_milli,
+            fail_at_zero_milli,
+        })
     })
 }
-
 
 /// `max_cost_wu`: the cost bound in weight units, rounded up.
 #[must_use]
@@ -2079,14 +2376,11 @@ pub fn milli_to_wu(milli: u64) -> u64 {
 }
 
 fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
-    budget::sized(leaf.program.len(), || check_program_(leaf))
-}
-
-fn check_program_(leaf: &SimplicityLeaf3) -> Result<(), String> {
-    // Decode (refusing a type too deep or a witness node too wide), count the
-    // written leaves of the witness nodes in all, compare the types, and only
-    // then cost the program.
-    let (node, witness_types) = decode_any(&leaf.program, false)?;
+    // Decode (refusing a node chain or a type too deep or a witness node too
+    // wide, before the library sees it), count the written leaves of the
+    // witness nodes in all, compare the types, and only then cost the program.
+    let (node, witness_types, inference) = decode_any(&leaf.program, false)?;
+    charge(32)?;
     let cmr = hex(node.cmr().as_ref());
     if cmr != leaf.cmr {
         return Err(format!(
@@ -2103,45 +2397,59 @@ fn check_program_(leaf: &SimplicityLeaf3) -> Result<(), String> {
     }
     let declared: BTreeMap<&str, &Witness3> =
         leaf.witness.iter().map(|w| (w.name.as_str(), w)).collect();
+    // Each name's written type read once, and the leaves of every node's
+    // written type counted in all, before any is compared.
     let mut written: BTreeMap<&str, (Ty, u64)> = BTreeMap::new();
     let mut total = 0u64;
     for (i, n) in leaf.witness_nodes.iter().enumerate() {
+        charge(1)?;
         let w = declared.get(n.as_str()).ok_or_else(|| {
             format!("witness_nodes[{i}] names {n}, which is no declared witness")
         })?;
         if !written.contains_key(n.as_str()) {
-            let t = parse_type(w.ty.as_deref().expect("a type"))?;
-            let c = leaf_count(&t);
+            let t = parse_type_(w.ty.as_deref().unwrap_or(""))?;
+            let c = leaf_count_(&t)?;
             written.insert(n.as_str(), (t, c));
         }
-        total += written[n.as_str()].1;
-        if total > MAX_TYPE_LEAVES && budget::limit_on("nodes") {
+        total = total.saturating_add(written.get(n.as_str()).map_or(0, |x| x.1));
+        if total > MAX_TYPE_LEAVES {
             return Err(format!(
                 "the leaf's witness nodes have more than {MAX_TYPE_LEAVES} leaves in all, over the limit of {MAX_TYPE_LEAVES}"
             ));
         }
     }
+    let mut structures: BTreeMap<&str, Arc<Final>> = BTreeMap::new();
     for (i, (n, ty)) in leaf.witness_nodes.iter().zip(&witness_types).enumerate() {
-        let w = declared[n.as_str()];
-        let want = structure(&written[n.as_str()].0);
+        charge(1)?;
+        let want = match structures.get(n.as_str()) {
+            Some(s) => Arc::clone(s),
+            None => {
+                let t = written.get(n.as_str()).map(|x| &x.0).ok_or("a name's type was not read")?;
+                let s = structure_(t)?;
+                structures.insert(n.as_str(), Arc::clone(&s));
+                s
+            }
+        };
         if want.tmr() != ty.tmr() {
+            let brief = structure_brief(ty)?;
+            let declared_ty = declared.get(n.as_str()).and_then(|w| w.ty.as_deref()).unwrap_or("");
             return Err(format!(
-                "witness node {i} ({n}) is of type {}, not the structure of {}",
-                structure_brief(ty),
-                w.ty.as_deref().unwrap_or("")
+                "witness node {i} ({n}) is of type {brief}, not the structure of {declared_ty}"
             ));
         }
     }
+    let named: BTreeSet<&str> = leaf.witness_nodes.iter().map(String::as_str).collect();
     for w in &leaf.witness {
+        charge(1)?;
         let from_instance = w.source.starts_with("param:") || w.source.starts_with("slot:");
-        if !from_instance && !leaf.witness_nodes.iter().any(|n| n == &w.name) {
+        if !from_instance && !named.contains(w.name.as_str()) {
             return Err(format!(
                 "witness {} is declared and names no witness node",
                 w.name
             ));
         }
     }
-    let (cost_milli, _) = program_costs(&node)?;
+    let cost_milli = cost_program_milli(&node, inference)?;
     let wu = milli_to_wu(cost_milli);
     if wu != leaf.max_cost_wu {
         return Err(format!(
@@ -2173,6 +2481,7 @@ pub fn readable_form(
     leaf_name: &str,
     values: Option<&BTreeMap<String, String>>,
 ) -> Option<&'static str> {
+    let [form_tap, form_simplicity, form_time, form_sequence] = FORMS;
     let leaves = t.tree.leaves();
     let is_key = |k: &str| {
         t.params
@@ -2185,11 +2494,9 @@ pub fn readable_form(
         Node3::Tapscript { items, .. } => {
             use ScriptItem::{Bytes, Num, Push};
             match items.as_slice() {
-                [Push(k), Bytes(b)] if b == &[0xac] && is_key(k) => Some(FORMS[0]),
-                [Num(n), Bytes(op), Push(k), Bytes(b)]
-                    if b == &[0xac] && is_key(k) && param(n).is_some_and(|p| p.ty == "u32") =>
-                {
-                    let p = param(n).expect("checked");
+                [Push(k), Bytes(b)] if b == &[0xac] && is_key(k) => Some(form_tap),
+                [Num(n), Bytes(op), Push(k), Bytes(b)] if b == &[0xac] && is_key(k) => {
+                    let p = param(n).filter(|p| p.ty == "u32")?;
                     if op == &[0xb1, 0x75] && (p.role == "height" || p.role == "time") {
                         if let Some(v) = values.and_then(|m| m.get(n)) {
                             let x = u32::from_str_radix(v, 16).ok()?;
@@ -2200,9 +2507,9 @@ pub fn readable_form(
                                 return None;
                             }
                         }
-                        Some(FORMS[2])
+                        Some(form_time)
                     } else if op == &[0xb2, 0x75] && p.role == "sequence" {
-                        Some(FORMS[3])
+                        Some(form_sequence)
                     } else {
                         None
                     }
@@ -2214,7 +2521,8 @@ pub fn readable_form(
             if l.cmr != ONE_KEY_ROOT {
                 return None;
             }
-            // In a branch with a data leaf whose only value is a key.
+            // In a branch with a data leaf whose only value is a key. The
+            // tree is at most 128 deep, so this recursion is too.
             fn sibling<'a>(n: &'a Node3, name: &str) -> Option<&'a Node3> {
                 if let Node3::Branch(a, b) = n {
                     if a.name() == Some(name) {
@@ -2228,7 +2536,10 @@ pub fn readable_form(
                 None
             }
             match sibling(&t.tree, leaf_name) {
-                Some(Node3::Data { values: v, .. }) if v.len() == 1 && is_key(&v[0]) => Some(FORMS[1]),
+                Some(Node3::Data { values: v, .. }) => match v.as_slice() {
+                    [one] if is_key(one) => Some(form_simplicity),
+                    _ => None,
+                },
                 _ => None,
             }
         }
@@ -2252,10 +2563,10 @@ fn compact_size(n: usize) -> usize {
 #[must_use]
 pub fn stack_size(items: &[Vec<u8>]) -> usize {
     compact_size(items.len())
-        + items
+        .saturating_add(items
             .iter()
-            .map(|i| compact_size(i.len()) + i.len())
-            .sum::<usize>()
+            .map(|i| compact_size(i.len()).saturating_add(i.len()))
+            .fold(0usize, usize::saturating_add))
 }
 
 /// The budget a stack earns: `min(4 × size + 50, 4,000,050)` weight units.
@@ -2271,45 +2582,96 @@ pub fn stack_budget(items: &[Vec<u8>]) -> u64 {
 /// # Errors
 /// When no annex of at most [`MAX_ANNEX`] bytes covers the cost.
 pub fn annex_for(items: &[Vec<u8>], cost_wu: u64) -> Result<Option<Vec<u8>>, String> {
-    if stack_budget(items) >= cost_wu {
+    let sizes: Vec<usize> = items.iter().map(Vec::len).collect();
+    Ok(annex_len(&sizes, cost_wu)?.map(|len| {
+        let mut annex = vec![0u8; len];
+        if let Some(tag) = annex.first_mut() {
+            *tag = 0x50;
+        }
+        annex
+    }))
+}
+
+/// The length of the annex a stack of items of these sizes needs, worked out
+/// from the sizes alone: `None` when it needs none.
+fn annex_len(sizes: &[usize], cost_wu: u64) -> Result<Option<usize>, String> {
+    charge_len(sizes.len())?;
+    let base = (compact_size(sizes.len()) as u64).saturating_add(sizes
+            .iter()
+            .map(|n| (compact_size(*n) as u64).saturating_add(*n as u64))
+            .fold(0u64, u64::saturating_add));
+    if SEQUENTIA_BUDGET.earned(base) >= cost_wu {
         return Ok(None);
     }
-    let mut stack = items.to_vec();
-    stack.push(vec![0x50]);
-    // The budget grows by four per byte, but a length prefix can grow by more
-    // than one byte at once, so search upward from the least that could do.
-    let base = stack_size(items) as u64;
-    let need = cost_wu.saturating_sub(SEQUENTIA_BUDGET.offset).div_ceil(4);
-    let mut len = usize::try_from(need.saturating_sub(base).saturating_sub(4).max(1)).unwrap_or(1);
-    loop {
-        if len > MAX_ANNEX {
-            return Err(format!(
-                "a cost of {cost_wu} weight units needs an annex longer than {MAX_ANNEX} bytes"
-            ));
-        }
-        let mut annex = vec![0u8; len];
-        annex[0] = 0x50;
-        stack.pop();
-        stack.push(annex);
-        if stack_budget(&stack) >= cost_wu {
-            // The smallest: one shorter must not cover it.
-            let shorter_ok = if len == 1 {
-                stack_budget(items) >= cost_wu
-            } else {
-                let mut s = items.to_vec();
-                let mut a = vec![0u8; len - 1];
-                a[0] = 0x50;
-                s.push(a);
-                stack_budget(&s) >= cost_wu
-            };
-            if shorter_ok {
-                len -= 1;
-                continue;
-            }
-            return Ok(stack.pop());
-        }
-        len += 1;
+    // With an annex of `len` bytes the stack holds one item more (its count
+    // prefix may grow) and the annex with its own length prefix.
+    let growth = (compact_size(sizes.len().saturating_add(1)) as u64).saturating_sub(compact_size(sizes.len()) as u64);
+    let covers = |len: usize| {
+        SEQUENTIA_BUDGET.earned(base.saturating_add(growth).saturating_add(compact_size(len) as u64).saturating_add(len as u64)) >= cost_wu
+    };
+    if !covers(MAX_ANNEX) {
+        return Err(format!(
+            "a cost of {cost_wu} weight units needs an annex longer than {MAX_ANNEX} bytes"
+        ));
     }
+    // From the least length that could do: a length prefix is at most nine
+    // bytes, so a few steps down and up at most.
+    let need = cost_wu.saturating_sub(SEQUENTIA_BUDGET.offset).div_ceil(4);
+    let mut len = usize::try_from(need.saturating_sub(base).saturating_sub(growth.saturating_add(9)).max(1))
+        .unwrap_or(MAX_ANNEX)
+        .min(MAX_ANNEX);
+    while len > 1 && covers(len.saturating_sub(1)) {
+        charge(1)?;
+        len = len.saturating_sub(1);
+    }
+    while !covers(len) && len < MAX_ANNEX {
+        charge(1)?;
+        len = len.saturating_add(1);
+    }
+    charge_len(len)?;
+    Ok(Some(len))
+}
+
+/// The sizes of a Simplicity spend's stack items, checked before anything
+/// loops over them: exactly four items (witness data, pruned program, root,
+/// control block), or five when the fifth is an annex (`0x50` first).
+fn check_stack(stack: &[Vec<u8>]) -> Result<[&[u8]; 4], String> {
+    let items = match stack {
+        [a, b, c, e] => [a.as_slice(), b.as_slice(), c.as_slice(), e.as_slice()],
+        [a, b, c, e, x] if x.first() == Some(&0x50) => {
+            if x.len() > MAX_ANNEX {
+                return Err(format!(
+                    "the spend's annex is {} bytes, more than the limit of {MAX_ANNEX}",
+                    x.len()
+                ));
+            }
+            [a.as_slice(), b.as_slice(), c.as_slice(), e.as_slice()]
+        }
+        _ => return Err("the spend's stack is not a Simplicity spend's".into()),
+    };
+    let [witness, program, root, control] = items;
+    if witness.len() > MAX_WITNESS_DATA {
+        return Err(format!(
+            "the spend's witness data is {} bytes, more than the limit of {MAX_WITNESS_DATA}",
+            witness.len()
+        ));
+    }
+    if program.len() > MAX_PROGRAM_BYTES {
+        return Err(format!(
+            "the program is {} bytes, more than the limit of {MAX_PROGRAM_BYTES}",
+            program.len()
+        ));
+    }
+    if root.len() != 32 {
+        return Err(format!("the spend's root is {} bytes, not 32", root.len()));
+    }
+    if control.len() > MAX_CONTROL_BLOCK || control.len() < 33 || control.len().saturating_sub(33) % 32 != 0 {
+        return Err(format!(
+            "the spend's control block is {} bytes, not 33 and 32 per level up to {MAX_CONTROL_BLOCK}",
+            control.len()
+        ));
+    }
+    Ok(items)
 }
 
 // ---------------------------------------------------------------------------
@@ -2328,17 +2690,33 @@ pub type Reading = BTreeMap<String, Value>;
 /// # Errors
 /// When the walk fails; it then reads nothing.
 pub fn walk(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Reading, String> {
-    budget::reading(|| budget::sized(leaf.program.len() + program.len(), || walk_(leaf, witness, program)))
+    budget::reading(|| {
+        if witness.len() > MAX_WITNESS_DATA {
+            return Err(format!(
+                "the spend's witness data is {} bytes, more than the limit of {MAX_WITNESS_DATA}",
+                witness.len()
+            ));
+        }
+        walk_(leaf, witness, program, None)
+    })
 }
 
 /// Cheap checks first: the pruned program is decoded without its witness
 /// data, its root compared with the leaf's, its positions walked against the
-/// template's and each reached witness node's type checked against the
-/// written one, all before a single value is read.
-fn walk_(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Reading, String> {
-    let (template, _) = decode_any(&leaf.program, false)
+/// template's, each reached witness node's type checked against the written
+/// one, and (given the stack's sizes) its cost checked against what the
+/// largest annex buys, all before a single value is read.
+#[allow(clippy::too_many_lines)]
+fn walk_(
+    leaf: &SimplicityLeaf3,
+    witness: &[u8],
+    program: &[u8],
+    stack: Option<[&[u8]; 4]>,
+) -> Result<Reading, String> {
+    let (template, _, _) = decode_any(&leaf.program, false)
         .map_err(|e| format!("the template's program does not decode: {e}"))?;
-    let (pruned, _) = decode_any(program, true).map_err(|e| format!("the pruned program does not decode: {e}"))?;
+    let (pruned, _, _) = decode_any(program, true).map_err(|e| format!("the pruned program does not decode: {e}"))?;
+    charge(64)?;
     if hex(pruned.cmr().as_ref()) != leaf.cmr {
         return Err(format!(
             "the pruned program's root is {}, not the leaf's cmr {}",
@@ -2349,17 +2727,38 @@ fn walk_(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Readi
     // The template's witness nodes, by pointer, in encoding order.
     let mut index: HashMap<*const CommitNode, usize> = HashMap::new();
     for item in template.as_ref().post_order_iter::<InternalSharing>() {
+        charge(1)?;
         if let Inner::Witness(..) = item.node.inner() {
             let k = index.len();
-            index.insert(item.node as *const CommitNode, k);
+            index.insert(key(item.node), k);
         }
     }
     let mut reached: Vec<(usize, &CommitNode)> = Vec::new();
     let mut done: BTreeSet<(usize, usize)> = BTreeSet::new();
-    let mut stack: Vec<(&CommitNode, &CommitNode)> = vec![(template.as_ref(), pruned.as_ref())];
-    while let Some((t, p)) = stack.pop() {
-        budget::step(1);
-        if !done.insert((t as *const _ as usize, p as *const _ as usize)) {
+    // The walk goes down only where the template has a witness node below: a
+    // committed program refers once to each such node, so each has one
+    // position and one node of the spend, and the pairs are at most the
+    // template's nodes. Below no witness there is nothing to read, and the
+    // equal roots already make the two alike.
+    let mut above: HashSet<usize> = HashSet::new();
+    let mut seen_above: Vec<bool> = Vec::new();
+    for item in template.as_ref().post_order_iter::<InternalSharing>() {
+        charge(1)?;
+        let aw = matches!(item.node.inner(), Inner::Witness(..))
+            || [item.left_index, item.right_index]
+                .into_iter()
+                .flatten()
+                .any(|c| seen_above.get(c).copied().unwrap_or(false));
+        seen_above.push(aw);
+        if aw {
+            above.insert(item.node as *const CommitNode as usize);
+        }
+    }
+    let mut stack_pairs: Vec<(&CommitNode, &CommitNode)> = vec![(template.as_ref(), pruned.as_ref())];
+    while let Some((t, p)) = stack_pairs.pop() {
+        charge(1)?;
+        let (tk, pk) = (t as *const _ as usize, p as *const _ as usize);
+        if !above.contains(&tk) || !done.insert((tk, pk)) {
             continue;
         }
         let mismatch = || {
@@ -2373,72 +2772,112 @@ fn walk_(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Readi
             (Inner::Iden, Inner::Iden) | (Inner::Unit, Inner::Unit) => {}
             (Inner::Fail(a), Inner::Fail(b)) if a == b => {}
             (Inner::Jet(a), Inner::Jet(b)) if a.cmr() == b.cmr() => {}
-            (Inner::Word(a), Inner::Word(b)) if a == b => {}
+            (Inner::Word(a), Inner::Word(b)) => {
+                // Two words compare bit by bit: charged by their width.
+                charge_len(a.len())?;
+                if a != b {
+                    return Err(mismatch());
+                }
+            }
             (Inner::InjL(a), Inner::InjL(b))
             | (Inner::InjR(a), Inner::InjR(b))
             | (Inner::Take(a), Inner::Take(b))
-            | (Inner::Drop(a), Inner::Drop(b)) => stack.push((a, b)),
+            | (Inner::Drop(a), Inner::Drop(b)) => stack_pairs.push((a, b)),
             (Inner::Comp(a, b), Inner::Comp(c, d))
             | (Inner::Case(a, b), Inner::Case(c, d))
             | (Inner::Pair(a, b), Inner::Pair(c, d)) => {
-                stack.push((a, c));
-                stack.push((b, d));
+                stack_pairs.push((a, c));
+                stack_pairs.push((b, d));
             }
             (Inner::Case(a, b), Inner::AssertL(c, h)) => {
                 if b.cmr() != *h {
                     return Err(format!("{} (hidden {} where the template's branch is {})", mismatch(), h, b.cmr()));
                 }
-                stack.push((a, c));
+                stack_pairs.push((a, c));
             }
             (Inner::Case(a, b), Inner::AssertR(h, d)) => {
                 if a.cmr() != *h {
                     return Err(format!("{} (hidden {} where the template's branch is {})", mismatch(), h, a.cmr()));
                 }
-                stack.push((b, d));
+                stack_pairs.push((b, d));
             }
-            (Inner::AssertL(a, h), Inner::AssertL(c, g)) if h == g => stack.push((a, c)),
-            (Inner::AssertR(h, b), Inner::AssertR(g, d)) if h == g => stack.push((b, d)),
-            (Inner::Witness(..), Inner::Witness(..)) => reached.push((index[&(t as *const CommitNode)], p)),
+            (Inner::AssertL(a, h), Inner::AssertL(c, g)) if h == g => stack_pairs.push((a, c)),
+            (Inner::AssertR(h, b), Inner::AssertR(g, d)) if h == g => stack_pairs.push((b, d)),
+            (Inner::Witness(..), Inner::Witness(..)) => {
+                let k = index.get(&key(t)).copied().ok_or("a witness node of the template was not indexed")?;
+                reached.push((k, p));
+            }
             _ => return Err(mismatch()),
         }
     }
+    charge_len(reached.len())?;
     reached.sort_by_key(|(k, p)| (*k, *p as *const CommitNode as usize));
     // The types, before any value.
     let declared: BTreeMap<&str, &Witness3> =
         leaf.witness.iter().map(|w| (w.name.as_str(), w)).collect();
     let mut written: BTreeMap<&str, Ty> = BTreeMap::new();
+    for (k, _) in &reached {
+        charge(1)?;
+        let name = leaf.witness_nodes.get(*k).map(String::as_str).ok_or("a witness node has no name")?;
+        if !written.contains_key(name) {
+            let w = declared.get(name).ok_or("a witness node names no declared witness")?;
+            written.insert(name, parse_type_(w.ty.as_deref().unwrap_or(""))?);
+        }
+    }
     let mut readers: BTreeMap<&str, Reader> = BTreeMap::new();
     for (k, p) in &reached {
-        let name = leaf.witness_nodes[*k].as_str();
-        let w = declared[name];
-        if !written.contains_key(name) {
-            written.insert(name, parse_type(w.ty.as_deref().expect("a type"))?);
-        }
+        let name = leaf.witness_nodes.get(*k).map(String::as_str).ok_or("a witness node has no name")?;
+        let ty = written.get(name).ok_or("a witness's type was not read")?;
         let reader = readers.entry(name).or_insert_with(|| Reader { memo: HashMap::new() });
-        let declared_structure = reader.structure(&written[name]);
+        let declared_structure = reader.structure(ty)?;
         let spend = &p.arrow().target;
-        if !narrows(spend, &declared_structure) {
+        if !narrows(spend, &declared_structure)? {
+            let brief = structure_brief(spend)?;
+            let wty = declared.get(name).and_then(|w| w.ty.as_deref()).unwrap_or("");
             return Err(format!(
-                "witness {name} is of type {} in the spend, which does not narrow the structure of {}",
-                structure_brief(spend),
-                w.ty.as_deref().unwrap_or("")
+                "witness {name} is of type {brief} in the spend, which does not narrow the structure of {wty}"
             ));
         }
+    }
+    // A spend may merge witness nodes the template keeps apart, and every
+    // name reads its node: the bits read, from the types' widths, before any
+    // value is.
+    let mut read_bits: u64 = 0;
+    for (_, p) in &reached {
+        charge(1)?;
+        read_bits = read_bits.saturating_add(p.arrow().target.bit_width() as u64);
+    }
+    if read_bits > MAX_WALK_BITS {
+        return Err(format!(
+            "the walk reads {read_bits} bits, each node once for every name that reads it, more than the limit of {MAX_WALK_BITS}"
+        ));
+    }
+    if let Some(items) = stack {
+        let cost = bound_of(&pruned)?;
+        let sizes = items.map(<[u8]>::len);
+        annex_len(&sizes, milli_to_wu(cost)).map_err(|_| {
+            format!(
+                "the spend's pruned cost, {} weight units, is more than its stack and an annex of {MAX_ANNEX} bytes buy, over the limit",
+                milli_to_wu(cost)
+            )
+        })?;
     }
     let values = read_spend_witness(&pruned, witness).map_err(|e| format!("the pruned program does not decode: {e}"))?;
     let mut out: BTreeMap<String, Value> = BTreeMap::new();
     for (k, p) in &reached {
-        let name = leaf.witness_nodes[*k].as_str();
-        let bits = &values[&(*p as *const CommitNode)];
+        charge(1)?;
+        let name = leaf.witness_nodes.get(*k).map(String::as_str).ok_or("a witness node has no name")?;
+        let bits = values.get(&key(p)).ok_or("a reached witness node has no value")?;
+        let ty = written.get(name).ok_or("a witness's type was not read")?;
         let mut at = 0;
         let reader = readers.entry(name).or_insert_with(|| Reader { memo: HashMap::new() });
-        let value = reader.read(&written[name], &p.arrow().target, bits, &mut at)?;
+        let value = reader.read(ty, &p.arrow().target, bits, &mut at)?;
         if at != bits.len() {
             return Err(format!("witness {name}'s value is not of its type's width"));
         }
         let merged = match out.get(name) {
             None => value,
-            Some(prev) => merge(prev, &value)
+            Some(prev) => merge(prev, &value)?
                 .ok_or_else(|| format!("witness {name} carries two values in one spend"))?,
         };
         out.insert(name.to_string(), merged);
@@ -2473,11 +2912,12 @@ fn inner_name<C, X, W>(i: &Inner<C, X, W>) -> &'static str {
 /// When the selecting witness was not reached, or no path matches.
 pub fn spent_path<'a>(t: &'a Template3, leaf: &str, reading: &Reading) -> Result<&'a Path3, String> {
     let paths: Vec<&Path3> = t.paths.iter().filter(|p| p.leaf.as_deref() == Some(leaf)).collect();
-    if paths.len() == 1 {
-        return Ok(paths[0]);
+    if let [one] = paths.as_slice() {
+        return Ok(one);
     }
     for p in &paths {
-        let s = p.select.as_ref().expect("checked");
+        charge(1)?;
+        let s = p.select.as_ref().ok_or_else(|| format!("path {} has no select", p.name))?;
         let v = reading
             .get(&s.witness)
             .ok_or_else(|| format!("the selecting witness {} was not reached", s.witness))?;
@@ -2493,12 +2933,16 @@ pub fn spent_path<'a>(t: &'a Template3, leaf: &str, reading: &Reading) -> Result
 fn matches_branch(v: &Value, branch: &[String]) -> Result<bool, String> {
     let mut cur = v;
     for c in branch {
+        charge(1)?;
         if is_absent(cur) {
             return Err(UNIT_PART.into());
         }
         cur = match (c.as_str(), cur) {
             ("false", Value::Bool(false)) | ("true", Value::Bool(true)) => &Value::Null,
-            (k, Value::Object(m)) if m.len() == 1 && m.contains_key(k) => &m[k],
+            (k, Value::Object(m)) if m.len() == 1 => match m.get(k) {
+                Some(x) => x,
+                None => return Ok(false),
+            },
             _ => return Ok(false),
         };
     }
@@ -2518,75 +2962,105 @@ fn is_absent(v: &Value) -> bool {
     v.as_object().is_some_and(|m| m.len() == 1 && m.get("absent") == Some(&Value::Null))
 }
 
-fn holds_absent(v: &Value) -> bool {
-    is_absent(v)
-        || match v {
-            Value::Array(a) => a.iter().any(holds_absent),
-            Value::Object(m) => m.values().any(holds_absent),
-            _ => false,
+/// Whether a value read under a written type holds a part that is unit in
+/// the spend: a walk over the value, which has its written type's shape (at
+/// most 64 levels).
+fn holds_absent(v: &Value) -> Result<bool, String> {
+    charge(1)?;
+    let _level = Deeper::written()?;
+    if is_absent(v) {
+        return Ok(true);
+    }
+    match v {
+        Value::Array(a) => {
+            for x in a {
+                if holds_absent(x)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         }
+        Value::Object(m) => {
+            for x in m.values() {
+                if holds_absent(x)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// Two readings of one name, joined: a part one of them does not carry is
-/// taken from the other; `None` when they disagree on a part both carry.
-fn merge(a: &Value, b: &Value) -> Option<Value> {
+/// taken from the other; `None` when they disagree on a part both carry. A
+/// walk over two values of one written type's shape.
+fn merge(a: &Value, b: &Value) -> Result<Option<Value>, String> {
+    charge(1)?;
+    let _level = Deeper::written()?;
     if is_absent(a) {
-        return Some(b.clone());
+        return Ok(Some(b.clone()));
     }
     if is_absent(b) {
-        return Some(a.clone());
+        return Ok(Some(a.clone()));
     }
     match (a, b) {
-        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => x
-            .iter()
-            .zip(y)
-            .map(|(p, q)| merge(p, q))
-            .collect::<Option<Vec<_>>>()
-            .map(Value::Array),
-        (Value::Object(x), Value::Object(y)) if x.len() == 1 && x.keys().eq(y.keys()) => {
-            let (k, p) = x.iter().next().expect("one entry");
-            merge(p, &y[k]).map(|v| serde_json::json!({ k.clone(): v }))
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+            let mut out = Vec::with_capacity(x.len());
+            for (p, q) in x.iter().zip(y) {
+                match merge(p, q)? {
+                    Some(v) => out.push(v),
+                    None => return Ok(None),
+                }
+            }
+            Ok(Some(Value::Array(out)))
         }
-        _ if a == b => Some(a.clone()),
-        _ => None,
+        (Value::Object(x), Value::Object(y)) if x.len() == 1 && x.keys().eq(y.keys()) => {
+            let (Some((k, p)), Some(q)) = (x.iter().next(), y.values().next()) else { return Ok(None) };
+            Ok(merge(p, q)?.map(|v| serde_json::json!({ k.clone(): v })))
+        }
+        _ if a == b => Ok(Some(a.clone())),
+        _ => Ok(None),
     }
 }
 
 /// Whether a spend's type `s` narrows a declared structure `t`: equal; unit in
 /// the spend; unit in the declaration, whatever the spend's; or both sums, or
 /// both products, part by part.
-#[must_use]
-pub fn narrows(s: &Final, t: &Final) -> bool {
+///
+/// # Errors
+/// A refusal by the allowance.
+pub fn narrows(s: &Final, t: &Final) -> Result<bool, String> {
     // Each pair of parts is looked at once: the types are shared, and walking
     // them as trees could take time exponential in their size.
     let mut seen = std::collections::HashSet::new();
     let mut stack = vec![(s, t)];
     while let Some((a, b)) = stack.pop() {
-        budget::step(1);
+        charge(1)?;
         if a.tmr() == b.tmr() || a.is_unit() || b.is_unit() || !seen.insert((a.tmr(), b.tmr())) {
             continue;
         }
         let parts = match (a.as_sum(), b.as_sum(), a.as_product(), b.as_product()) {
             (Some(x), Some(y), _, _) | (_, _, Some(x), Some(y)) => (x, y),
-            _ => return false,
+            _ => return Ok(false),
         };
         let ((aa, ab), (ba, bb)) = parts;
         stack.push((ab, bb));
         stack.push((aa, ba));
     }
-    true
+    Ok(true)
 }
 
 /// The part a value of type `f` is read as, as the library's typeSkip has
 /// it: `None` for a type of no width, a product with a side of no width read
 /// as its other side, any other type itself. Computed for every part of `f`
 /// without recursion, each once (memo by type root).
-fn type_skip(f: &Arc<Final>, memo: &mut HashMap<[u8; 32], Option<Arc<Final>>>) -> Option<Arc<Final>> {
-    let key = |x: &Final| -> [u8; 32] { x.tmr().to_byte_array() };
+fn type_skip(f: &Arc<Final>, memo: &mut HashMap<[u8; 32], Option<Arc<Final>>>) -> Result<Option<Arc<Final>>, String> {
+    let k = |x: &Final| -> [u8; 32] { x.tmr().to_byte_array() };
     let mut stack: Vec<(Arc<Final>, bool)> = vec![(Arc::clone(f), false)];
     while let Some((x, ready)) = stack.pop() {
-        budget::step(1);
-        let kx = key(&x);
+        charge(1)?;
+        let kx = k(&x);
         if memo.contains_key(&kx) {
             continue;
         }
@@ -2597,12 +3071,14 @@ fn type_skip(f: &Arc<Final>, memo: &mut HashMap<[u8; 32], Option<Arc<Final>>>) -
             let b = Arc::clone(b);
             if a.bit_width() == 0 || b.bit_width() == 0 {
                 let other = if a.bit_width() == 0 { b } else { a };
-                if ready || memo.contains_key(&key(&other)) {
-                    Some(memo[&key(&other)].clone())
-                } else {
-                    stack.push((x, true));
-                    stack.push((other, false));
-                    None
+                match memo.get(&k(&other)) {
+                    Some(v) => Some(v.clone()),
+                    None if ready => return Err("a type's part was not skipped before it".into()),
+                    None => {
+                        stack.push((x, true));
+                        stack.push((other, false));
+                        None
+                    }
                 }
             } else {
                 Some(Some(Arc::clone(&x)))
@@ -2614,7 +3090,7 @@ fn type_skip(f: &Arc<Final>, memo: &mut HashMap<[u8; 32], Option<Arc<Final>>>) -
             memo.insert(kx, v);
         }
     }
-    memo[&key(f)].clone()
+    memo.get(&k(f)).cloned().ok_or_else(|| "a type was not skipped".to_string())
 }
 
 /// Skips a value of the spend's type `s`, as the decoder reads one: a part
@@ -2625,11 +3101,11 @@ fn skip(s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<(), String> {
     let mut memo = HashMap::new();
     let mut stack = vec![Arc::clone(s)];
     while let Some(x) = stack.pop() {
-        budget::step(1);
-        let Some(x) = type_skip(&x, &mut memo) else { continue };
+        charge(1)?;
+        let Some(x) = type_skip(&x, &mut memo)? else { continue };
         if let Some((a, b)) = x.as_sum() {
             let bit = *bits.get(*at).ok_or("the bits run out")?;
-            *at += 1;
+            *at = at.saturating_add(1);
             stack.push(Arc::clone(if bit { b } else { a }));
         } else if let Some((a, b)) = x.as_product() {
             stack.push(Arc::clone(b));
@@ -2649,8 +3125,8 @@ fn read_value_bits(
     let mut out = Vec::new();
     let mut stack = vec![Arc::clone(t)];
     while let Some(x) = stack.pop() {
-        budget::step(1);
-        let Some(x) = type_skip(&x, memo) else { continue };
+        charge(1)?;
+        let Some(x) = type_skip(&x, memo)? else { continue };
         if let Some((a, b)) = x.as_sum() {
             let bit = bits.next().ok_or("the bits end early")?;
             out.push(bit);
@@ -2674,7 +3150,7 @@ pub fn read_under(t: &Ty, s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Resu
     budget::reading(|| {
         let mut i = *at;
         let mut reader = Reader { memo: HashMap::new() };
-        reader.structure(t);
+        reader.structure(t)?;
         let v = reader.read(t, s, bits, &mut i)?;
         Ok((v, i))
     })
@@ -2696,37 +3172,40 @@ struct Reader {
 }
 
 impl Reader {
-    fn structure(&mut self, t: &Ty) -> Arc<Final> {
-        let key = t as *const Ty;
-        if let Some(f) = self.memo.get(&key) {
-            return Arc::clone(f);
+    fn structure(&mut self, t: &Ty) -> Result<Arc<Final>, String> {
+        let k = t as *const Ty;
+        if let Some(f) = self.memo.get(&k) {
+            return Ok(Arc::clone(f));
         }
-        budget::step(1);
-        let _level = is_container(t).then(Deeper::written);
+        charge(1)?;
+        let _level = if is_container(t) { Some(Deeper::written()?) } else { None };
         let f = match t {
             Ty::Tuple(items) if !items.is_empty() => {
-                let parts: Vec<Arc<Final>> = items.iter().map(|x| self.structure(x)).collect();
-                fold_structures(&parts)
+                let mut parts = Vec::with_capacity(items.len());
+                for x in items {
+                    parts.push(self.structure(x)?);
+                }
+                fold_structures(&parts)?
             }
-            Ty::Either(a, b) => Final::sum(self.structure(a), self.structure(b)),
-            Ty::Option(a) => Final::sum(Final::unit(), self.structure(a)),
+            Ty::Either(a, b) => Final::sum(self.structure(a)?, self.structure(b)?),
+            Ty::Option(a) => Final::sum(Final::unit(), self.structure(a)?),
             Ty::Array(a, n) => {
-                let one = self.structure(a);
-                fold_structures(&vec![one; *n])
+                let one = self.structure(a)?;
+                fold_same(&one, *n, &mut BTreeMap::new())?
             }
-            _ => structure(t),
+            _ => structure_(t)?,
         };
-        self.memo.insert(key, Arc::clone(&f));
-        f
+        self.memo.insert(k, Arc::clone(&f));
+        Ok(f)
     }
 
     fn read(&mut self, t: &Ty, s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<Value, String> {
         // The structure first (a memo hit once the reading's first call has
         // built it), so the two walks do not both count this level.
-        let ts = self.structure(t);
-        budget::step(1);
+        let ts = self.structure(t)?;
+        charge(1)?;
         // A container is a level; a leaf's level is the walk that reads its value.
-        let _level = is_container(t).then(Deeper::written);
+        let _level = if is_container(t) { Some(Deeper::written()?) } else { None };
         if ts.is_unit() {
             skip(s, bits, at)?;
             return Ok(Value::Null);
@@ -2738,10 +3217,9 @@ impl Reader {
             Ty::Word(_) | Ty::Pubkey | Ty::Signature => {
                 if s.tmr() == ts.tmr() {
                     let width = s.bit_width();
-                    let part: Vec<bool> = bits.get(*at..*at + width).ok_or("the bits run out")?.to_vec();
-                    *at += width;
+                    let part = take_bits(bits, at, width)?;
                     let mut i = 0;
-                    bits_value(t, &part, &mut i)
+                    bits_value_(t, part, &mut i)
                 } else {
                     skip(s, bits, at)?;
                     Ok(absent())
@@ -2761,6 +3239,7 @@ impl Reader {
                 Ok(Value::Array(self.fold(&refs, s, bits, at)?))
             }
             Ty::Array(one, n) => {
+                charge_len(*n)?;
                 let refs: Vec<&Ty> = vec![&**one; *n];
                 Ok(Value::Array(self.fold(&refs, s, bits, at)?))
             }
@@ -2779,25 +3258,29 @@ impl Reader {
             .as_sum()
             .ok_or("the spend's type does not have the shape of the declared sum")?;
         let bit = *bits.get(*at).ok_or("the bits run out")?;
-        *at += 1;
+        *at = at.saturating_add(1);
         let v = if bit { self.read(b, sb, bits, at)? } else { self.read(a, sa, bits, at)? };
         Ok((bit, v))
     }
 
     fn fold(&mut self, items: &[&Ty], s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<Vec<Value>, String> {
-        if items.len() == 1 {
-            return Ok(vec![self.read(items[0], s, bits, at)?]);
+        charge(1)?;
+        if let [one] = items {
+            return Ok(vec![self.read(one, s, bits, at)?]);
         }
         if s.is_unit() {
-            return items.iter().map(|t| self.read(t, s, bits, at)).collect();
+            let mut out = Vec::with_capacity(items.len());
+            for t in items {
+                out.push(self.read(t, s, bits, at)?);
+            }
+            return Ok(out);
         }
-        let n = items.len();
-        let h = n - n.next_power_of_two() / 2;
+        let (a, b) = items.split_at(fold_split(items.len()));
         let (sa, sb) = s
             .as_product()
             .ok_or("the spend's type does not have the shape of the declared tuple")?;
-        let mut out = self.fold(&items[..h], sa, bits, at)?;
-        out.extend(self.fold(&items[h..], sb, bits, at)?);
+        let mut out = self.fold(a, sa, bits, at)?;
+        out.extend(self.fold(b, sb, bits, at)?);
         Ok(out)
     }
 }
@@ -2818,13 +3301,17 @@ pub enum Next {
 /// When the program does not decode.
 pub fn read_pruned_cost(witness: &[u8], program: &[u8]) -> Result<u64, String> {
     budget::reading(|| {
-        budget::sized(program.len(), || {
-            let undecodable = |e: String| format!("the pruned program does not decode: {e}");
-            let (pruned, _) = decode_any(program, true).map_err(undecodable)?;
-            let cost = bound_of(&pruned);
-            read_spend_witness(&pruned, witness).map_err(undecodable)?;
-            Ok(cost)
-        })
+        let undecodable = |e: String| format!("the pruned program does not decode: {e}");
+        if witness.len() > MAX_WITNESS_DATA {
+            return Err(format!(
+                "the spend's witness data is {} bytes, more than the limit of {MAX_WITNESS_DATA}",
+                witness.len()
+            ));
+        }
+        let (pruned, _, _) = decode_any(program, true).map_err(undecodable)?;
+        let cost = bound_of(&pruned)?;
+        read_spend_witness(&pruned, witness).map_err(undecodable)?;
+        Ok(cost)
     })
 }
 
@@ -2850,18 +3337,19 @@ fn walk_stack_(
     slots: &BTreeMap<String, String>,
     stack: &[Vec<u8>],
 ) -> Result<(String, Reading), String> {
-    let items = match stack {
-        [a, b, c, e] => [a, b, c, e],
-        [a, b, c, e, x] if x.first() == Some(&0x50) => [a, b, c, e],
-        _ => return Err("the spend's stack is not a Simplicity spend's".into()),
-    };
-    let derived = d.model().derive(params, slots)?;
-    let leaves = d.template.tree.leaves();
-    for (leaf, _) in &leaves {
+    let items = check_stack(stack)?;
+    let [witness, program, root, control] = items;
+    let derived = d.model()?.derive(params, slots)?;
+    // The root and the control block, hexed once each and compared per leaf.
+    charge_len(root.len().saturating_add(control.len()))?;
+    let (root_hex, control_hex) = (hex(root), hex(control));
+    for (leaf, _) in d.template.tree.leaves() {
+        charge(1)?;
         if let Node3::Simplicity { name, leaf } = leaf {
-            let lv = &derived.leaves[name];
-            if lv.control_block.as_deref() == Some(hex(items[3]).as_str()) && hex(items[2]) == leaf.cmr {
-                return walk(leaf, items[0], items[1]).map(|r| (name.clone(), r));
+            let Some(lv) = derived.leaves.get(name) else { continue };
+            charge_len(control_hex.len().saturating_add(root_hex.len()))?;
+            if lv.control_block.as_deref() == Some(control_hex.as_str()) && root_hex == leaf.cmr {
+                return walk_(leaf, witness, program, Some(items)).map(|r| (name.clone(), r));
             }
         }
     }
@@ -2870,7 +3358,9 @@ fn walk_stack_(
 
 /// Follows a spend of an instance: reads the witness values, picks
 /// the path, builds the next slots from the same parameters, derives the next
-/// script and looks for it among `outputs` (each output's script, hex).
+/// script and looks for it among `outputs` (each output's script, hex). Any
+/// refusal on the way, the allowance's among them, is the next state's
+/// being unknown, and says why.
 #[must_use]
 pub fn follow_stack(
     d: &Descriptor3,
@@ -2879,7 +3369,7 @@ pub fn follow_stack(
     stack: &[Vec<u8>],
     outputs: &[String],
 ) -> Next {
-    budget::reading(|| Ok(follow_stack_(d, params, slots, stack, outputs))).unwrap_or_else(Next::Unknown)
+    budget::reading(|| follow_stack_(d, params, slots, stack, outputs)).unwrap_or_else(Next::Unknown)
 }
 
 fn follow_stack_(
@@ -2888,59 +3378,55 @@ fn follow_stack_(
     slots: &BTreeMap<String, String>,
     stack: &[Vec<u8>],
     outputs: &[String],
-) -> Next {
+) -> Result<Next, String> {
     let t = &d.template;
-    let (leaf_name, reading) = match walk_stack(d, params, slots, stack) {
-        Ok(r) => r,
-        Err(e) => return Next::Unknown(format!("the walk failed: {e}")),
-    };
-    let path = match spent_path(t, &leaf_name, &reading) {
-        Ok(p) => p,
-        Err(e) => return Next::Unknown(e),
-    };
+    let (leaf_name, reading) = walk_stack_(d, params, slots, stack).map_err(|e| format!("the walk failed: {e}"))?;
+    let path = spent_path(t, &leaf_name, &reading)?;
     let Some(c) = &path.continues else {
-        return Next::Unknown(format!("path {} declares no continues", path.name));
+        return Ok(Next::Unknown(format!("path {} declares no continues", path.name)));
     };
     let mut next = BTreeMap::new();
     for (slot, how) in c {
+        charge(1)?;
         let v = if how == "same" {
             slots.get(slot).cloned().unwrap_or_default()
         } else {
             let w = how.trim_start_matches("witness:");
             match reading.get(w) {
                 None => {
-                    return Next::Unknown(format!(
+                    return Ok(Next::Unknown(format!(
                         "witness {w}, which continues names, was not reached by the spend"
-                    ))
+                    )))
                 }
-                Some(v) if holds_absent(v) => {
-                    return Next::Unknown(format!("witness {w}: {UNIT_PART}"))
+                Some(v) if holds_absent(v)? => {
+                    return Ok(Next::Unknown(format!("witness {w}: {UNIT_PART}")))
                 }
                 Some(Value::String(s)) => s.clone(),
-                Some(other) => {
-                    return Next::Unknown(format!(
-                        "witness {w}'s value {other} is not a slot value"
-                    ))
+                Some(_) => {
+                    return Ok(Next::Unknown(format!(
+                        "witness {w}'s value is not a slot value"
+                    )))
                 }
             }
         };
         next.insert(slot.clone(), v);
     }
-    let derived = match d.model().derive(params, &next) {
-        Ok(x) => x,
-        Err(e) => return Next::Unknown(format!("the next state does not derive: {e}")),
-    };
-    let hits: Vec<usize> = outputs
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| **s == derived.script_pubkey)
-        .map(|(i, _)| i)
-        .collect();
-    match hits.as_slice() {
+    let derived = d
+        .model()?
+        .derive(params, &next)
+        .map_err(|e| format!("the next state does not derive: {e}"))?;
+    let mut hits = Vec::new();
+    for (i, s) in outputs.iter().enumerate() {
+        charge_len(s.len().min(derived.script_pubkey.len()).max(1))?;
+        if *s == derived.script_pubkey {
+            hits.push(i);
+        }
+    }
+    Ok(match hits.as_slice() {
         [i] => Next::Found { output: *i, slots: next },
         [] => Next::Unknown("no output carries the derived script".into()),
         _ => Next::Unknown("more than one output carries the derived script".into()),
-    }
+    })
 }
 
 /// The value of a script number item, for tests and vectors.

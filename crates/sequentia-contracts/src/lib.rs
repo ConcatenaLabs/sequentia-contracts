@@ -13,6 +13,7 @@ pub mod budget;
 pub mod bond;
 pub mod descriptor;
 pub mod descriptor3;
+pub mod scan3;
 pub mod seal3;
 pub mod vectors3;
 pub mod lint;
@@ -185,8 +186,14 @@ pub fn cmr_hex(program: &CompiledProgram) -> String {
 }
 
 /// Lowercase hex encoding.
+#[deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::arithmetic_side_effects)]
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for b in bytes {
+        out.push(char::from_digit(u32::from(b >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(b & 0x0f), 16).unwrap_or('0'));
+    }
+    out
 }
 
 /// Shared handle to a compiled program's commitment node.

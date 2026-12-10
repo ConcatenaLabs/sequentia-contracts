@@ -9,6 +9,7 @@ commitment roots and bound analysis. The jets are read from
 mirrors/fixtures/elements-jets.json, which parity/jet_table.py extracts from the
 same library. Only the Python standard library is used.
 """
+import contextvars
 import hashlib
 import json
 import os
@@ -18,59 +19,78 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 JETS_FILE = os.path.join(_HERE, "..", "fixtures", "elements-jets.json")
 
 # ---------------------------------------------------------------------------
-# A reading's budget: the guard that keeps a reader's work in proportion to
-# its input. Every reading (a descriptor, a program, a spend) counts one step
-# for each program node decoded, each type node made or visited by a walk,
-# each value node read or skipped and each written type node parsed, and is
-# refused once the count passes STEP_BUDGET. A depth gauge rides with it:
-# each recursive call of a walk enters it, and a walk nested deeper than its
-# stated limit (64 levels for a written type, 1,024 for a program's type) is
-# refused from inside, whatever checks ran before it.
+# The stated limits (docs/descriptor.md, Limits): the same in every reader.
 
-import contextvars  # noqa: E402
+MAX_PROGRAM_BYTES = 32 * 1024
+MAX_NODE_DEPTH = 1024
+MAX_TYPE_DEPTH = 512
+MAX_WITNESS_BITS = 1 << 21
 
-# At least four times the most steps the largest honest reading takes in
-# this reader: 6,291,264, the walk of the program of the most nodes 256 KiB
-# holds (docs/descriptor-vectors/hostile.json; the tests print it).
-STEP_BUDGET = 26_000_000
+# ---------------------------------------------------------------------------
+# A reading's allowance. Every call that reads input (a descriptor parsed, a
+# program read, a spend walked or followed) is one reading with one
+# allowance. Every loop charges it by its trip count, in what the loop's work
+# scales with: a node decoded, a bit read, a compression, a type made or
+# visited, a value node read or skipped, a JSON element checked. A charge past
+# the allowance is a refusal. The stated limits bound every input, and the
+# allowance is at least twice the most any input within them takes in this
+# reader (the tests print that most), so it never refuses one.
+#
+# A depth gauge rides with it: each recursive call of a walk over a written
+# type or a program's type enters it, refused past 64 written or 512 program
+# levels. Everything a reading caches (its type table, its jets' types, its
+# texts and roots) lives in the reading and is freed at its end.
+
+ALLOWANCE = 40_000_000
 WRITTEN_LEVELS = 64
-PROGRAM_LEVELS = 1024
-# Test-only: the names of stated limits switched off, to show the budget and
-# the gauge hold without them ("leaves", "levels", "width", "depth", "nodes").
-LIMITS_OFF = set()
-MOST_STEPS = [0]
+PROGRAM_LEVELS = MAX_TYPE_DEPTH
+MOST = {"steps": 0, "written": 0, "program": 0}
 
 _current = contextvars.ContextVar("sequentia_reading", default=None)
 
 
+class _State:
+    __slots__ = ("steps", "written", "program", "deepest_written", "deepest_program", "types", "jets")
+
+    def __init__(self):
+        self.steps = self.written = self.program = 0
+        self.deepest_written = self.deepest_program = 0
+        self.types = {}
+        self.jets = {}
+
+
 class reading:
-    """A reading's budget: the outermost `with reading():` makes one, any
-    reading inside it uses the same one."""
+    """A reading: the outermost `with reading():` makes the allowance and the
+    reading's caches; any reading inside it uses the same."""
 
     def __enter__(self):
         self.token = None
         if _current.get() is None:
-            self.token = _current.set({"steps": 0, "written": 0, "program": 0})
+            self.token = _current.set(_State())
         self.state = _current.get()
         return self
 
     @property
     def steps(self):
-        return self.state["steps"]
+        return self.state.steps
 
     def __exit__(self, *_):
         if self.token is not None:
-            MOST_STEPS[0] = max(MOST_STEPS[0], self.state["steps"])
+            s = self.state
+            MOST["steps"] = max(MOST["steps"], s.steps)
+            MOST["written"] = max(MOST["written"], s.deepest_written)
+            MOST["program"] = max(MOST["program"], s.deepest_program)
             _current.reset(self.token)
 
 
 def step(n=1):
+    """Charges n steps to the current reading (none outside one)."""
     r = _current.get()
     if r is not None:
-        r["steps"] += n
-        if r["steps"] > STEP_BUDGET:
+        r.steps += n
+        if r.steps > ALLOWANCE:
             raise DecodeError("the reading takes more than %d steps, over the limit of %d"
-                              % (STEP_BUDGET, STEP_BUDGET))
+                              % (ALLOWANCE, ALLOWANCE))
 
 
 class deeper:
@@ -84,19 +104,20 @@ class deeper:
         r = _current.get()
         self.r = r
         if r is not None:
-            r[self.kind] += 1
             limit = WRITTEN_LEVELS if self.kind == "written" else PROGRAM_LEVELS
-            if r[self.kind] > limit:
-                r[self.kind] -= 1
+            now = getattr(r, self.kind) + 1
+            if now > limit:
                 raise DecodeError("the reading nests more than %d levels, over the limit of %d" % (limit, limit))
+            setattr(r, self.kind, now)
+            if self.kind == "written":
+                r.deepest_written = max(r.deepest_written, now)
+            else:
+                r.deepest_program = max(r.deepest_program, now)
 
     def __exit__(self, *_):
         if self.r is not None:
-            self.r[self.kind] -= 1
+            setattr(self.r, self.kind, getattr(self.r, self.kind) - 1)
 
-
-def limit_on(name):
-    return name not in LIMITS_OFF
 
 # ---------------------------------------------------------------------------
 # SHA-256's compression function, which Simplicity's roots are built from.
@@ -153,110 +174,111 @@ _JET_IV = tag_iv("Simplicity\x1fJet")
 _TYPE_IV = {k: tag_iv("Simplicity\x1fType\x1f" + k) for k in ("unit", "sum", "prod")}
 
 # ---------------------------------------------------------------------------
-# Types: interned tuples ("1",), ("+", a, b), ("*", a, b).
+# Types: interned tuples (kind, a, b, width, depth, word_log, cache), kind
+# "1", "+" or "*". A type carries its width, depth and word size, computed
+# from its parts' when it is made, so no walk over a type recurses; cache is
+# [skip target, root, text, text length], filled when first asked. Types are
+# interned per reading (equal types are one object within it), and the table
+# goes with the reading; a type kept after it still answers for itself.
 
-_types = {}
+_WIDTH_CAP = 0xffffffff
+UNIT = ("1", None, None, 0, 1, None, [None, None, None, None])
+_loose = {}  # the table outside any reading: for builders and tests
 
 
-# Everything computed per type is kept by the type's identity: types are
-# interned, so id(t) names one type, and a lookup never hashes or compares a
-# type's parts. A type's width, word size, depth and skip target are computed
-# when it is interned, from its parts', so no walk over a type recurses.
-_width = {}
-_wlog = {}
-_depth = {}
-_skip = {}
+def _table():
+    r = _current.get()
+    return r.types if r is not None else _loose
 
 
 def ty(kind, a=None, b=None):
-    """The one object of a type: interned by its parts' identities, so that
-    equal types are the same object and compare and hash in constant time."""
-    key = (kind,) if kind == "1" else (kind, id(a), id(b))
-    t = _types.get(key)
+    """The one object of a type within the reading: interned by its parts'
+    identities, so that equal types are the same object."""
+    if kind == "1":
+        return UNIT
+    table = _table()
+    key = (kind, id(a), id(b))
+    t = table.get(key)
     if t is None:
         step()
-        t = (kind,) if kind == "1" else (kind, a, b)
-        _types[key] = t
-        k = id(t)
-        if kind == "1":
-            _width[k], _wlog[k], _depth[k], _skip[k] = 0, None, 1, None
+        wa, wb = a[3], b[3]
+        if kind == "+":
+            width = min(1 + max(wa, wb), _WIDTH_CAP)
+            wlog = 0 if a[0] == "1" and b[0] == "1" else None
         else:
-            ka, kb = id(a), id(b)
-            wa, wb = _width[ka], _width[kb]
-            _width[k] = min(1 + max(wa, wb), 0xffffffff) if kind == "+" else min(wa + wb, 0xffffffff)
-            _depth[k] = 1 + max(_depth[ka], _depth[kb])
-            if kind == "+":
-                _wlog[k] = 0 if a[0] == "1" and b[0] == "1" else None
-                _skip[k] = t
-            else:
-                _wlog[k] = _wlog[ka] + 1 if a is b and _wlog[ka] is not None else None
-                # The library's typeSkip: a product with a side of no width
-                # is read as its other side.
-                _skip[k] = None if _width[k] == 0 else _skip[kb] if wa == 0 else _skip[ka] if wb == 0 else t
+            width = min(wa + wb, _WIDTH_CAP)
+            wlog = a[5] + 1 if a is b and a[5] is not None else None
+        depth = 1 + max(a[4], b[4])
+        if depth > MAX_TYPE_DEPTH:
+            raise DecodeError("a type of the program is more than %d levels deep, over the limit of %d"
+                              % (MAX_TYPE_DEPTH, MAX_TYPE_DEPTH))
+        t = (kind, a, b, width, depth, wlog, [None, None, None, None])
+        # The library's typeSkip: a product with a side of no width is read as
+        # its other side; a sum is itself; a type of no width is nothing.
+        if width == 0:
+            t[6][0] = None
+        elif kind == "*" and wa == 0:
+            t[6][0] = b[6][0]
+        elif kind == "*" and wb == 0:
+            t[6][0] = a[6][0]
+        else:
+            t[6][0] = t
+        table[key] = t
     return t
-
-
-UNIT = ty("1")
 
 
 def bit_width(t):
     """The number of bits a value of the type takes in the Bit Machine,
     capped as the library caps it, at 2^32 - 1."""
-    return _width[id(t)]
+    return t[3]
 
 
 def type_depth(t):
     """A type's depth: unit is 1, a sum or a product one more than its deeper part."""
-    return _depth[id(t)]
+    return t[4]
 
 
-_word_memo = {}
+def skip_of(t):
+    """The part a value of the type is read as (typeSkip), or None."""
+    return t[6][0]
 
 
 def word_type(bits):
     """The word of `bits` bits, a power of two."""
-    t = _word_memo.get(bits)
-    if t is None:
-        t = ty("+", UNIT, UNIT)
-        n = 1
-        while n < bits:
-            t, n = ty("*", t, t), 2 * n
-        _word_memo[bits] = t
+    t = ty("+", UNIT, UNIT)
+    n = 1
+    while n < bits:
+        t, n = ty("*", t, t), 2 * n
     return t
 
 
-_text_memo = {}
-
-# The widest word a reader recognises: 2^25 bits, the widest a written type
-# can be. A wider word is written by its type root.
-MAX_WORD_LOG = 25
-# The widest a witness node's type may be: 65,536 leaves of 512 bits.
-MAX_WITNESS_BITS = 1 << 25
-# The deepest a type of a program's node may be.
-MAX_TYPE_DEPTH = 1024
+# The widest word a reader writes as wN: 2^21 bits, the widest a witness node
+# may be. A wider word is written by its type root.
+MAX_WORD_LOG = 21
 
 
 def word_log(t):
     """log2 of the word the type is, of any width, else None."""
-    return _wlog[id(t)]
+    return t[5]
 
 
 def word_bits(t):
-    """N when the type is the N-bit word and N is at most 2^25, else None."""
+    """N when the type is the N-bit word and N is at most 2^21, else None."""
     n = word_log(t)
     return 1 << n if n is not None and n <= MAX_WORD_LOG else None
 
 
-def _post_order(t, done):
-    """The parts of t not yet in `done`, children before parents, without
-    recursion."""
-    out, stack = [], [(t, False)]
+def _post_order(t, slot):
+    """The parts of t whose cache `slot` is empty, children before parents,
+    without recursion."""
+    out, stack, seen = [], [(t, False)], set()
     while stack:
+        step()
         x, ready = stack.pop()
-        if id(x) in done:
+        if x[6][slot] is not None or id(x) in seen:
             continue
         if ready or x[0] == "1":
-            done[id(x)] = None
+            seen.add(id(x))
             out.append(x)
             continue
         stack.append((x, True))
@@ -268,88 +290,101 @@ def _post_order(t, done):
 def structure_text(t):
     """A type written out: 1, wN for the N-bit word, (A+B), (A*B). Only for a
     type whose text is short: a written type's, or one structure_brief writes."""
-    if id(t) not in _text_memo:
-        for x in _post_order(t, {k: None for k in _text_memo}):
-            step()
-            if x is UNIT:
-                v = "1"
-            elif word_bits(x):
-                v = "w%d" % word_bits(x)
-            else:
-                v = "(%s%s%s)" % (_text_memo[id(x[1])], x[0], _text_memo[id(x[2])])
-            _text_memo[id(x)] = v
-    return _text_memo[id(t)]
+    for x in _post_order(t, 2):
+        if x[0] == "1":
+            v = "1"
+        elif word_bits(x):
+            v = "w%d" % word_bits(x)
+        else:
+            a, b = x[1][6][2], x[2][6][2]
+            step(len(a) + len(b))
+            v = "(%s%s%s)" % (a, x[0], b)
+        x[6][2] = v
+    return t[6][2]
 
 
-_text_len_memo = {}
 BRIEF = 256
 _LONG = 1 << 40
 
 
 def _text_len(t):
-    if id(t) not in _text_len_memo:
-        for x in _post_order(t, {k: None for k in _text_len_memo}):
-            step()
-            if x is UNIT:
-                n = 1
-            elif word_log(x) is not None:
-                n = 1 + len(str(word_bits(x))) if word_bits(x) else _LONG
-            else:
-                n = min(3 + _text_len_memo[id(x[1])] + _text_len_memo[id(x[2])], _LONG)
-            _text_len_memo[id(x)] = n
-    return _text_len_memo[id(t)]
+    for x in _post_order(t, 3):
+        if x[0] == "1":
+            n = 1
+        elif word_log(x) is not None:
+            n = 1 + len(str(word_bits(x))) if word_bits(x) else _LONG
+        else:
+            n = min(3 + x[1][6][3] + x[2][6][3], _LONG)
+        x[6][3] = n
+    return t[6][3]
 
 
 def structure_brief(t):
     """A type for a message or a vector: its structure text when that is at
-    most 256 characters and holds no word wider than 2^25 bits, else its
+    most 256 characters and holds no word wider than 2^21 bits, else its
     root. A type is never expanded to find out."""
     if _text_len(t) <= BRIEF:
         return structure_text(t)
     return "the type of root %s" % type_root(t).hex()
 
 
-_tmr_memo = {}
-
-
 def type_root(t):
-    """A type's Merkle root."""
-    if id(t) not in _tmr_memo:
-        for x in _post_order(t, {k: None for k in _tmr_memo}):
-            step()
-            _tmr_memo[id(x)] = _TYPE_IV["unit"] if x[0] == "1" else compress(
-                _TYPE_IV["sum" if x[0] == "+" else "prod"], _tmr_memo[id(x[1])] + _tmr_memo[id(x[2])])
-    return _tmr_memo[id(t)]
+    """A type's Merkle root: one compression per part, each charged."""
+    for x in _post_order(t, 1):
+        x[6][1] = _TYPE_IV["unit"] if x[0] == "1" else compress(
+            _TYPE_IV["sum" if x[0] == "+" else "prod"], x[1][6][1] + x[2][6][1])
+    return t[6][1]
 
 
 # ---------------------------------------------------------------------------
-# The jets.
+# The jets: their codes, roots and costs read once, their types as
+# descriptions, made into types within each reading.
 
 _JETS = None
+_JET_TYPES = None
 
 
 def jets():
-    global _JETS
+    global _JETS, _JET_TYPES
     if _JETS is None:
         with open(JETS_FILE) as f:
             data = json.load(f)
-        named = {}
-
-        def resolve(name):
-            if name not in named:
-                d = data["types"][name]
-                named[name] = UNIT if d[0] == "1" else ty(d[0], resolve(d[1]), resolve(d[2]))
-            return named[name]
+        _JET_TYPES = data["types"]
         trie = {}
         for j in data["jets"]:
             node = trie
             for c in j["code"][:-1]:
                 node = node.setdefault(c, {})
             node[j["code"][-1]] = {"name": j["name"], "cmr": bytes.fromhex(j["cmr"]),
-                                   "source": resolve(j["source"]), "target": resolve(j["target"]),
-                                   "cost": j["cost"]}
+                                   "source": j["source"], "target": j["target"], "cost": j["cost"]}
         _JETS = trie
     return _JETS
+
+
+def jet_type(name):
+    """A jet's type, by its name in the jet table, made within the reading
+    without recursion (each part once)."""
+    jets()
+    r = _current.get()
+    memo = r.jets if r is not None else {}
+    if name in memo:
+        return memo[name]
+    stack = [(name, False)]
+    while stack:
+        step()
+        x, ready = stack.pop()
+        if x in memo:
+            continue
+        d = _JET_TYPES[x]
+        if d[0] == "1":
+            memo[x] = UNIT
+        elif ready:
+            memo[x] = ty(d[0], memo[d[1]], memo[d[2]])
+        else:
+            stack.append((x, True))
+            stack.append((d[2], False))
+            stack.append((d[1], False))
+    return memo[name]
 
 
 # ---------------------------------------------------------------------------
@@ -366,6 +401,9 @@ class Bits:
         self.data = data
         self.pos = 0
 
+    def left(self):
+        return 8 * len(self.data) - self.pos
+
     def bit(self):
         if self.pos >= 8 * len(self.data):
             raise DecodeError("the bits end early")
@@ -374,10 +412,17 @@ class Bits:
         return b
 
     def bits(self, n):
-        v = 0
-        for _ in range(n):
-            v = (v << 1) | self.bit()
-        return v
+        """n bits as an integer, read from the bytes in one slice."""
+        if n > self.left():
+            raise DecodeError("the bits end early")
+        if n == 0:
+            return 0
+        start, end = self.pos, self.pos + n
+        first, last = start >> 3, (end - 1) >> 3
+        v = int.from_bytes(self.data[first:last + 1], "big")
+        v >>= 8 * (last + 1) - end
+        self.pos = end
+        return v & ((1 << n) - 1)
 
     def natural(self):
         """A positive integer, as the library's decodeUptoMaxInt reads it."""
@@ -421,7 +466,7 @@ class Bits:
 
     def close(self):
         """Refuses a stream with a byte left over, or with padding bits set."""
-        left = 8 * len(self.data) - self.pos
+        left = self.left()
         if left >= 8:
             raise DecodeError("the bits have bytes left over")
         if left and self.bits(left) != 0:
@@ -446,6 +491,7 @@ def _decode_jet(bits):
     for first in (bits.bit(),):
         node = node.get(first)
     while True:
+        step()
         if node is None:
             raise DecodeError("an unknown jet")
         if "name" in node:
@@ -453,7 +499,7 @@ def _decode_jet(bits):
         node = node.get(bits.natural())
 
 
-def _decode_node(bits, i):
+def _decode_node(bits, i, committed):
     if bits.bit():
         if bits.bit():
             n = Node("jet")
@@ -462,8 +508,11 @@ def _decode_node(bits, i):
         depth = bits.natural()
         if depth > 32:
             raise DecodeError("a word is too wide")
-        n = Node("word")
         size = 1 << (depth - 1)
+        if size > bits.left():
+            raise DecodeError("the bits end early")
+        step(size)
+        n = Node("word")
         n.word = (size, bits.bits(size))
         return n
     code = bits.bits(2)
@@ -471,7 +520,11 @@ def _decode_node(bits, i):
         if bits.bit():
             return Node("witness")
         n = Node("hidden")
-        n.hidden = bytes(bits.bits(8) for _ in range(32))
+        n.hidden = bits.bits(256).to_bytes(32, "big")
+        if committed and n.hidden != fail_root():
+            raise DecodeError(
+                "the program has a hidden node whose root %s is not a fail's; a program compiled "
+                "with debug symbols holds such nodes: seal one compiled without them" % n.hidden.hex())
         return n
     sub = bits.bits(2)
     if code == 2:
@@ -481,7 +534,7 @@ def _decode_node(bits, i):
             return Node("unit")
         if sub == 2:
             n = Node("fail")
-            n.entropy = bytes(bits.bits(8) for _ in range(64))
+            n.entropy = bits.bits(512).to_bytes(64, "big")
             return n
         raise DecodeError("the program has a disconnect node")
     kids = []
@@ -536,45 +589,72 @@ def decode(program, witness=None, spend=None):
 
 
 def _decode_program(program, spend):
+    """The checks in the order every reader makes them: the size; the
+    encoding, node by node (a node past the start, a disconnect node, a
+    committed hidden node other than a fail's root, a word longer than the
+    bits left); the padding; hidden nodes beside a case's visible arm only;
+    the node depth; the types (that they type, are finite, at most 512 levels
+    deep, and each witness node at most 2^21 bits wide); then canonical order
+    and sharing, and the roots."""
+    if len(program) > MAX_PROGRAM_BYTES:
+        raise DecodeError("the program is %d bytes, more than the limit of %d" % (len(program), MAX_PROGRAM_BYTES))
     bits = Bits(program)
     count = bits.natural()
-    step(count)
-    nodes = [_decode_node(bits, i) for i in range(count)]
+    if count > bits.left() // 4 + 1:
+        raise DecodeError("the bits end early")
+    nodes = []
+    for i in range(count):
+        step()
+        nodes.append(_decode_node(bits, i, not spend))
     bits.close()
-    if nodes[-1].tag == "hidden":
-        raise DecodeError("the root is hidden")
     for n in nodes:
+        step()
         hidden = [nodes[c].tag == "hidden" for c in n.children]
         if any(hidden) and (n.tag != "case" or all(hidden)):
             raise DecodeError("a hidden node outside a case, or both of a case's children hidden")
-    _canonical(nodes)
+    if nodes[-1].tag == "hidden":
+        raise DecodeError("the root is hidden")
+    depth = []
+    for n in nodes:
+        step()
+        d = 1 + max((depth[c] for c in n.children), default=0)
+        if d > MAX_NODE_DEPTH:
+            raise DecodeError("the program's nodes are more than %d deep, over the limit of %d"
+                              % (MAX_NODE_DEPTH, MAX_NODE_DEPTH))
+        depth.append(d)
     if not spend:
-        for n in nodes:
-            if n.tag == "hidden" and n.hidden != fail_root():
-                raise DecodeError(
-                    "the program has a hidden node whose root %s is not a fail's; a program compiled "
-                    "with debug symbols holds such nodes: seal one compiled without them" % n.hidden.hex())
+        _refers_once(nodes)
+    _infer(nodes, check_widths=True)
+    _canonical(nodes)
     seen_hidden = set()
     for n in nodes:
+        step()
         if n.tag == "hidden":
             if n.hidden in seen_hidden:
                 raise DecodeError("the program's sharing is not maximal")
             seen_hidden.add(n.hidden)
     for n in nodes:
+        step()
         n.cmr = _cmr(n, nodes)
-    _infer(nodes)
-    if limit_on("depth"):
-        for n in nodes:
-            if max(_depth[id(n.source)], _depth[id(n.target)]) > MAX_TYPE_DEPTH:
-                raise DecodeError("a type of the program is more than %d levels deep, over the limit of %d"
-                                  % (MAX_TYPE_DEPTH, MAX_TYPE_DEPTH))
-    if limit_on("width"):
-        for i, n in enumerate(witness_nodes(nodes)):
-            if bit_width(n.target) > MAX_WITNESS_BITS:
-                raise DecodeError("witness node %d is wider than %d bits, over the limit of %d"
-                                  % (i, MAX_WITNESS_BITS, MAX_WITNESS_BITS))
     _sharing(nodes, False)
     return nodes
+
+
+def _refers_once(nodes):
+    """A committed program refers once to a witness node and to every node
+    above one: they have no sharing identity without witness data, so the
+    library's maximal sharing counts each reference as its own node."""
+    above, refs = [], [0] * len(nodes)
+    for n in nodes:
+        step()
+        aw = n.tag == "witness"
+        for c in n.children:
+            aw = aw or above[c]
+            refs[c] += 1
+            if refs[c] > 1 and above[c]:
+                raise DecodeError("the program's sharing is not maximal: it refers twice to a witness node or a "
+                                  "node above one")
+        above.append(aw)
 
 
 def read_witness(nodes, witness):
@@ -583,6 +663,7 @@ def read_witness(nodes, witness):
     with reading():
         wbits = Bits(witness)
         for n in nodes:
+            step()
             if n.tag == "witness":
                 n.value = _read_value(n.target, wbits)
         wbits.close()
@@ -599,7 +680,7 @@ def _read_value(t, bits):
     stack = [t]
     while stack:
         step()
-        x = _skip[id(stack.pop())]
+        x = skip_of(stack.pop())
         if x is None:
             continue
         if x[0] == "+":
@@ -617,17 +698,27 @@ def _read_value(t, bits):
 
 def _word_cmr(size, value):
     """The root of a constant word, as the library's computeWordCMR builds it:
-    the root of the expression that writes the value, then its identity root
-    with the word's type, then the jet root with its width as weight."""
-    def bit_expr(b):
-        return compress(_CMR_IV["injr" if b else "injl"], _ZERO + _CMR_IV["unit"])
-
-    def expr(sz, v):
-        if sz == 1:
-            return bit_expr(v)
-        half = sz // 2
-        return compress(_CMR_IV["pair"], expr(half, v >> half) + expr(half, v & ((1 << half) - 1)))
-    ih = compress(_IDENTITY_IV, _ZERO + expr(size, value))
+    the root of the expression that writes the value (a pair of halves, down
+    to injl or injr of unit per bit), built level by level from the bits up,
+    each pair one compression (charged), equal pairs once per level; then its
+    identity root with the word's type, then the jet root with its width as
+    weight."""
+    leaf = {0: compress(_CMR_IV["injl"], _ZERO + _CMR_IV["unit"]),
+            1: compress(_CMR_IV["injr"], _ZERO + _CMR_IV["unit"])}
+    level = [leaf[(value >> (size - 1 - i)) & 1] for i in range(size)]
+    step(size)
+    while len(level) > 1:
+        memo = {}
+        nxt = []
+        for i in range(0, len(level), 2):
+            step()
+            pair = level[i] + level[i + 1]
+            h = memo.get(pair)
+            if h is None:
+                h = memo[pair] = compress(_CMR_IV["pair"], pair)
+            nxt.append(h)
+        level = nxt
+    ih = compress(_IDENTITY_IV, _ZERO + level[0])
     ih = compress(ih, type_root(UNIT) + type_root(word_type(size)))
     return compress(_JET_IV, bytes(24) + struct.pack(">Q", size) + ih)
 
@@ -664,6 +755,7 @@ class _Var:
 
 def _find(v):
     while v.parent is not None:
+        step()
         if v.parent.parent is not None:
             v.parent = v.parent.parent
         v = v.parent
@@ -692,21 +784,29 @@ def _unify(a, b):
 
 
 def _var_of(t, memo):
-    """A known type (a jet's, or a word's) as variables. Recursive over the
-    type, whose depth the jet table and the word sizes fix (at most 13)."""
-    v = memo.get(id(t))
-    if v is None:
+    """A known type (a jet's, or a word's) as variables, each part once,
+    without recursion."""
+    stack = [(t, False)]
+    while stack:
         step()
-        with deeper("program"):
-            v = _Var("1") if t[0] == "1" else _Var(t[0], (_var_of(t[1], memo), _var_of(t[2], memo)))
-        memo[id(t)] = v
-    return v
+        x, ready = stack.pop()
+        if id(x) in memo:
+            continue
+        if x[0] == "1":
+            memo[id(x)] = _Var("1")
+        elif ready:
+            memo[id(x)] = _Var(x[0], (memo[id(x[1])], memo[id(x[2])]))
+        else:
+            stack.append((x, True))
+            stack.append((x[2], False))
+            stack.append((x[1], False))
+    return memo[id(t)]
 
 
 def _freeze(v, visiting):
     """The interned type of a variable, built children first without
     recursion. A variable met again while its parts are open is an infinite
-    type."""
+    type; a type deeper than 512 levels is refused as it is made."""
     v = _find(v)
     if v.frozen is not None:
         return v.frozen
@@ -728,7 +828,7 @@ def _freeze(v, visiting):
             raise DecodeError("the program's types are infinite")
         visiting.add(id(x))
         stack.append((x, True))
-        for a in x.args:
+        for a in reversed(x.args):
             a = _find(a)
             if a.frozen is None:
                 if id(a) in visiting:
@@ -737,11 +837,11 @@ def _freeze(v, visiting):
     return v.frozen
 
 
-def _infer(nodes):
+def _infer(nodes, check_widths=False):
     memo = {}
     arrows = []
-    step(len(nodes))
     for n in nodes:
+        step()
         k = [arrows[c] for c in n.children]
         s, t = _Var(), _Var()
         if n.tag == "iden":
@@ -772,8 +872,8 @@ def _infer(nodes):
                     _unify(k[side][0], _Var("*", (x, c)))
                     _unify(k[side][1], t)
         elif n.tag == "jet":
-            _unify(s, _var_of(n.jet["source"], memo))
-            _unify(t, _var_of(n.jet["target"], memo))
+            _unify(s, _var_of(jet_type(n.jet["source"]), memo))
+            _unify(t, _var_of(jet_type(n.jet["target"]), memo))
         elif n.tag == "word":
             _unify(s, _Var("1"))
             _unify(t, _var_of(word_type(n.word[0]), memo))
@@ -783,9 +883,16 @@ def _infer(nodes):
     _unify(root[0], _Var("1"))
     _unify(root[1], _Var("1"))
     visiting = set()
+    index = 0
     for n, (s, t) in zip(nodes, arrows):
+        step()
         n.source = _freeze(s, visiting)
         n.target = _freeze(t, visiting)
+        if check_widths and n.tag == "witness":
+            if bit_width(n.target) > MAX_WITNESS_BITS:
+                raise DecodeError("witness node %d is wider than %d bits, over the limit of %d"
+                                  % (index, MAX_WITNESS_BITS, MAX_WITNESS_BITS))
+            index += 1
 
 
 # ---------------------------------------------------------------------------
@@ -793,15 +900,15 @@ def _infer(nodes):
 
 def _sharing(nodes, with_values):
     """Refuses two nodes that are one expression: the same combinator, jet or
-    word, the same children and the same types. Without witness values, as a
-    committed program is checked, a witness node and the nodes above it are
-    never alike; with values, a witness node is alike another of the same value
-    and type."""
+    word (by its root), the same children and the same types. Without witness
+    values, as a committed program is checked, a witness node and the nodes
+    above it are never alike; with values, a witness node is alike another of
+    the same value and type (each value charged by its bits)."""
     classes = {}  # an expression's key -> its class number
     ids = []      # each node's class number
     above_witness = []
-    step(len(nodes))
     for n in nodes:
+        step()
         aw = n.tag == "witness" or any(above_witness[c] for c in n.children)
         above_witness.append(aw)
         if n.tag == "hidden":
@@ -811,11 +918,12 @@ def _sharing(nodes, with_values):
             if n.tag == "jet":
                 payload = n.jet["cmr"]
             elif n.tag == "word":
-                payload = n.word
+                payload = n.cmr
             elif n.tag == "fail":
                 payload = n.entropy
-            elif n.tag == "witness":
-                payload = tuple(n.value) if with_values else None
+            elif n.tag == "witness" and with_values:
+                step(len(n.value))
+                payload = tuple(n.value)
             key = (n.tag, tuple(ids[c] for c in n.children), payload, id(n.source), id(n.target))
         if aw and not with_values:
             # Never alike another: a class of its own.
@@ -846,6 +954,7 @@ def cannot_succeed(nodes):
     any other combinator with a child that cannot."""
     marks = []
     for n in nodes:
+        step()
         k = [marks[c] for c in n.children]
         if n.tag in ("fail", "hidden"):
             m = True
@@ -863,7 +972,6 @@ def cost_program(nodes):
     program's sharing, is listed in canonical order, and has its types
     inferred again. Raises DecodeError when the root cannot succeed."""
     marks = cannot_succeed(nodes)
-    step(len(nodes))
     if marks[-1]:
         raise DecodeError("the program cannot succeed: its root cannot succeed, so it has no cost program")
     out, index = [], {}
@@ -918,8 +1026,8 @@ def cost_milli(nodes):
     fail node, which the library never decodes, the fail costs nothing: that
     number is not max_cost_wu, which is the bound of cost_program(nodes)."""
     cost = []
-    step(len(nodes))
     for n in nodes:
+        step()
         k = [cost[c] for c in n.children]
         if n.tag in ("hidden", "fail"):
             c = 0
@@ -960,23 +1068,29 @@ def walk(template, pruned):
     from the root. Returns {template witness index: pruned witness node}.
     Raises DecodeError when the pruned program differs at a position."""
     t_index = {}
+    # The walk goes down only where the template has a witness node below: a
+    # committed program refers once to each such node, so each has one
+    # position and one node of the spend. Below no witness there is nothing
+    # to read, and the equal roots already make the two alike.
+    above = []
     for i, n in enumerate(template):
+        step()
         if n.tag == "witness":
             t_index[i] = len(t_index)
+        above.append(n.tag == "witness" or any(above[c] for c in n.children))
     reached = {}
     done = set()
     stack = [(len(template) - 1, len(pruned) - 1)]
     while stack:
         step()
         ti, pi = stack.pop()
-        if (ti, pi) in done:
+        if not above[ti] or (ti, pi) in done:
             continue
         done.add((ti, pi))
         t, p = template[ti], pruned[pi]
         if t.tag != p.tag:
             raise DecodeError("the pruned program differs from the template's at a position")
-        if t.tag == "jet" and t.jet["cmr"] != p.jet["cmr"] or t.tag == "word" and t.word != p.word \
-                or t.tag == "fail" and t.entropy != p.entropy:
+        if t.tag in ("jet", "word", "fail") and t.cmr != p.cmr:
             raise DecodeError("the pruned program differs from the template's at a position")
         if t.tag == "witness":
             reached.setdefault(t_index[ti], []).append(p)

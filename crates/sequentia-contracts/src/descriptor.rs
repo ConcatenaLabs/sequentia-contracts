@@ -19,6 +19,20 @@
 //! builder; the mirrors in `mirrors/` compute it from first principles, and every
 //! implementation is checked against the same golden vectors.
 
+// The version 3 reader calls the model, its checks and derivation, and the
+// JSON and hex helpers here: nothing here may panic on an input. The items
+// version 1 and 2 alone use are allowed it, by name, below.
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::arithmetic_side_effects
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
@@ -266,8 +280,8 @@ impl Node {
     fn visit<'a>(&'a self, depth: usize, f: &mut dyn FnMut(&'a Node, usize)) {
         match self {
             Node::Branch(a, b) => {
-                a.visit(depth + 1, f);
-                b.visit(depth + 1, f);
+                a.visit(depth.saturating_add(1), f);
+                b.visit(depth.saturating_add(1), f);
             }
             leaf => f(leaf, depth),
         }
@@ -296,7 +310,7 @@ impl Node {
     #[must_use]
     pub fn branches(&self) -> usize {
         match self {
-            Node::Branch(a, b) => 1 + a.branches() + b.branches(),
+            Node::Branch(a, b) => a.branches().saturating_add(b.branches()).saturating_add(1),
             _ => 0,
         }
     }
@@ -312,22 +326,73 @@ pub const INTEGER_LIMIT: u64 = 1 << 53;
 /// # Errors
 /// Names the first such number and where it is.
 pub fn check_integers(value: &Value, at: &str) -> Result<(), String> {
-    match value {
-        Value::Number(n) => match n.as_u64() {
-            Some(x) if x < INTEGER_LIMIT => Ok(()),
-            _ => Err(format!(
-                "{at}: {n} is not an integer in [0, 2^53); descriptors hold no other number"
-            )),
-        },
-        Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .try_for_each(|(i, v)| check_integers(v, &format!("{at}[{i}]"))),
-        Value::Object(map) => map
-            .iter()
-            .try_for_each(|(k, v)| check_integers(v, &format!("{at}.{k}"))),
-        _ => Ok(()),
+    // A walk without recursion; the path is written only for the refusal.
+    let mut stack: Vec<(&Value, Option<usize>, usize)> = vec![(value, None, 0)];
+    let mut trail: Vec<PathPart> = Vec::new();
+    while let Some((v, part, depth)) = stack.pop() {
+        crate::budget::charge(1)?;
+        trail.truncate(depth);
+        if let Some(p) = part {
+            trail.push(PathPart(p));
+        }
+        match v {
+            Value::Number(n) => match n.as_u64() {
+                Some(x) if x < INTEGER_LIMIT => {}
+                _ => {
+                    let path = path_text(value, at, &trail);
+                    return Err(format!(
+                        "{path}: {n} is not an integer in [0, 2^53); descriptors hold no other number"
+                    ));
+                }
+            },
+            Value::Array(items) => {
+                for (i, x) in items.iter().enumerate().rev() {
+                    stack.push((x, Some(i), trail.len()));
+                }
+            }
+            Value::Object(map) => {
+                for (i, x) in map.values().enumerate().collect::<Vec<_>>().into_iter().rev() {
+                    stack.push((x, Some(i), trail.len()));
+                }
+            }
+            _ => {}
+        }
     }
+    Ok(())
+}
+
+/// One step of a path into a JSON value: the index of an array element or of
+/// an object's entry.
+#[derive(Clone, Copy)]
+struct PathPart(usize);
+
+/// A path's text, written only for a refusal: `at`, then `[i]` or `.key` per
+/// step, charged by its steps.
+fn path_text(root: &Value, at: &str, trail: &[PathPart]) -> String {
+    let _ = crate::budget::charge_len(trail.len());
+    let mut s = at.to_string();
+    let mut cur = root;
+    for PathPart(i) in trail {
+        match cur {
+            Value::Array(items) => {
+                s.push_str(&format!("[{i}]"));
+                match items.get(*i) {
+                    Some(x) => cur = x,
+                    None => break,
+                }
+            }
+            Value::Object(map) => match map.iter().nth(*i) {
+                Some((k, x)) => {
+                    s.push('.');
+                    s.push_str(k);
+                    cur = x;
+                }
+                None => break,
+            },
+            _ => break,
+        }
+    }
+    s
 }
 
 /// Reads JSON text, refusing an object that names one field twice: readers
@@ -372,7 +437,7 @@ pub fn check_json_depth(text: &str) -> Result<(), String> {
         match b {
             b'"' => in_string = true,
             b'[' | b'{' => {
-                depth += 1;
+                depth = depth.saturating_add(1);
                 if depth > MAX_JSON_DEPTH {
                     return Err(format!(
                         "the JSON nests deeper than {MAX_JSON_DEPTH} levels"
@@ -511,7 +576,7 @@ pub fn tapdata_hash(data: &[u8]) -> sha256::Hash {
 pub fn script_num(v: u64) -> Vec<u8> {
     match v {
         0 => vec![0x00],
-        1..=16 => vec![0x50 + u8::try_from(v).expect("at most 16")],
+        1..=16 => vec![0x50u8.saturating_add(u8::try_from(v).unwrap_or(0))],
         _ => {
             let mut bytes = v.to_le_bytes().to_vec();
             while bytes.last() == Some(&0) {
@@ -520,7 +585,7 @@ pub fn script_num(v: u64) -> Vec<u8> {
             if bytes.last().is_some_and(|b| b & 0x80 != 0) {
                 bytes.push(0);
             }
-            let mut out = vec![u8::try_from(bytes.len()).expect("at most 9")];
+            let mut out = vec![u8::try_from(bytes.len()).unwrap_or(9)];
             out.extend(bytes);
             out
         }
@@ -631,21 +696,45 @@ fn printable(s: &str) -> bool {
 /// # Errors
 /// Names where.
 pub fn printable_value(v: &Value, at: &str) -> Result<(), String> {
-    match v {
-        Value::String(s) if !printable(s) => Err(format!("{at}: a template is printable ASCII")),
-        Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .try_for_each(|(i, x)| printable_value(x, &format!("{at}[{i}]"))),
-        Value::Object(map) => map.iter().try_for_each(|(k, x)| {
-            if printable(k) {
-                printable_value(x, &format!("{at}.{k}"))
-            } else {
-                Err(format!("{at}: a template is printable ASCII"))
+    // A walk without recursion, charged per value and per byte of text; the
+    // path is written only for the refusal.
+    let mut stack: Vec<(&Value, Option<usize>, usize)> = vec![(v, None, 0)];
+    let mut trail: Vec<PathPart> = Vec::new();
+    while let Some((x, part, depth)) = stack.pop() {
+        crate::budget::charge(1)?;
+        trail.truncate(depth);
+        if let Some(p) = part {
+            trail.push(PathPart(p));
+        }
+        match x {
+            Value::String(s) => {
+                crate::budget::charge_len(s.len())?;
+                if !printable(s) {
+                    let path = path_text(v, at, &trail);
+                    return Err(format!("{path}: a template is printable ASCII"));
+                }
             }
-        }),
-        _ => Ok(()),
+            Value::Array(items) => {
+                for (i, y) in items.iter().enumerate().rev() {
+                    stack.push((y, Some(i), trail.len()));
+                }
+            }
+            Value::Object(map) => {
+                for (k, _) in map {
+                    crate::budget::charge_len(k.len())?;
+                    if !printable(k) {
+                        let path = path_text(v, at, &trail);
+                        return Err(format!("{path}: a template is printable ASCII"));
+                    }
+                }
+                for (i, y) in map.values().enumerate().collect::<Vec<_>>().into_iter().rev() {
+                    stack.push((y, Some(i), trail.len()));
+                }
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 fn bad_name(s: &str) -> bool {
@@ -653,6 +742,18 @@ fn bad_name(s: &str) -> bool {
 }
 
 impl Model {
+    /// Every parameter and slot by name, built once per call that looks them
+    /// up, and charged by their number.
+    fn field_map(&self) -> Result<BTreeMap<&str, (&Param, bool)>, String> {
+        crate::budget::charge_len(self.params.len().saturating_add(self.slots.len()))?;
+        Ok(self
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), (p, false)))
+            .chain(self.slots.iter().map(|p| (p.name.as_str(), (p, true))))
+            .collect())
+    }
+
     fn field(&self, name: &str) -> Option<(&Param, bool)> {
         self.params
             .iter()
@@ -672,6 +773,7 @@ impl Model {
     /// The first rule the model breaks.
     #[allow(clippy::too_many_lines)]
     pub fn check(&self) -> Result<(), String> {
+        let fields = self.field_map()?;
         let key = unhex_exact(&self.internal_key, 32).map_err(|e| format!("internal_key: {e}"))?;
         XOnlyPublicKey::from_slice(&key).map_err(|_| "internal_key: not a point".to_string())?;
         let nums = self.internal_key == NUMS_KEY;
@@ -689,6 +791,7 @@ impl Model {
                 ))
             }
             (Some(name), false) => {
+                crate::budget::charge_len(self.paths.len())?;
                 if !self.paths.iter().any(|p| &p.name == name) {
                     return Err(format!(
                         "key_path {name} is not one of the template's paths"
@@ -704,6 +807,7 @@ impl Model {
             .map(|p| (p, "parameter"))
             .chain(self.slots.iter().map(|p| (p, "slot")))
         {
+            crate::budget::charge_len(p.name.len().saturating_add(1))?;
             if bad_name(&p.name) {
                 return Err(format!(
                     "{kind} name {:?} is empty or not printable",
@@ -731,7 +835,8 @@ impl Model {
         let mut used = BTreeSet::new();
         let mut spendable = BTreeSet::new();
         for (leaf, depth) in self.tree.leaves() {
-            let name = leaf.name().expect("a leaf");
+            crate::budget::charge(1)?;
+            let name = leaf.name().unwrap_or("");
             if depth > MAX_TREE_DEPTH {
                 return Err(format!(
                     "leaf {name} is at depth {depth}, deeper than {MAX_TREE_DEPTH}"
@@ -749,7 +854,8 @@ impl Model {
                         return Err(format!("data leaf {name} commits to nothing"));
                     }
                     for v in values {
-                        if self.field(v).is_none() {
+                        crate::budget::charge(1)?;
+                        if !fields.contains_key(v.as_str()) {
                             return Err(format!("data leaf {name}: {v} is no parameter or slot"));
                         }
                         used.insert(v.as_str());
@@ -761,10 +867,11 @@ impl Model {
                         return Err(format!("tapscript leaf {name} is empty"));
                     }
                     for item in items {
+                        crate::budget::charge(1)?;
                         let (ScriptItem::Push(p) | ScriptItem::Num(p)) = item else {
                             continue;
                         };
-                        let Some((param, is_slot)) = self.field(p) else {
+                        let Some((param, is_slot)) = fields.get(p.as_str()).copied() else {
                             return Err(format!("tapscript leaf {name}: {p} is no parameter"));
                         };
                         if is_slot {
@@ -772,7 +879,8 @@ impl Model {
                                 "tapscript leaf {name}: {p} is a slot; a script holds parameters only"
                             ));
                         }
-                        let width = type_width(&param.ty).expect("checked above");
+                        let width = type_width(&param.ty)
+                            .ok_or_else(|| format!("tapscript leaf {name}: {p}: type {} is not allowed", param.ty))?;
                         if matches!(item, ScriptItem::Push(_)) && width < 2 {
                             return Err(format!(
                                 "tapscript leaf {name}: push {p} is one byte; use num"
@@ -790,6 +898,7 @@ impl Model {
                     spendable.insert(name);
                     let mut witness_names = BTreeSet::new();
                     for w in &program.witness {
+                        crate::budget::charge(1)?;
                         if bad_name(&w.name) || !witness_names.insert(w.name.as_str()) {
                             return Err(format!(
                                 "leaf {name}: witness {:?} is empty, not printable or named twice",
@@ -808,10 +917,11 @@ impl Model {
                     unhex_exact(&program.source_sha256, 32)
                         .map_err(|e| format!("leaf {name}: source_sha256: {e}"))?;
                 }
-                Node::Branch(..) => unreachable!("leaves only"),
+                Node::Branch(..) => return Err("a branch is not a leaf".into()),
             }
         }
         for p in self.params.iter().chain(&self.slots) {
+            crate::budget::charge(1)?;
             if !used.contains(p.name.as_str()) {
                 return Err(format!(
                     "{} is in no leaf, so it does not change the output",
@@ -826,6 +936,7 @@ impl Model {
         let mut path_names = BTreeSet::new();
         let mut covered = BTreeSet::new();
         for p in &self.paths {
+            crate::budget::charge(1)?;
             if bad_name(&p.name) || !path_names.insert(p.name.as_str()) {
                 return Err(format!(
                     "path name {:?} is empty, not printable or used twice",
@@ -889,6 +1000,7 @@ impl Model {
     }
 
     fn bytes_of(&self, name: &str, values: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+        crate::budget::charge_len(self.params.len().saturating_add(self.slots.len()))?;
         let (p, _) = self
             .field(name)
             .ok_or_else(|| format!("{name} is unknown"))?;
@@ -912,8 +1024,12 @@ impl Model {
     ) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
         for item in items {
+            crate::budget::charge(1)?;
             match item {
-                ScriptItem::Bytes(b) => out.extend_from_slice(b),
+                ScriptItem::Bytes(b) => {
+                    crate::budget::charge_len(b.len())?;
+                    out.extend_from_slice(b);
+                }
                 ScriptItem::Push(p) => {
                     let b = self.bytes_of(p, values)?;
                     out.push(u8::try_from(b.len()).map_err(|e| e.to_string())?);
@@ -957,6 +1073,7 @@ impl Model {
         params: &BTreeMap<String, String>,
         slots: &BTreeMap<String, String>,
     ) -> Result<TreeDerived, String> {
+        crate::budget::charge_len(self.params.len().saturating_add(self.slots.len()).saturating_add(params.len()).saturating_add(slots.len()))?;
         let want: BTreeSet<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
         let got: BTreeSet<&str> = params.keys().map(String::as_str).collect();
         if want != got {
@@ -978,12 +1095,15 @@ impl Model {
         let mut scripts: Vec<(String, Script, LeafVersion)> = Vec::new();
         let mut leaves = BTreeMap::new();
         for (leaf, depth) in self.tree.leaves() {
+            // The builder merges a leaf up the tree: as many steps as its depth.
+            crate::budget::charge_len(depth.saturating_add(1))?;
             match leaf {
                 Node::Data {
                     name,
                     values: names,
                 } => {
                     let bytes = self.data(names, &values)?;
+                    crate::budget::charge_len(bytes.len().saturating_mul(2))?;
                     let h = tapdata_hash(&bytes);
                     builder = builder.add_hidden(depth, h).map_err(|e| e.to_string())?;
                     leaves.insert(
@@ -1009,21 +1129,22 @@ impl Model {
                     let version =
                         LeafVersion::from_u8(LEAF_VERSION_TAPSCRIPT).map_err(|e| e.to_string())?;
                     let script = Script::from(self.script(items, &values)?);
+                    crate::budget::charge_len(script.len())?;
                     builder = builder
                         .add_leaf_with_ver(depth, script.clone(), version)
                         .map_err(|e| e.to_string())?;
                     scripts.push((name.clone(), script, version));
                 }
-                Node::Branch(..) => unreachable!("leaves only"),
+                Node::Branch(..) => return Err("a branch is not a leaf".into()),
             }
         }
-        for (i, (a, sa, va)) in scripts.iter().enumerate() {
-            if let Some((b, ..)) = scripts[i + 1..]
-                .iter()
-                .find(|(_, sb, vb)| sb == sa && vb == va)
-            {
+        // Two leaves of one script at one version: found with a map, once per leaf.
+        let mut first: BTreeMap<(&[u8], u8), &str> = BTreeMap::new();
+        for (a, sa, va) in &scripts {
+            crate::budget::charge_len(sa.len().saturating_add(1))?;
+            if let Some(b) = first.insert((sa.as_bytes(), va.as_u8()), a.as_str()) {
                 return Err(format!(
-                    "leaves {a} and {b} are one script at one leaf version, so no control block \
+                    "leaves {b} and {a} are one script at one leaf version, so no control block \
                      tells them apart"
                 ));
             }
@@ -1033,6 +1154,8 @@ impl Model {
             .finalize(&secp, internal)
             .map_err(|e| format!("the tree is incomplete: {e}"))?;
         for (name, script, version) in scripts {
+            // A control block holds the leaf's path: at most 128 levels of 32 bytes.
+            crate::budget::charge_len(script.len().saturating_add(33 + 32 * 128))?;
             let cb = info
                 .control_block(&(script.clone(), version))
                 .ok_or("a leaf is missing from its tree")?;
@@ -1064,6 +1187,7 @@ impl Model {
 ///
 /// # Errors
 /// When the node is not a branch of exactly two nodes or a leaf of exactly one kind.
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects, clippy::expect_used, clippy::unwrap_used)] // versions 1 and 2 only
 pub fn parse_node(v: &Value, depth: usize, at: &str) -> Result<Node, String> {
     const KINDS: [&str; 3] = ["simplicity", "tapscript", "data"];
     if depth > MAX_TREE_DEPTH {
@@ -1288,6 +1412,7 @@ impl Descriptor {
     ///
     /// # Errors
     /// When the descriptor is not version 1, or its program does not compile.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects, clippy::expect_used, clippy::unwrap_used)] // versions 1 and 2 only
     pub fn as_v2(&self, dir: &Path) -> Result<Value, String> {
         let t = self.typed()?;
         let program = compile_leaf_source(dir, &t.program.source)?;
@@ -1434,6 +1559,7 @@ impl Descriptor {
     ///
     /// # Errors
     /// When the parameters are wrong or a key is invalid.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects, clippy::expect_used, clippy::unwrap_used)] // versions 1 and 2 only
     pub fn derive(&self, params: &BTreeMap<String, String>) -> Result<Derived, String> {
         let param_bytes = self.param_bytes(params)?;
         let x = self.model()?.derive(params, &BTreeMap::new())?;
@@ -1512,6 +1638,7 @@ pub fn max_cost_wu(program: &simplicityhl::CompiledProgram) -> Result<u64, Strin
     Ok(milli.div_ceil(1000))
 }
 
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects, clippy::expect_used, clippy::unwrap_used)] // versions 1 and 2 only
 fn check_simplicity_leaf(
     read: &mut dyn FnMut(&str) -> Result<String, String>,
     p: &SimplicityLeaf,
@@ -1764,24 +1891,50 @@ impl VectorsV2 {
 /// # Errors
 /// When the text is not lowercase hex, or not of that width.
 pub fn unhex_exact(s: &str, width: usize) -> Result<Vec<u8>, String> {
-    let b = unhex(s)?;
-    if b.len() != width {
-        return Err(format!("{} bytes where {width} are needed", b.len()));
+    // The text is checked as hex, then its width, and only then decoded.
+    check_hex(s)?;
+    if s.len() / 2 != width {
+        return Err(format!("{} bytes where {width} are needed", s.len() / 2));
     }
-    Ok(b)
+    unhex(s)
 }
 
-fn unhex(s: &str) -> Result<Vec<u8>, String> {
-    if s.len() % 2 != 0
+/// Lowercase hex of any width, charged by its length.
+///
+/// # Errors
+/// When the text is not lowercase hex.
+pub fn unhex_any(s: &str) -> Result<Vec<u8>, String> {
+    check_hex(s)?;
+    unhex(s)
+}
+
+fn check_hex(s: &str) -> Result<(), String> {
+    crate::budget::charge_len(s.len())?;
+    if !s.len().is_multiple_of(2)
         || !s
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     {
-        return Err(format!("not lowercase hex: {s}"));
+        return Err("not lowercase hex".to_string());
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| e.to_string()))
+    Ok(())
+}
+
+fn unhex(s: &str) -> Result<Vec<u8>, String> {
+    check_hex(s)?;
+    let digit = |c: u8| -> Result<u8, String> {
+        match c {
+            b'0'..=b'9' => Ok(c.wrapping_sub(b'0')),
+            b'a'..=b'f' => Ok(c.wrapping_sub(b'a').wrapping_add(10)),
+            _ => Err("not lowercase hex".to_string()),
+        }
+    };
+    s.as_bytes()
+        .chunks(2)
+        .map(|pair| match pair {
+            [h, l] => Ok((digit(*h)? << 4) | digit(*l)?),
+            _ => Err("not lowercase hex".to_string()),
+        })
         .collect()
 }
 

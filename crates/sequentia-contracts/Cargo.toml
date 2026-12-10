@@ -22,3 +22,8 @@ elements = { version = "0.25.3", optional = true }
 
 [features]
 sequentia-tx = ["dep:elements", "elements/sequentia"]
+
+# The hostile vectors in a wasm module, run by examples/hostile_wasm.mjs.
+[[example]]
+name = "hostile_wasm"
+crate-type = ["cdylib"]

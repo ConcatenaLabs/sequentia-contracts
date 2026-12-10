@@ -2,11 +2,15 @@
 
 package sequentiaaddress
 
-// The hostile vectors (docs/descriptor-vectors/hostile.json): inputs built to
-// make a reader's work outgrow what it was given. Each case runs in a child
-// process of this test binary, under the shell's `ulimit -v` (the file's
-// memory limit) and killed at its time limit, so that a blow-up is a failed
-// test and not a stuck or killed run.
+// The hostile vectors (docs/descriptor-vectors/hostile.json): inputs at each
+// stated limit and one past it, and the combinations of limits that cost a
+// reading most. Each case runs in a child process of this test binary, under
+// the shell's `ulimit -v` (the file's memory limit) and killed at its time
+// limit, so that a blow-up is a failed test and not a stuck or killed run.
+// Each case's steps and the deepest its gauge stood are pinned in
+// hostile_counts.json beside this file: a charge or a gauge entry taken out of
+// the reader changes a count, and fails the test. HOSTILE_RECORD=1 rewrites
+// the file after a change meant to move them.
 
 import (
 	"bytes"
@@ -20,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,22 +52,38 @@ func hostileAnswer(kind string, c map[string]any) map[string]any {
 		if err != nil {
 			return refused(err)
 		}
-		return map[string]any{"leaves": leafCount(ty)}
+		return map[string]any{"leaves": leafCount(newReading(), ty)}
 	case "programs":
 		b, _ := base64.StdEncoding.DecodeString(c["program"].(string))
-		nodes, err := decodeProgram(b, nil)
+		bg := newReading()
+		defer bg.finish()
+		var out map[string]any
+		err := func() (err error) {
+			defer guard(&err)
+			nodes, err := decodeProgramB(bg, b, false)
+			if err != nil {
+				return err
+			}
+			cp, err := costProgramB(bg, nodes)
+			if err != nil {
+				return err
+			}
+			briefs := []any{}
+			for _, n := range witnessNodeList(nodes) {
+				briefs = append(briefs, structureBrief(bg, n.target))
+			}
+			out = map[string]any{"cmr": programRoot(nodes), "cost_milli": costMilli(bg, cp), "witness_nodes": briefs}
+			return nil
+		}()
 		if err != nil {
 			return refused(err)
 		}
-		cp, err := costProgram(nodes)
-		if err != nil {
+		return out
+	case "files":
+		if _, err := ParseDescriptor([]byte(c["text"].(string))); err != nil {
 			return refused(err)
 		}
-		briefs := []any{}
-		for _, n := range witnessNodeList(nodes) {
-			briefs = append(briefs, structureBrief(n.target))
-		}
-		return map[string]any{"cmr": programRoot(nodes), "cost_milli": costMilli(cp), "witness_nodes": briefs}
+		return map[string]any{"read": true}
 	case "descriptors", "spends":
 		raw, _ := json.Marshal(c["descriptor"])
 		d, err := ParseDescriptor(raw)
@@ -96,11 +117,13 @@ func hostileAnswer(kind string, c map[string]any) map[string]any {
 		}
 		return map[string]any{"cost_milli": cost}
 	case "words":
-		w := internType('+', unitType, unitType)
+		bg := newReading()
+		defer bg.finish()
+		w := bg.ty('+', unitType, unitType)
 		for i := 0; i < int(c["log"].(float64)); i++ {
-			w = internType('*', w, w)
+			w = bg.ty('*', w, w)
 		}
-		return map[string]any{"brief": structureBrief(w)}
+		return map[string]any{"brief": structureBrief(bg, w)}
 	}
 	panic("no kind " + kind)
 }
@@ -125,7 +148,8 @@ func hostileAgrees(got, want map[string]any) bool {
 }
 
 // TestHostileCase is run by TestHostileVectors in a child process: it answers
-// the case HOSTILE_CASE names ("kind index") on one line.
+// the case HOSTILE_CASE names ("kind index") on one line, and its counts on
+// another.
 func TestHostileCase(t *testing.T) {
 	which := os.Getenv("HOSTILE_CASE")
 	if which == "" {
@@ -134,25 +158,16 @@ func TestHostileCase(t *testing.T) {
 	kind, i, _ := strings.Cut(which, " ")
 	n, _ := strconv.Atoi(i)
 	c := hostileVectors(t)[kind].([]any)[n].(map[string]any)
-	for _, off := range strings.Split(os.Getenv("HOSTILE_OFF"), ",") {
-		if off != "" {
-			limitsOff[off] = true
-		}
-	}
 	out, _ := json.Marshal(hostileAnswer(kind, c))
 	fmt.Printf("HOSTILE-ANSWER %s\n", out)
-	fmt.Printf("HOSTILE-STEPS %d\n", mostSteps.Load())
+	fmt.Printf("HOSTILE-COUNTS %d %d\n", mostSteps.Load(), deepestWritten.Load())
 }
 
-// hostileRun answers a case in a child process under the file's limits, with
-// one stated limit switched off when off is set: the answer and the most
-// steps its readings took, or nil when it gave none.
-func hostileRun(t *testing.T, v map[string]any, kind string, i int, off string) (map[string]any, int, string) {
+// hostileRun answers a case in a child process under the file's limits: the
+// answer and its counts, or nil and why it gave none.
+func hostileRun(t *testing.T, v map[string]any, kind string, i int) (map[string]any, []int, string) {
 	limits := v["limits"].(map[string]any)
 	secs := time.Duration(limits["seconds"].(float64)) * time.Second
-	if off != "" {
-		secs = hostileOffSeconds
-	}
 	kib := int(limits["memory_mb"].(float64)) * 1024
 	exe, err := os.Executable()
 	if err != nil {
@@ -162,77 +177,44 @@ func hostileRun(t *testing.T, v map[string]any, kind string, i int, off string) 
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c",
 		fmt.Sprintf("ulimit -v %d && exec \"$0\" -test.run='^TestHostileCase$'", kib), exe)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("HOSTILE_CASE=%s %d", kind, i), "HOSTILE_OFF="+off)
+	cmd.Env = append(os.Environ(), fmt.Sprintf("HOSTILE_CASE=%s %d", kind, i))
 	out, err := cmd.Output()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, 0, fmt.Sprintf("no answer within %s", secs)
+		return nil, nil, fmt.Sprintf("no answer within %s", secs)
 	}
 	var got map[string]any
-	steps := 0
+	var counts []int
 	for _, line := range strings.Split(string(out), "\n") {
 		if rest, ok := strings.CutPrefix(line, "HOSTILE-ANSWER "); ok {
 			_ = json.Unmarshal([]byte(rest), &got)
 		}
-		if rest, ok := strings.CutPrefix(line, "HOSTILE-STEPS "); ok {
-			steps, _ = strconv.Atoi(rest)
+		if rest, ok := strings.CutPrefix(line, "HOSTILE-COUNTS "); ok {
+			for _, f := range strings.Fields(rest) {
+				n, _ := strconv.Atoi(f)
+				counts = append(counts, n)
+			}
 		}
 	}
 	if got == nil {
-		return nil, 0, fmt.Sprintf("no answer (%v): over %d MB?", err, kib/1024)
+		return nil, nil, fmt.Sprintf("no answer (%v): over %d MB?", err, kib/1024)
 	}
-	return got, steps, ""
+	return got, counts, ""
 }
 
-// hostileOffSeconds is the time a case run with a stated limit off is given:
-// the step budget stops a runaway only after as many steps as four of the
-// largest honest readings take.
-const hostileOffSeconds = 120 * time.Second
-
-// hostileHeld is what stops each limit's vector in this reader when the
-// limit is off: the step budget, the depth gauge, or nothing at all ("": it
-// is read in bounded time, nothing growing with what the limit bounds). A
-// case whose reading is bounded by its witness bits may also be read whole
-// with leaves and nodes off; the child process's limits are the bound.
-var hostileHeld = map[string]string{
-	"leaves,nodes": "steps, over the limit of",
-	"nodes":  "steps, over the limit of",
-	"levels": "levels, over the limit of 64",
-	"depth":  "",
-	"width":  "",
-}
-
-func TestEachLimitSwitchedOffIsHeld(t *testing.T) {
-	v := hostileVectors(t)
-	for _, kind := range []string{"types", "programs", "spends"} {
-		for i, ci := range v[kind].([]any) {
-			c := ci.(map[string]any)
-			off, ok := c["limit"].(string)
-			if !ok {
-				continue
-			}
-			got, _, fail := hostileRun(t, v, kind, i, off)
-			if got == nil {
-				t.Errorf("%s %v (%s off): %s", kind, c["name"], off, fail)
-				continue
-			}
-			msg := fmt.Sprint(got["refused"], got["fails"])
-			_, read := got["leaf"]
-			read = read && off == "leaves,nodes"
-			if held := hostileHeld[off]; held != "" && !read && !strings.Contains(msg, held) {
-				t.Errorf("%s %v (%s off): %v", kind, c["name"], off, got)
-			}
-			t.Logf("%s off, %v: %v", off, c["name"], got)
-		}
-	}
-}
+var hostileKinds = []string{"types", "programs", "descriptors", "files", "spends", "pruned", "words"}
 
 func TestHostileVectors(t *testing.T) {
 	v := hostileVectors(t)
-	most := 0
-	for _, kind := range []string{"types", "programs", "descriptors", "spends", "pruned", "words"} {
+	counts := map[string][]int{}
+	most, mostName := 0, ""
+	for _, kind := range hostileKinds {
 		for i, ci := range v[kind].([]any) {
 			c := ci.(map[string]any)
-			name := fmt.Sprintf("%s %v", kind, c["name"])
+			label := c["name"]
+			if label == nil {
+				label = fmt.Sprintf("log %v", c["log"])
+			}
+			name := fmt.Sprintf("%s: %v", kind, label)
 			want, _ := c["answer"].(map[string]any)
 			switch kind {
 			case "types":
@@ -244,7 +226,7 @@ func TestHostileVectors(t *testing.T) {
 			case "words":
 				want = map[string]any{"brief": c["brief"]}
 			}
-			got, steps, fail := hostileRun(t, v, kind, i, "")
+			got, n, fail := hostileRun(t, v, kind, i)
 			if got == nil {
 				t.Errorf("%s: %s", name, fail)
 				continue
@@ -252,13 +234,38 @@ func TestHostileVectors(t *testing.T) {
 			if !hostileAgrees(got, want) {
 				t.Errorf("%s: %v, not %v", name, got, want)
 			}
-			if !strings.Contains(fmt.Sprint(want["refused"], want["fails"]), "over the limit") && steps > most {
-				most = steps
+			if a, _ := json.Marshal(got); strings.Contains(string(a), "steps, over the limit of") {
+				t.Errorf("%s: refused by the allowance, which only a stated limit should do", name)
+			}
+			counts[name] = n
+			if n[0] > most {
+				most, mostName = n[0], name
 			}
 		}
 	}
-	t.Logf("most steps of a vector within the stated limits: %d; budget %d", most, stepBudget)
-	if 4*most > stepBudget {
-		t.Errorf("a vector within the limits takes %d steps, more than a quarter of the budget", most)
+	t.Logf("most steps of any case: %d (%s); allowance %d", most, mostName, allowance)
+	if 2*most > allowance {
+		t.Errorf("a case takes %d steps, more than half the allowance", most)
+	}
+	path := "hostile_counts.json"
+	if os.Getenv("HOSTILE_RECORD") != "" {
+		out, _ := json.MarshalIndent(counts, "", "  ")
+		if err := os.WriteFile(path, append(out, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pinned map[string][]int
+	if err := json.Unmarshal(raw, &pinned); err != nil {
+		t.Fatal(err)
+	}
+	for name, n := range counts {
+		if !reflect.DeepEqual(pinned[name], n) {
+			t.Errorf("counts moved: %s: %v, pinned %v", name, n, pinned[name])
+		}
 	}
 }

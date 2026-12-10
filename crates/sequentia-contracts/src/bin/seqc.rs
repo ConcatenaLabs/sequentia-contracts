@@ -604,7 +604,7 @@ fn regenerate_v3(
     v: &sequentia_contracts::descriptor::VectorsV2,
 ) -> Result<sequentia_contracts::descriptor::VectorsV2, String> {
     use sequentia_contracts::descriptor::{TreeVector, VectorsV2, VECTORS_V2};
-    let model = d.model();
+    let model = d.model()?;
     let mut addresses = Vec::new();
     for a in &v.addresses {
         let x = model.derive(&a.params, &a.slots)?;

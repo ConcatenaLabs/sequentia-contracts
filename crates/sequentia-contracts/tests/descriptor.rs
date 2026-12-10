@@ -211,7 +211,7 @@ fn every_refusal_is_made_for_its_reason() {
         {
             let owned = text.clone();
             within(10, name, move || {
-                sequentia_contracts::descriptor3::Descriptor3::parse(&owned).map(|d| d.model())
+                sequentia_contracts::descriptor3::Descriptor3::parse(&owned).and_then(|d| d.model())
             })
         } else {
             Descriptor::parse(&text)

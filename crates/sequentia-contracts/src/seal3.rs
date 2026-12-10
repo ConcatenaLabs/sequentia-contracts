@@ -196,12 +196,12 @@ pub fn seal_value(
                         return Err(format!("leaf {name}: witness {wname}'s nodes have two types"));
                     }
                     let ty = crate::descriptor3::parse_type(&written)?;
-                    let narrowed = crate::descriptor3::narrow_type(&ty, first).ok_or_else(|| {
-                        format!(
+                    let Some(narrowed) = crate::descriptor3::narrow_type(&ty, first)? else {
+                        return Err(format!(
                             "leaf {name}: witness {wname}: no type of the grammar has the type the program gives it, {}",
-                            crate::descriptor3::structure_brief(first)
-                        )
-                    })?;
+                            crate::descriptor3::structure_brief(first)?
+                        ));
+                    };
                     w["type"] = narrowed.to_string().into();
                 }
             }

@@ -169,7 +169,7 @@ type refusal struct {
 
 func applyEdit(t *testing.T, doc any, raw json.RawMessage) {
 	t.Helper()
-	opAny, err := decodeNumbers(raw)
+	opAny, err := decodeNumbers(newReading(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func refusalText(t *testing.T, c refusal) []byte {
 		}
 		return []byte(text)
 	}
-	doc, err := decodeNumbers(raw)
+	doc, err := decodeNumbers(newReading(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func oneKey(t *testing.T) []byte {
 
 // resealed edits the one-key template and recomputes its hash.
 func resealed(t *testing.T, edit func(map[string]any)) []byte {
-	v, err := decodeNumbers(oneKey(t))
+	v, err := decodeNumbers(newReading(), oneKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

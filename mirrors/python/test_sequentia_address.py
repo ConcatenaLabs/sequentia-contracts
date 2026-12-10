@@ -139,87 +139,60 @@ class Hostile(unittest.TestCase):
     """docs/descriptor-vectors/hostile.json: each case is answered by
     run_hostile.py in a child process whose address space is limited to the
     file's memory limit (RLIMIT_AS) and which is killed at its time limit, so
-    that a blow-up is a failed test and not a stuck or killed run."""
+    that a blow-up is a failed test and not a stuck or killed run. Each case's
+    steps and the deepest its gauges stood are pinned in hostile_counts.json
+    beside this file: a charge or a gauge entry taken out of the reader
+    changes a count, and fails this test. HOSTILE_RECORD=1 rewrites the file
+    after a change meant to move them."""
 
-    def run_case(self, kind, i, off=None):
+    def run_case(self, kind, i):
         """A case answered in a child process under the file's limits: the
-        answer, and the most steps its readings took. A case names its own
-        seconds for a reader whose code is not optimized, as this one is not
-        (seconds_unoptimized), where it is one of the largest honest
-        readings; a case run with a limit off has OFF_SECONDS."""
+        answer, and its counts."""
         import resource
         import subprocess
         import run_hostile
         v = json.load(open(run_hostile.VECTORS))
         secs, mb = v["limits"]["seconds"], v["limits"]["memory_mb"]
-        secs = OFF_SECONDS if off else v[kind][i].get("seconds_unoptimized", secs)
 
         def limit():
             resource.setrlimit(resource.RLIMIT_AS, (mb << 20, mb << 20))
         runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_hostile.py")
         try:
-            r = subprocess.run([sys.executable, runner, kind, str(i)] + ([off] if off else []),
+            r = subprocess.run([sys.executable, runner, kind, str(i)],
                                capture_output=True, text=True, timeout=secs, preexec_fn=limit)
         except subprocess.TimeoutExpired:
             self.fail("%s %d: no answer within %d s" % (kind, i, secs))
         answers = [x for x in r.stdout.splitlines() if x.startswith("HOSTILE-ANSWER ")]
-        steps = [x for x in r.stdout.splitlines() if x.startswith("HOSTILE-STEPS ")]
+        counts = [x for x in r.stdout.splitlines() if x.startswith("HOSTILE-COUNTS ")]
         self.assertTrue(answers, "%s %d: no answer (exit %d): over %d MB? %s" % (kind, i, r.returncode, mb, r.stderr[-300:]))
-        return json.loads(answers[0][len("HOSTILE-ANSWER "):]), int(steps[0].split()[1])
+        return json.loads(answers[0][len("HOSTILE-ANSWER "):]), [int(x) for x in counts[0].split()[1:]]
 
     def test_every_hostile_vector_is_answered_within_its_limits(self):
         import run_hostile
         v = json.load(open(run_hostile.VECTORS))
-        most = 0
-        for kind in ("types", "programs", "descriptors", "spends", "pruned", "words"):
+        counts, most = {}, (0, "")
+        for kind in run_hostile.KINDS:
             for i, c in enumerate(v[kind]):
-                with self.subTest(kind=kind, case=c.get("name", c.get("log"))):
-                    got, steps = self.run_case(kind, i)
+                key = "%s: %s" % (kind, c.get("name", "log %s" % c.get("log")))
+                with self.subTest(case=key):
+                    got, n = self.run_case(kind, i)
                     want = run_hostile.expected(kind, c)
-                    self.assertTrue(run_hostile.agrees(got, want), got)
-                    if not run_hostile.over_a_limit(want):
-                        most = max(most, steps)
-        print("\nmost steps of a vector within the stated limits: %d; budget %d" % (most, ss.STEP_BUDGET))
-        self.assertLessEqual(4 * most, ss.STEP_BUDGET)
-
-    def test_each_limit_switched_off_is_held_by_the_budget_or_the_gauge(self):
-        """With one stated limit switched off, its vector is still answered
-        in bounded time and memory: refused by the step budget or the depth
-        gauge, or read, nothing in this reader growing past them."""
-        import run_hostile
-        v = json.load(open(run_hostile.VECTORS))
-        for kind in ("types", "programs", "spends"):
-            for i, c in enumerate(v[kind]):
-                if "limit" not in c:
-                    continue
-                with self.subTest(kind=kind, case=c["name"], off=c["limit"]):
-                    got, steps = self.run_case(kind, i, c["limit"])
-                    held = HELD[c["limit"]]
-                    if held:
-                        message = got.get("refused", "") + got.get("fails", "")
-                        self.assertTrue(held in message or (c["limit"] in READ_OR_HELD and "leaf" in got), got)
-                    print("\n%s off, %s: %s" % (c["limit"], c["name"], json.dumps(got)[:160]))
-
-
-# The seconds a case run with a stated limit off is given in this reader:
-# the step budget stops a runaway only after as many steps as four of the
-# largest honest readings take.
-OFF_SECONDS = 300
-
-# What stops each limit's vector in this reader when the limit is off: the
-# step budget, the depth gauge, or nothing at all (None: it is read in
-# bounded time, nothing growing with what the limit bounds).
-# A case whose reading is bounded by its witness bits may also be read
-# whole with these limits off; the time and memory of the child process
-# are the bound.
-READ_OR_HELD = ("leaves,nodes",)
-HELD = {
-    "leaves,nodes": "steps, over the limit of",
-    "nodes": "steps, over the limit of",
-    "levels": "levels, over the limit of 64",
-    "depth": None,
-    "width": None,
-}
+                    self.assertTrue(run_hostile.agrees(got, want), "%s, not %s" % (got, want))
+                    self.assertNotIn("steps, over the limit of", json.dumps(got),
+                                     "refused by the allowance, which only a stated limit should do")
+                    counts[key] = n
+                    most = max(most, (n[0], key))
+        print("\nmost steps of any case: %d (%s); allowance %d" % (most[0], most[1], ss.ALLOWANCE))
+        self.assertLessEqual(2 * most[0], ss.ALLOWANCE)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hostile_counts.json")
+        if os.environ.get("HOSTILE_RECORD"):
+            with open(path, "w") as f:
+                json.dump(counts, f, indent=2, sort_keys=True)
+                f.write("\n")
+            return
+        pinned = json.load(open(path))
+        moved = ["%s: %s, pinned %s" % (k, n, pinned.get(k)) for k, n in sorted(counts.items()) if pinned.get(k) != n]
+        self.assertFalse(moved, "counts moved:\n" + "\n".join(moved))
 
 
 class Sha256Compression(unittest.TestCase):
@@ -330,7 +303,7 @@ class Version3(unittest.TestCase):
             with self.subTest(bad):
                 with self.assertRaises(ValueError) as e:
                     within(5, lambda: sa.parse_type(bad))
-                self.assertIn("over the limit of 65536", str(e.exception))
+                self.assertIn("over the limit of 512", str(e.exception))
         for c in v["refused_values"]:
             with self.subTest(c):
                 self.assertRaises(ValueError, sa.value_bits, sa.parse_type(c["type"]), c["json"])

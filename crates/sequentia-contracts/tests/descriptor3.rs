@@ -79,7 +79,7 @@ fn every_re_seal_is_read_and_keeps_its_version_2_outputs() {
         let v3 = VectorsV2::load(&dir.join("vectors.v3.json")).unwrap();
         let old = load(&format!("templates/{t}/vectors.json"));
         assert_eq!(v3.template_hash, d.template_hash, "{t}");
-        let model = d.model();
+        let model = d.model().unwrap();
         for (case, before) in v3.addresses.iter().zip(old["addresses"].as_array().unwrap()) {
             let x = model.derive(&case.params, &case.slots).unwrap();
             assert_eq!(x.leaves, case.leaves, "{t}");
@@ -127,10 +127,10 @@ fn types_and_values() {
         let t = c["type"].as_str().unwrap();
         let owned = t.to_string();
         let ty = within(5, t, move || parse_type(&owned)).unwrap();
-        assert_eq!(leaf_count(&ty), c["leaves"].as_u64().unwrap(), "{t}");
+        assert_eq!(leaf_count(&ty).unwrap(), c["leaves"].as_u64().unwrap(), "{t}");
         assert_eq!(ty.to_string(), t);
-        let s = structure(&ty);
-        assert_eq!(structure_text(&s), c["structure"].as_str().unwrap(), "{t}");
+        let s = structure(&ty).unwrap();
+        assert_eq!(structure_text(&s).unwrap(), c["structure"].as_str().unwrap(), "{t}");
         assert_eq!(s.bit_width() as u64, c["bit_width"].as_u64().unwrap(), "{t}");
         for x in c["values"].as_array().unwrap() {
             let bits = value_bits(&ty, &x["json"]).unwrap();
@@ -147,7 +147,7 @@ fn types_and_values() {
     for t in v["over_limit"].as_array().unwrap() {
         let owned = t.as_str().unwrap().to_string();
         let err = within(5, t.as_str().unwrap(), move || parse_type(&owned)).expect_err("read");
-        assert!(err.contains("over the limit of 65536"), "{t}: {err}");
+        assert!(err.contains("over the limit of 512"), "{t}: {err}");
     }
     for c in v["refused_values"].as_array().unwrap() {
         let ty = parse_type(c["type"].as_str().unwrap()).unwrap();
@@ -164,7 +164,7 @@ fn programs() {
         let name = p["name"].as_str().unwrap();
         let read = within(5, name, move || {
             read_program(&bytes).map(|f| {
-                let types: Vec<String> = f.witness_types.iter().map(|t| structure_brief(t)).collect();
+                let types: Vec<String> = f.witness_types.iter().map(|t| structure_brief(t).unwrap()).collect();
                 (f, types)
             })
         });
@@ -395,7 +395,7 @@ fn a_shared_type_is_compared_and_skipped_in_time() {
     let units = doubled(Final::unit());
     let word = doubled(Final::sum(Final::unit(), Final::unit()));
     let u = Arc::clone(&units);
-    assert!(within(5, "narrows", move || narrows(&u, &word)));
+    assert!(within(5, "narrows", move || narrows(&u, &word).unwrap()));
     let read = within(5, "read_under", move || {
         let mut at = 0;
         read_under(&parse_type("()").unwrap(), &units, &[], &mut at).map(|v| (v, at))

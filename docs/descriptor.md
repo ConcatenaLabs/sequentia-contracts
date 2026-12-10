@@ -345,8 +345,8 @@ A reader:
    by several cases is the compiler's usual shape. A `fail` node is accepted: the
    compiler writes one in each arm no spend may take (its `panic!` is
    `comp unit fail`). It refuses a program with a witness node whose type is
-   wider than 2^25 bits, the widest a written type can be, before it compares
-   any type or computes any cost;
+   wider than 2^21 bits, before it compares any type or computes any cost, and
+   a program that refers twice to a witness node or to a node above one;
 2. checks that its commitment root equals `cmr`;
 3. takes the witness nodes in the order the program's encoding lists them, every
    node after its children. `witness_nodes` has one entry per witness node, in
@@ -608,62 +608,105 @@ word, and nothing checks it against the program.
 
 ### Limits
 
-| Limit | Value |
-|---|---|
-| A descriptor file, programs included | 512 KiB |
-| One program's encoding | 256 KiB |
-| A spend's pruned cost | what a 100,000-byte annex buys |
-| Tree | 128 leaves deep, 300 nesting levels |
-| Declared witnesses per leaf | 64 names |
-| Arrays | 1,024 elements |
-| A written type | 65,536 leaves in all, 64 levels |
-| A leaf's witness nodes together | 65,536 leaves of their written types in all |
-| A witness node's type in a program | 2^25 bits wide |
-| Any type of a program's node | 1,024 levels deep |
-| A reading's steps | 4 times the largest honest reading's, in each reader: Rust 14,000,000 (3,277,800), Go 21,000,000 (5,092,975), Python and JavaScript 26,000,000 (6,291,264) |
-| A tapscript `bytes<n>` item | n ≤ 80 |
+Every reader applies the same limits, each checked before the work it bounds. A
+limit is set at eight to sixteen times the largest value the carried templates
+and the vectors reach, unless consensus or another reader's data fixes it.
 
-A reader's work on a descriptor and on a spend is at most in proportion to the
-descriptor's bytes plus the spend's witness bits. The limits above bound what a
-reading can be asked to do; each reader also counts its own steps in every
-reading (a program node decoded, a type node visited, a value node read or
-skipped, a written type node parsed) and refuses a reading that passes its step
-budget, and refuses a recursive walk nested past 64 levels of a written type or
-1,024 of a program's type, so a path a limit does not reach is still bounded.
-The largest honest readings (a spend of a program of the most nodes 256 KiB
-holds, and of the largest written value) are vectors, and each reader's budget
-is four times its own count on them. In the Rust reader's release build the
-largest honest reading takes about 3.5 seconds and 420 MB, and a reading stopped
-by the budget with the stated limits switched off about one second and 150 MB.
-`docs/descriptor-vectors/hostile.json` holds inputs built to break the rule.
+| Limit | Value | Largest real | Factor |
+|---|---|---|---|
+| A version 3 descriptor file | 144 KiB (147,456 bytes) | 17,875 bytes | 8.2x |
+| A file of any version, before its version is read | 512 KiB | | |
+| JSON nesting | 300 levels of arrays and objects | 10 | |
+| Numbers | integers in [0, 2^53) | | |
+| Names of parameters, slots, paths, leaves and witnesses | 1 to 64 of `A-Z a-z 0-9 _ -` | 14 | |
+| Taproot tree | 128 levels (consensus) | 2 | |
+| One program's encoding | 32 KiB | 3,948 bytes | 8.3x |
+| A descriptor's programs together | 64 KiB | 3,948 bytes | 16.6x |
+| A program's node depth | 1,024 | 100 | 10.2x |
+| Any type of a program's node | 512 levels deep | 44 | 11.6x |
+| A witness node's type in a program | 2^21 bits wide | 4,112 bits | |
+| Declared witnesses per leaf | 256 | 21 | 12.2x |
+| Arrays | 256 elements | 16 | 16x |
+| A written type | 512 leaves, 64 levels | 32 leaves, 7 levels | 16x, 9.1x |
+| A leaf's witness nodes together | 512 leaves of their written types | 44 | 11.6x |
+| A tapscript `bytes<n>` item | n at most 80 | | |
+| A Simplicity spend's stack | 4 items, or 5 when the fifth is an annex | 4 | |
+| Its witness data | 256 KiB (2^21 bits) | 226 bytes | |
+| Its pruned program | 32 KiB | 952 bytes | |
+| Its root | exactly 32 bytes | | |
+| Its control block | 33 + 32m bytes, at most 4,129 (consensus) | 65 | |
+| Its annex | 100,000 bytes | | |
+| Its pruned cost | what its stack and an annex of 100,000 bytes buy | | |
+| The bits a walk reads | 2^21 in all, a node's bits once for every name that reads it | | |
+| A reading's steps | 40,000,000 in every reader | | |
+
+The witness width is the widest a written type can describe within the other
+limits, 2^18 bits (512 leaves of 512 bits), times eight, and under the node's own
+limit of 5,242,880 bits.
+
+Every call that reads input (a descriptor parsed, a program read, a spend walked
+or followed) is one reading with one allowance of 40,000,000 steps. Every loop
+charges it by its trip count, in what the loop's work scales with: a node
+decoded, a bit read, a byte hexed, hashed, compared or copied, a type made or
+visited, a value node read or skipped, a JSON element checked. A recursive walk
+over a written type is also refused past 64 levels. The vectors in
+`docs/descriptor-vectors/hostile.json` hold an input at each limit, one past it,
+and the combinations of limits that cost a reading most; every reader's tests
+pin each case's steps and require the most of any case to be at most half the
+allowance. The most is 14,683,244 steps in the Rust reader and 8,390,396 in the
+Go, JavaScript and Python readers, both for a pruned program read with its
+witness data, one witness node 2^21 bits wide, so the allowance refuses nothing
+within the limits. Everything a
+reading caches, its interned types among them, is freed when the reading ends.
+
+A spend may merge witness nodes that its template keeps apart: every witness node
+has one commitment root, so the merged program keeps the template's root, and
+consensus accepts it. Each name the template gives those nodes then reads the
+one merged node, so a walk counts a node's bits once for every name that reads
+it, and reads at most 2^21 bits in all. It counts them from the types' widths,
+after comparing the types and before reading any value. An honest spend reads
+each node under its own name, at most 2^18 bits.
+
+A committed program refers once to a witness node and to every node above one:
+without witness data those nodes have no sharing identity, so the library's
+maximal sharing counts each reference as its own node, and every reader refuses
+a program that refers to one twice. A walk therefore pairs each node of the
+template above a witness with one node of the spend, and goes down only where the
+template has a witness node below; there is nothing to read anywhere else, and
+equal roots already make the two programs alike.
+
+The Rust reader returns every refusal as an error and never needs a second
+thread. Its recursion is bounded by these limits: the deepest is the JSON
+parser's at 300 levels, and it reads every hostile vector with 192 KiB of stack
+natively, and in a `wasm32-unknown-unknown` module given 256 KiB. A wasm build's
+default stack is 1 MiB.
 
 A leaf may name one declared witness at many witness nodes, and each is read
 under its written type: the written types of all the witness nodes a leaf names
-count 65,536 leaves at most in all.
+count 512 leaves at most in all.
 
 A type's leaves are counted through arrays and tuples: a word (`u1` to `u256`),
 `bool`, `Pubkey`, `Signature` and `()` count one; a tuple of two or more counts
 the sum of its elements; the one-element tuple `(T,)` counts one more than `T`;
 `[T;n]` counts `n` times `T`; `Either<A,B>` counts `A` and `B`; `Option<T>`
 counts one more than `T`. Every wrapper costs a leaf, so nesting cannot multiply
-a reading's work without multiplying the count. `[[u8;256];256]` is at the limit;
-`([[u8;256];256],())`, `([[u8;256];256],)` and `[[u8;256];257]` are over it. A
-type with no brackets is level 1, and any other one more than its deepest part:
-63 one-element tuples around `u8` are 64 levels, 64 of them are over. A reader
+a reading's work without multiplying the count. `[[u8;2];256]` is at the limit;
+`([[u8;2];256],())`, `([[u8;2];256],)` and `[[u8;4];256]` are over it. A type
+with no brackets is level 1, and any other one more than its deepest part: 63
+one-element tuples around `u8` are 64 levels, 64 of them are over. A reader
 refuses a type over either limit wherever a descriptor writes one, before it
 compares anything with it or reads anything under it, and stops counting once a
 count passes its limit.
 
-A type within these limits is at most 2^25 bits wide (65,536 leaves of 512
-bits), so a witness node of a wider type is refused, before its type is compared
-or its cost computed, as is a program any of whose types is more than 1,024
-levels deep (unit is level 1, a sum or a product one more than its deeper part;
-the carried contracts reach 44). A program's own types are
-handled by their roots and widths and are never written out in full: a structure
-is written as text (`1`, `wN` for the N-bit word up to 2^25 bits, `(A+B)`,
-`(A*B)`) when that text is at most 256 characters and holds no wider word, and
-otherwise as `the type of root <hex>`, the type's Merkle root. Every reader
-writes it alike.
+A witness node of a type wider than 2^21 bits is refused before its type is
+compared or its cost computed, as is a program any of whose types is more than
+512 levels deep (unit is level 1, a sum or a product one more than its deeper
+part) or whose nodes are more than 1,024 deep (a node with no children is depth
+1, any other one more than its deepest child). A program's own types are handled
+by their roots and widths and are never written out in full: a structure is
+written as text (`1`, `wN` for the N-bit word up to 2^21 bits, `(A+B)`, `(A*B)`)
+when that text is at most 256 characters and holds no wider word, and otherwise
+as `the type of root <hex>`, the type's Merkle root. Every reader writes it alike.
 
 Version 3 contracts hold explicit coins. The holder's choice of confidentiality
 applies to transfers into and out of them.

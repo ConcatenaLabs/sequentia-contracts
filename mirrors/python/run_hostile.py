@@ -1,8 +1,7 @@
 """Answers one case of the hostile vectors (docs/descriptor-vectors/hostile.json)
-on one line, as JSON, and the most steps any of its readings took:
-`python3 run_hostile.py <kind> <index> [limit]`, where limit names a stated
-limit to switch off. The tests run it in a child process under the file's
-time and memory limits."""
+on one line, as JSON, and on another the steps its reading took and the
+deepest its gauges stood: `python3 run_hostile.py <kind> <index>`. The tests
+run it in a child process under the file's time and memory limits."""
 import base64
 import hashlib
 import json
@@ -15,6 +14,7 @@ import sequentia_address as sa  # noqa: E402
 import sequentia_simplicity as ss  # noqa: E402
 
 VECTORS = os.path.join(HERE, "..", "..", "docs", "descriptor-vectors", "hostile.json")
+KINDS = ("types", "programs", "descriptors", "files", "spends", "pruned", "words")
 
 
 def answer(kind, c):
@@ -22,11 +22,15 @@ def answer(kind, c):
         if kind == "types":
             return {"leaves": sa.leaf_count(sa.parse_type(c["type"]))}
         if kind == "programs":
-            nodes = ss.decode(base64.b64decode(c["program"]))
-            return {"cmr": ss.root(nodes), "cost_milli": ss.cost_milli(ss.cost_program(nodes)),
-                    "witness_nodes": [ss.structure_brief(n.target) for n in ss.witness_nodes(nodes)]}
+            with ss.reading():
+                nodes = ss.decode(base64.b64decode(c["program"]))
+                return {"cmr": ss.root(nodes), "cost_milli": ss.cost_milli(ss.cost_program(nodes)),
+                        "witness_nodes": [ss.structure_brief(n.target) for n in ss.witness_nodes(nodes)]}
         if kind == "descriptors":
             sa.check_descriptor(c["descriptor"])
+            return {"read": True}
+        if kind == "files":
+            sa.loads(c["text"])
             return {"read": True}
         if kind == "spends":
             sa.check_descriptor(c["descriptor"])
@@ -39,10 +43,11 @@ def answer(kind, c):
         if kind == "pruned":
             return {"cost_milli": sa.pruned_cost(bytes.fromhex(c["witness"]), base64.b64decode(c["program"]))}
         if kind == "words":
-            w = ss.ty("+", ss.UNIT, ss.UNIT)
-            for _ in range(c["log"]):
-                w = ss.ty("*", w, w)
-            return {"brief": ss.structure_brief(w)}
+            with ss.reading():
+                w = ss.ty("+", ss.UNIT, ss.UNIT)
+                for _ in range(c["log"]):
+                    w = ss.ty("*", w, w)
+                return {"brief": ss.structure_brief(w)}
     except (ValueError, ss.DecodeError) as e:
         return {"refused": str(e)}
     raise ValueError("no kind %s" % kind)
@@ -65,15 +70,8 @@ def agrees(got, want):
     return all(got.get(k) == v for k, v in want.items())
 
 
-def over_a_limit(want):
-    """Whether an answer is a refusal by a stated limit."""
-    return any("over the limit" in want.get(k, "") for k in ("refused", "fails"))
-
-
 if __name__ == "__main__":
     kind, i = sys.argv[1], int(sys.argv[2])
-    if len(sys.argv) > 3:
-        ss.LIMITS_OFF.update(sys.argv[3].split(","))
     a = answer(kind, json.load(open(VECTORS))[kind][i])
     print("HOSTILE-ANSWER " + json.dumps(a))
-    print("HOSTILE-STEPS %d" % ss.MOST_STEPS[0])
+    print("HOSTILE-COUNTS %d %d %d" % (ss.MOST["steps"], ss.MOST["written"], ss.MOST["program"]))

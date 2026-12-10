@@ -1,100 +1,88 @@
 package sequentiaaddress
 
-// A reading's budget: the guard that keeps a reader's work in proportion to
-// its input. Every reading (a descriptor, a program, a spend) counts one step
-// for each program node decoded, each type node made or visited by a walk,
-// each value node read or skipped and each written type node parsed, and is
-// refused once the count passes stepBudget. A depth gauge rides with it: each
-// recursive call of a walk enters it, and a walk nested deeper than its
-// stated limit (64 levels for a written type, 1,024 for a program's type) is
-// refused from inside, whatever checks ran before it.
+// A reading's allowance: the guard that keeps a reader's work in proportion
+// to its input. Every call that reads input (a descriptor parsed, a program
+// read, a spend walked or followed) is one reading with one allowance, passed
+// down explicitly. Every loop charges it by its trip count, in what the loop's
+// work scales with: a node decoded, a bit read, a compression, a type made or
+// visited, a value node read or skipped, a JSON token checked. A charge past
+// the allowance is a refusal. The stated limits bound every input, and the
+// allowance is at least twice the most any input within them takes in this
+// reader (the tests print that most), so it never refuses one.
 //
-// A budget is passed down explicitly, one per reading. A refusal by the
-// budget or the gauge unwinds as a limitPanic, which every function that
-// starts a reading turns back into its error (guard).
+// A depth gauge rides with it: each recursive call of a walk over a written
+// type enters it, refused past 64 levels. Everything a reading caches (its
+// type table, its jets' types) lives in the reading and is freed with it.
+//
+// A refusal by the allowance or the gauge unwinds as a limitPanic, which every
+// function that starts a reading turns back into its error (guard).
 
 import (
 	"fmt"
 	"sync/atomic"
 )
 
-// stepBudget is at least four times the most steps the largest honest
-// reading takes in this reader: 5,092,975, the walk of the program of the most
-// nodes 256 KiB holds (docs/descriptor-vectors/hostile.json; the tests print
-// it).
-const stepBudget = 21_000_000
+// allowance is the steps one reading may take: the same in every reader.
+const allowance = 40_000_000
 
-const (
-	writtenLevels = 64
-	programLevels = 1024
-)
+const writtenLevels = 64
 
-// limitsOff holds, in tests only, the names of stated limits switched off,
-// to show the budget and the gauge hold without them ("leaves", "levels",
-// "width", "depth", "nodes").
-var limitsOff = map[string]bool{}
+// mostSteps, deepestWritten: the most steps any reading in this process has
+// taken, and the deepest its gauge has stood.
+var mostSteps, deepestWritten atomic.Int64
 
-func limitOn(name string) bool { return !limitsOff[name] }
-
-// mostSteps is the most steps any reading in this process has taken.
-var mostSteps atomic.Int64
+type typeKey struct {
+	k    byte
+	a, b *sType
+}
 
 type budget struct {
-	steps   int
-	written int
-	program int
+	steps, written, deepest int
+	types                   map[typeKey]*sType
+	jetTypes                map[string]*sType
+}
+
+func newReading() *budget {
+	return &budget{types: map[typeKey]*sType{}, jetTypes: map[string]*sType{}}
 }
 
 type limitPanic struct{ err error }
 
 func (b *budget) step(n int) {
-	if b == nil {
-		return
-	}
 	b.steps += n
-	if b.steps > stepBudget {
-		panic(limitPanic{decodeErr(fmt.Sprintf("the reading takes more than %d steps, over the limit of %d", stepBudget, stepBudget))})
+	if b.steps > allowance || n < 0 {
+		panic(limitPanic{decodeErr(fmt.Sprintf("the reading takes more than %d steps, over the limit of %d", allowance, allowance))})
 	}
 }
 
-// enter is one level deeper in a recursive walk over a written type
-// ("written") or a program's type ("program"); leave undoes it.
-func (b *budget) enter(kind string) {
-	if b == nil {
-		return
+// enter is one level deeper in a recursive walk over a written type; leave
+// undoes it.
+func (b *budget) enter() {
+	if b.written >= writtenLevels {
+		panic(limitPanic{decodeErr(fmt.Sprintf("the reading nests more than %d levels, over the limit of %d", writtenLevels, writtenLevels))})
 	}
-	counter, limit := &b.written, writtenLevels
-	if kind == "program" {
-		counter, limit = &b.program, programLevels
-	}
-	if *counter >= limit {
-		panic(limitPanic{decodeErr(fmt.Sprintf("the reading nests more than %d levels, over the limit of %d", limit, limit))})
-	}
-	*counter++
+	b.written++
+	b.deepest = max(b.deepest, b.written)
 }
 
-func (b *budget) leave(kind string) {
-	if b == nil {
-		return
-	}
-	if kind == "program" {
-		b.program--
-	} else {
-		b.written--
-	}
-}
+func (b *budget) leave() { b.written-- }
 
-// finish records the reading's steps.
+// finish records the reading's steps and depth.
 func (b *budget) finish() {
+	record(&mostSteps, int64(b.steps))
+	record(&deepestWritten, int64(b.deepest))
+}
+
+func record(a *atomic.Int64, v int64) {
 	for {
-		m := mostSteps.Load()
-		if int64(b.steps) <= m || mostSteps.CompareAndSwap(m, int64(b.steps)) {
+		m := a.Load()
+		if v <= m || a.CompareAndSwap(m, v) {
 			return
 		}
 	}
 }
 
-// guard turns a refusal by the budget or the gauge into the error of the
+// guard turns a refusal by the allowance or the gauge into the error of the
 // function that deferred it.
 func guard(err *error) {
 	if r := recover(); r != nil {
