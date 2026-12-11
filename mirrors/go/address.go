@@ -1,5 +1,5 @@
-// Package sequentiaaddress reads contract descriptors with no compiler: it
-// derives an instance's address, and checks a version 3 template.
+// Package sequentiaaddress derives the address of a contract descriptor's
+// instance with no compiler.
 //
 // A version 2 descriptor describes a taproot tree of Simplicity leaves
 // (version 0xbe), tapscript leaves (0xc4) and hidden data leaves; an
@@ -8,11 +8,8 @@
 //
 //	P2TR(internal_key, TapBranch(TapLeaf_0xbe(CMR), H_TapData(param_bytes)))
 //
-// and is read as that version 2 tree. A version 3 descriptor is a version 2
-// tree that carries its Simplicity programs compiled; the package checks them
-// with its own decoder (simplicity.go), which reads the jet table at JetsPath.
-// The package uses only the standard library. docs/descriptor.md is the
-// specification.
+// and is read as that version 2 tree. The package uses only the standard
+// library. docs/descriptor.md is the specification.
 package sequentiaaddress
 
 import (
@@ -58,7 +55,6 @@ type Descriptor struct {
 	Chains       []Chain
 	model        *model
 	template     map[string]any
-	v3           *desc3
 }
 
 // Chain names a chain and its bech32 prefix.
@@ -123,7 +119,7 @@ func Tagged(tag string, msg []byte) []byte {
 // CanonicalJSON writes a value with object keys sorted and no whitespace.
 // Templates are printable ASCII.
 func CanonicalJSON(raw []byte) (string, error) {
-	v, err := decodeNumbers(newReading(), raw)
+	v, err := decodeNumbers(raw)
 	if err != nil {
 		return "", err
 	}
@@ -347,14 +343,7 @@ type found struct {
 // (hex, by name): every leaf's hash and control block, script or data, the
 // Merkle root, the tweak, the output key and its parity, the scriptPubKey and
 // the address on each chain. It reads a descriptor of either version.
-func DeriveTree(d Descriptor, params, slots map[string]string) (x *TreeDerived, err error) {
-	bg := newReading()
-	defer bg.finish()
-	defer guard(&err)
-	return deriveTree(bg, d, params, slots)
-}
-
-func deriveTree(bg *budget, d Descriptor, params, slots map[string]string) (*TreeDerived, error) {
+func DeriveTree(d Descriptor, params, slots map[string]string) (*TreeDerived, error) {
 	m := d.model
 	if m == nil {
 		return nil, errors.New("read the descriptor with ParseDescriptor")
@@ -367,18 +356,15 @@ func deriveTree(bg *budget, d Descriptor, params, slots map[string]string) (*Tre
 	}
 	values := map[string]string{}
 	for k, v := range params {
-		bg.step(1)
 		values[k] = v
 	}
 	for k, v := range slots {
-		bg.step(1)
 		values[k] = v
 	}
 	leaves := map[string]LeafVector{}
 	var scripts []scriptLeaf
 	var walk func(n *node) ([]byte, []found, error)
 	walk = func(n *node) ([]byte, []found, error) {
-		bg.step(1)
 		if n.kind == "branch" {
 			a, la, err := walk(n.a)
 			if err != nil {
@@ -395,11 +381,9 @@ func deriveTree(bg *budget, d Descriptor, params, slots map[string]string) (*Tre
 			h := Tagged("TapBranch/elements", cat(lo, hi))
 			var out []found
 			for _, f := range la {
-				bg.step(1 + len(f.path))
 				out = append(out, found{f.name, append(append([][]byte{}, f.path...), b)})
 			}
 			for _, f := range lb {
-				bg.step(1 + len(f.path))
 				out = append(out, found{f.name, append(append([][]byte{}, f.path...), a)})
 			}
 			return h, out, nil
@@ -408,19 +392,17 @@ func deriveTree(bg *budget, d Descriptor, params, slots map[string]string) (*Tre
 		case "data":
 			var data []byte
 			for _, v := range n.values {
-				bg.step(1)
-				b, err := m.value(bg, values, v)
+				b, err := m.value(values, v)
 				if err != nil {
 					return nil, nil, err
 				}
 				data = append(data, b...)
 			}
-			bg.step(2 * len(data))
 			h := Tagged("TapData", data)
 			leaves[n.name] = LeafVector{Hash: hex.EncodeToString(h), Data: hex.EncodeToString(data)}
 			return h, nil, nil
 		case "simplicity":
-			cmr, err := unhex(bg, n.cmr, 32)
+			cmr, err := unhex(n.cmr, 32)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -428,25 +410,23 @@ func deriveTree(bg *budget, d Descriptor, params, slots map[string]string) (*Tre
 		default:
 			var script []byte
 			for _, it := range n.items {
-				bg.step(1 + len(it.b))
 				switch it.k {
 				case "bytes":
 					script = append(script, it.b...)
 				case "push":
-					b, err := m.value(bg, values, it.p)
+					b, err := m.value(values, it.p)
 					if err != nil {
 						return nil, nil, err
 					}
 					script = append(append(script, byte(len(b))), b...)
 				default:
-					b, err := m.value(bg, values, it.p)
+					b, err := m.value(values, it.p)
 					if err != nil {
 						return nil, nil, err
 					}
 					script = append(script, ScriptNum(new(big.Int).SetBytes(b).Uint64())...)
 				}
 			}
-			bg.step(2 * len(script))
 			return scriptLeafHash(n.name, leafVersionTapscript, script, leaves, &scripts)
 		}
 	}
@@ -454,17 +434,14 @@ func deriveTree(bg *budget, d Descriptor, params, slots map[string]string) (*Tre
 	if err != nil {
 		return nil, err
 	}
-	// Two leaves of one script at one leaf version, found through a map.
-	first := map[string]string{}
-	for _, s := range scripts {
-		bg.step(1 + len(s.script))
-		key := string(append([]byte{s.version}, s.script...))
-		if earlier, ok := first[key]; ok {
-			return nil, fmt.Errorf("leaves %s and %s are one script at one leaf version", earlier, s.name)
+	for i := range scripts {
+		for j := i + 1; j < len(scripts); j++ {
+			if scripts[i].version == scripts[j].version && bytes.Equal(scripts[i].script, scripts[j].script) {
+				return nil, fmt.Errorf("leaves %s and %s are one script at one leaf version", scripts[i].name, scripts[j].name)
+			}
 		}
-		first[key] = s.name
 	}
-	internal, err := unhex(bg, m.internalKey, 32)
+	internal, err := unhex(m.internalKey, 32)
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +460,6 @@ func deriveTree(bg *budget, d Descriptor, params, slots map[string]string) (*Tre
 		versions[s.name] = s.version
 	}
 	for _, f := range paths {
-		bg.step(1 + 64*len(f.path))
 		l := leaves[f.name]
 		l.ControlBlock = hex.EncodeToString(cat([]byte{versions[f.name] | byte(parity)}, internal, cat(f.path...)))
 		leaves[f.name] = l
@@ -526,7 +502,7 @@ func Derive(d Descriptor, params map[string]string) (*Derived, error) {
 	}
 	var data []byte
 	for _, p := range d.model.params {
-		b, err := unhex(newReading(), params[p.name], widths[p.ty])
+		b, err := unhex(params[p.name], widths[p.ty])
 		if err != nil {
 			return nil, fmt.Errorf("parameter %s: %v", p.name, err)
 		}

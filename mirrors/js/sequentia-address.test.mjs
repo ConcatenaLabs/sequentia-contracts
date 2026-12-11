@@ -1,41 +1,19 @@
-// Checks the JavaScript mirror against every template's golden vectors, against
-// version 3's vectors (docs/descriptor-vectors), and against the refusals and
-// readable forms every reader must give (mirrors/fixtures/refusals.json).
+// Checks the JavaScript mirror against every template's golden vectors, and
+// against the refusals every reader must make (mirrors/fixtures/refusals.json).
 //   node --test mirrors/js/sequentia-address.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
-  derive, templateHash, segwitV1Address, parseDescriptor, tagged, paramBytes, model, scriptNum,
-  checkDescriptor, parseType, typeText, structure, valueBits, bitsValue, readableForm, stackSize,
-  stackBudget, annexFor, prunedCost, walkStack, followStack,
+  derive, templateHash, segwitV1Address, parseDescriptor, parseJson, tagged, paramBytes, model, scriptNum,
 } from './sequentia-address.mjs';
-import * as S from './sequentia-simplicity.mjs';
+import { createHash } from 'node:crypto';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const fixtures = join(root, 'mirrors', 'fixtures');
 const read = (p) => readFileSync(p, 'utf8');
-
-// Runs `code` (a function body over A, the address module, S, the Simplicity
-// module, and args) in a child process, and fails when it gives no answer
-// within `ms` milliseconds: a reader that hangs fails its test rather than
-// stalling the run.
-const within = (ms, what, code, args) => {
-  const url = (f) => JSON.stringify(pathToFileURL(join(root, 'mirrors', 'js', f)).href);
-  const script = `import * as A from ${url('sequentia-address.mjs')};
-import * as S from ${url('sequentia-simplicity.mjs')};
-import { readFileSync } from 'node:fs';
-const args = JSON.parse(readFileSync(0, 'utf8'));
-const run = () => { ${code} };
-process.stdout.write(JSON.stringify(run()));`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script],
-    { input: JSON.stringify(args), timeout: ms, encoding: 'utf8', maxBuffer: 1 << 28 });
-  assert.ok(!r.error && r.status === 0, `${what}: no answer within ${ms} ms ${r.error ?? ''} ${r.stderr}`);
-  return JSON.parse(r.stdout);
-};
 
 const descriptorDirs = () => [join(root, 'templates'), fixtures]
   .flatMap((base) => readdirSync(base).map((d) => join(base, d)))
@@ -100,6 +78,8 @@ function applyEdit(doc, op) {
 
 // A case's base: a template directory's descriptor.json, or the file named.
 const basePath = (c) => (c.base.endsWith('.json') ? join(root, c.base) : join(root, c.base, 'descriptor.json'));
+const isV3 = (c) => c.base.endsWith('.json');
+const RUST_READER = 'read by the Rust reader alone';
 
 function refusalText(c) {
   let text = read(basePath(c));
@@ -119,19 +99,80 @@ function refusalText(c) {
 test('every refusal is made, for its reason', () => {
   const { cases } = JSON.parse(read(join(fixtures, 'refusals.json')));
   assert.ok(cases.length > 50);
-  const errors = within(60000, 'the refusal corpus', `
-    return args.map((c) => {
-      if (c.accept) { A.parseDescriptor(c.text); return null; }
+  for (const c of cases) {
+    const text = refusalText(c);
+    if (isV3(c)) {
+      // Version 3 is the Rust reader's: this reader refuses every such file,
+      // at the lexical layer if its text breaks the rule there, else by
+      // naming the Rust reader.
+      let msg = '';
       try {
-        const d = A.parseDescriptor(c.text);
-        if (!c.derive) return c.name + ': ACCEPTED';
-        A.derive(d, c.derive.params, c.derive.slots);
-        return c.name + ': derived';
-      } catch (e) { return e.message; }
-    });`, cases.map((c) => ({ ...c, text: refusalText(c) })));
-  cases.forEach((c, i) => {
-    if (!c.accept) assert.ok(errors[i].includes(c.expect), `${c.name}: ${errors[i]}`);
-  });
+        parseDescriptor(text);
+      } catch (e) {
+        msg = e.message;
+      }
+      assert.ok(msg.includes(RUST_READER) || (msg && msg.includes(c.expect)), `${c.name}: ${msg || 'ACCEPTED'}`);
+      continue;
+    }
+    if (c.accept) {
+      parseDescriptor(text);
+      continue;
+    }
+    let error;
+    try {
+      const d = parseDescriptor(text);
+      if (!c.derive) throw new Error(`${c.name}: ACCEPTED`);
+      derive(d, c.derive.params, c.derive.slots);
+      throw new Error(`${c.name}: derived`);
+    } catch (e) {
+      error = e.message;
+    }
+    assert.ok(error.includes(c.expect), `${c.name}: ${error}`);
+  }
+});
+
+// mirrors/fixtures/lexical.json: the lexical rule, on the file's bytes.
+const lexicalBytes = (c) => {
+  if (c.hex !== undefined) return Buffer.from(c.hex, 'hex');
+  const r = c.recipe;
+  const total = r.total - r.prefix.length - r.suffix.length;
+  return Buffer.concat([Buffer.from(r.prefix), Buffer.from(r.fill.repeat(total)), Buffer.from(r.suffix)]);
+};
+
+// Compact JSON with sorted keys.
+const sorted = (v) => {
+  if (Array.isArray(v)) return `[${v.map(sorted).join(',')}]`;
+  if (v !== null && typeof v === 'object') {
+    return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${sorted(v[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(v);
+};
+
+test('every lexical case is answered as the rule says', () => {
+  const { cases } = JSON.parse(read(join(fixtures, 'lexical.json')));
+  assert.ok(cases.length > 70);
+  for (const c of cases) {
+    const data = lexicalBytes(c);
+    let got;
+    try {
+      got = { value: parseJson(data) };
+    } catch (e) {
+      assert.ok(e instanceof Error && !(e instanceof SyntaxError), `${c.name}: ${e}`);
+      got = { refused: e.message };
+    }
+    if (c.refused !== undefined) {
+      assert.ok(got.refused !== undefined && got.refused.includes(c.refused), `${c.name}: ${JSON.stringify(got)}`);
+      assert.ok(got.refused.length < 200, c.name);
+    } else if (c.value_sha256 !== undefined) {
+      assert.equal(createHash('sha256').update(sorted(got.value)).digest('hex'), c.value_sha256, c.name);
+    } else {
+      assert.deepEqual(got.value, c.value, c.name);
+    }
+  }
+});
+
+test('a version 3 file names the Rust reader', () => {
+  assert.throws(() => parseDescriptor(read(join(root, 'templates', 'one_key', 'descriptor.v3.json'))), new RegExp(RUST_READER));
 });
 
 const X_OF_G = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
@@ -294,199 +335,4 @@ test('the capped sale allocation tree and payment agree with their vectors', asy
   for (const p of v.payments) assert.equal(String(m.cappedSalePayment(p.amount, p.num, p.den)), p.payment);
   for (const r of v.refusals) assert.throws(() => m.cappedSaleRoot(ents(r.entries)), new RegExp(r.reason), r.name);
   for (const r of v.payment_refusals) assert.throws(() => m.cappedSalePayment(r.amount, r.num, r.den), new RegExp(r.reason));
-});
-
-test('every form', () => {
-  const { forms } = JSON.parse(read(join(fixtures, 'refusals.json')));
-  assert.ok(forms.length > 20);
-  for (const c of forms) {
-    const d = parseDescriptor(refusalText(c));
-    assert.equal(readableForm(d, c.leaf, c.values ?? null), c.expect, c.name);
-  }
-});
-
-const vectors3 = (name) => JSON.parse(read(join(root, 'docs', 'descriptor-vectors', name)));
-const bytes = (h) => Uint8Array.from(Buffer.from(h, 'hex'));
-
-test('version 3: the re-seals keep their version 2 outputs', () => {
-  const dirs = readdirSync(join(root, 'templates')).map((d) => join(root, 'templates', d))
-    .filter((d) => existsSync(join(d, 'descriptor.v3.json')));
-  assert.equal(dirs.length, 9);
-  for (const dir of dirs) {
-    const d = parseDescriptor(read(join(dir, 'descriptor.v3.json')));
-    const v = JSON.parse(read(join(dir, 'vectors.v3.json')));
-    const old = JSON.parse(read(join(dir, 'vectors.json')));
-    assert.equal(v.template_hash, d.template_hash, dir);
-    v.addresses.forEach((c, i) => {
-      const got = derive(d, c.params, c.slots);
-      assert.deepEqual(got, Object.fromEntries(Object.keys(got).map((k) => [k, c[k]])), dir);
-      for (const k of ['script_pubkey', 'address', 'output_key', 'merkle_root']) assert.deepEqual(got[k], old.addresses[i][k], dir);
-    });
-  }
-});
-
-test('version 3: types and values', () => {
-  const v = vectors3('types.json');
-  const got = within(5000, 'the types', `
-    return {
-      types: args.types.map((c) => { const t = A.parseType(c.type); const st = A.structure(t);
-        return [A.leafCount(t), S.structureText(st), S.bitWidth(st)]; }),
-      over: args.over_limit.map((t) => { try { A.parseType(t); return 'read'; } catch (e) { return e.message; } }),
-    };`, v);
-  v.types.forEach((c, i) => assert.deepEqual(got.types[i], [c.leaves, c.structure, c.bit_width], c.type));
-  v.over_limit.forEach((t, i) => assert.ok(got.over[i].includes('over the limit of 512'), `${t}: ${got.over[i]}`));
-  for (const c of v.types) {
-    const t = parseType(c.type);
-    assert.equal(typeText(t), c.type);
-    const st = structure(t);
-    assert.equal(S.structureText(st), c.structure, c.type);
-    assert.equal(S.bitWidth(st), c.bit_width, c.type);
-    for (const x of c.values) {
-      const b = valueBits(t, x.json);
-      assert.equal(b.join(''), x.bits, c.type);
-      assert.deepEqual(bitsValue(t, b), [x.json, b.length]);
-    }
-  }
-  for (const bad of v.refused_types) assert.throws(() => parseType(bad), undefined, bad);
-  for (const c of v.refused_values) assert.throws(() => valueBits(parseType(c.type), c.json), undefined, JSON.stringify(c));
-});
-
-test('version 3: programs', () => {
-  const ps = vectors3('programs.json').programs;
-  const answers = within(10000, 'the programs', `
-    return args.map((p) => {
-      try {
-        const nodes = S.decode(Uint8Array.from(Buffer.from(p.program, 'base64')));
-        return { root: S.root(nodes), cost: S.costMilli(S.costProgram(nodes)),
-          types: S.witnessNodes(nodes).map((n) => S.structureBrief(n.target)) };
-      } catch (e) { return { refused: e.message }; }
-    });`, ps);
-  ps.forEach((p, i) => {
-    const a = answers[i];
-    if (p.refused !== undefined) assert.ok(a.refused?.includes(p.refused), p.name);
-    else assert.deepEqual(a, { root: p.cmr, cost: p.cost_milli, types: p.witness_nodes.map((w) => w.structure) }, p.name);
-  });
-  for (const p of ps) {
-    const raw = Uint8Array.from(Buffer.from(p.program, 'base64'));
-    if (p.refused !== undefined) {
-      assert.throws(() => S.costProgram(S.decode(raw)), (e) => e.message.includes(p.refused), p.name);
-      continue;
-    }
-    const nodes = S.decode(raw);
-    assert.equal(S.root(nodes), p.cmr, p.name);
-    assert.deepEqual(S.witnessNodes(nodes).map((n) => S.structureBrief(n.target)), p.witness_nodes.map((w) => w.structure));
-    assert.equal(S.costMilli(S.costProgram(nodes)), p.cost_milli, p.name);
-    assert.equal(Math.ceil(p.cost_milli / 1000), p.max_cost_wu);
-    if (p.fail_at_zero_milli !== undefined) assert.equal(S.costMilli(nodes), p.fail_at_zero_milli, p.name);
-  }
-  assert.equal(ps[0].program, ps[1].program);
-  assert.notDeepEqual(ps[0].witness_nodes, ps[1].witness_nodes);
-});
-
-const fixtureDescriptors = (v) => Object.fromEntries(v.descriptors.map((e) => [e.descriptor.template.name, e.descriptor]));
-
-test('version 3: stacks and annexes', () => {
-  for (const c of vectors3('stacks.json').cases) {
-    const st = c.stack.map(bytes);
-    const cost = prunedCost(st[0], st[1]);
-    const wu = Math.ceil(cost / 1000);
-    const annex = annexFor(st, wu);
-    const full = annex ? [...st, annex] : st;
-    assert.deepEqual(
-      [stackSize(st), stackBudget(st), cost, wu, annex ? Buffer.from(annex).toString('hex') : null, stackSize(full), stackBudget(full)],
-      [c.size, c.budget, c.cost_milli, c.cost_wu, c.annex, c.final_size, c.final_budget], c.name,
-    );
-  }
-});
-
-test('version 3: the walk', () => {
-  const v = vectors3('walk.json');
-  const ds = fixtureDescriptors(v);
-  for (const d of Object.values(ds)) checkDescriptor(d);
-  for (const c of v.cases) {
-    const st = c.stack.map(bytes);
-    if (c.reads.fails !== undefined) {
-      assert.throws(() => walkStack(ds[c.descriptor], c.params, c.slots, st), undefined, c.name);
-    } else {
-      const [leaf, values] = walkStack(ds[c.descriptor], c.params, c.slots, st);
-      assert.deepEqual({ leaf, values }, c.reads, c.name);
-    }
-  }
-});
-
-const UNIT_PART = 'the reading needs a value from a part that is unit in the spend';
-
-test('version 3: continues', () => {
-  const v = vectors3('continues.json');
-  const ds = fixtureDescriptors(v);
-  for (const c of v.cases) {
-    const got = followStack(ds[c.descriptor], c.params, c.slots, c.stack.map(bytes), c.outputs);
-    if (c.next.unknown !== undefined) {
-      assert.ok(got.unknown !== undefined, c.name);
-      if (c.next.unknown.includes(UNIT_PART)) assert.ok(got.unknown.includes(UNIT_PART), c.name);
-    }
-    else assert.deepEqual(got, c.next, c.name);
-  }
-});
-
-// docs/descriptor-vectors/hostile.json: each case is answered by
-// run-hostile.mjs in a child process under the shell's `ulimit -v` (the
-// file's memory limit) and killed at its time limit, so that a blow-up is a
-// failed test and not a stuck or killed run. Each case's steps and the deepest
-// its gauges stood are pinned in hostile-counts.json beside this file: a charge
-// or a gauge entry taken out of the reader changes a count, and fails this
-// test. HOSTILE_RECORD=1 rewrites the file after a change meant to move them.
-const runHostile = (H, v, kind, i) => {
-  const runner = join(root, 'mirrors', 'js', 'run-hostile.mjs');
-  const name = `${kind}: ${v[kind][i].name ?? `log ${v[kind][i].log}`}`;
-  const secs = v.limits.seconds;
-  const r = spawnSync('sh', ['-c', `ulimit -v ${v.limits.memory_mb * 1024} && exec "$0" "$@"`, process.execPath, runner, kind, String(i)],
-    { encoding: 'utf8', timeout: secs * 1000, maxBuffer: 1 << 24 });
-  assert.ok(!r.error, `${name}: no answer within ${secs} s`);
-  const lines = r.stdout.split('\n');
-  const line = lines.find((l) => l.startsWith('HOSTILE-ANSWER '));
-  assert.ok(line, `${name}: no answer (exit ${r.status}): over ${v.limits.memory_mb} MB? ${r.stderr.slice(-300)}`);
-  const counts = lines.find((l) => l.startsWith('HOSTILE-COUNTS ')).split(' ').slice(1).map(Number);
-  return [JSON.parse(line.slice('HOSTILE-ANSWER '.length)), counts, name];
-};
-
-test('every hostile vector is answered within its limits', async () => {
-  const H = await import('./run-hostile.mjs');
-  const v = JSON.parse(read(H.VECTORS));
-  const counts = {};
-  let most = [0, ''];
-  for (const kind of H.KINDS) {
-    v[kind].forEach((c, i) => {
-      const [got, n, name] = runHostile(H, v, kind, i);
-      const want = H.expected(kind, c);
-      assert.ok(H.agrees(got, want), `${name}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
-      assert.ok(!JSON.stringify(got).includes('steps, over the limit of'), `${name}: refused by the allowance, which only a stated limit should do`);
-      counts[name] = n;
-      if (n[0] > most[0]) most = [n[0], name];
-    });
-  }
-  console.log(`most steps of any case: ${most[0]} (${most[1]}); allowance ${S.ALLOWANCE}`);
-  assert.ok(2 * most[0] <= S.ALLOWANCE);
-  const path = join(root, 'mirrors', 'js', 'hostile-counts.json');
-  const sorted = Object.fromEntries(Object.keys(counts).sort().map((k) => [k, counts[k]]));
-  if (process.env.HOSTILE_RECORD) {
-    writeFileSync(path, `${JSON.stringify(sorted, null, 2)}\n`);
-    return;
-  }
-  const pinned = JSON.parse(read(path));
-  const moved = Object.keys(sorted).filter((k) => JSON.stringify(pinned[k]) !== JSON.stringify(sorted[k]))
-    .map((k) => `${k}: ${JSON.stringify(sorted[k])}, pinned ${JSON.stringify(pinned[k])}`);
-  assert.deepEqual(moved, [], 'counts moved');
-});
-
-// A type shared at every level is never walked as a tree: comparing two such
-// types visits each pair of parts once, and a part of no width is skipped
-// without descending. Here, 2^40 units against the 2^40-bit word.
-test('a shared type is compared and skipped in time', () => {
-  const got = within(5000, 'narrows and read under', `
-    const doubled = (t) => { for (let i = 0; i < 40; i++) t = S.ty('*', t, t); return t; };
-    const units = doubled(S.UNIT);
-    const word = doubled(S.ty('+', S.UNIT, S.UNIT));
-    return [A.narrows(units, word), A.readUnder(A.parseType('()'), units, [], 0)];`, null);
-  assert.deepEqual(got, [true, [null, 0]]);
 });

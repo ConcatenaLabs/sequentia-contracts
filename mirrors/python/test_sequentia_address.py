@@ -1,7 +1,7 @@
-"""Checks the Python mirror against every template's golden vectors, against
-version 3's vectors (docs/descriptor-vectors), and against the refusals and
-readable forms every reader must give (mirrors/fixtures/refusals.json)."""
+"""Checks the Python mirror against every template's golden vectors, and against
+the refusals every reader must make (mirrors/fixtures/refusals.json)."""
 import glob
+import hashlib
 import json
 import os
 import re
@@ -10,11 +10,9 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sequentia_address as sa  # noqa: E402
-import sequentia_simplicity as ss  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 FIXTURES = os.path.join(ROOT, "mirrors", "fixtures")
-VECTORS3 = os.path.join(ROOT, "docs", "descriptor-vectors")
 
 
 def descriptor_dirs():
@@ -92,6 +90,13 @@ def base_path(case):
     return base if base.endswith(".json") else os.path.join(base, "descriptor.json")
 
 
+def is_v3(case):
+    return case["base"].endswith(".json")
+
+
+RUST_READER = "read by the Rust reader alone"
+
+
 def refusal_text(case):
     """The descriptor text a refusal case reads."""
     text = read(base_path(case))
@@ -108,127 +113,6 @@ def refusal_text(case):
     return json.dumps(d, indent=2)
 
 
-def within(seconds, f):
-    """f() run in a child process: its answer, or its exception raised here,
-    or TimeoutError when it gives none within the time. A reader that hangs
-    (even inside the interpreter's own code, which no signal interrupts) fails
-    its test rather than stalling the run."""
-    import multiprocessing
-    ctx = multiprocessing.get_context("fork")
-    got, put = ctx.Pipe(duplex=False)
-
-    def run():
-        try:
-            put.send((True, f()))
-        except BaseException as e:  # noqa: BLE001 -- carried to the parent
-            put.send((False, e))
-    child = ctx.Process(target=run)
-    child.start()
-    if not got.poll(seconds):
-        child.kill()
-        child.join()
-        raise TimeoutError("no answer within %s s" % seconds)
-    ok, value = got.recv()
-    child.join()
-    if not ok:
-        raise value
-    return value
-
-
-class Hostile(unittest.TestCase):
-    """docs/descriptor-vectors/hostile.json: each case is answered by
-    run_hostile.py in a child process whose address space is limited to the
-    file's memory limit (RLIMIT_AS) and which is killed at its time limit, so
-    that a blow-up is a failed test and not a stuck or killed run. Each case's
-    steps and the deepest its gauges stood are pinned in hostile_counts.json
-    beside this file: a charge or a gauge entry taken out of the reader
-    changes a count, and fails this test. HOSTILE_RECORD=1 rewrites the file
-    after a change meant to move them."""
-
-    def run_case(self, kind, i):
-        """A case answered in a child process under the file's limits: the
-        answer, and its counts."""
-        import resource
-        import subprocess
-        import run_hostile
-        v = json.load(open(run_hostile.VECTORS))
-        secs, mb = v["limits"]["seconds"], v["limits"]["memory_mb"]
-
-        def limit():
-            resource.setrlimit(resource.RLIMIT_AS, (mb << 20, mb << 20))
-        runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_hostile.py")
-        try:
-            r = subprocess.run([sys.executable, runner, kind, str(i)],
-                               capture_output=True, text=True, timeout=secs, preexec_fn=limit)
-        except subprocess.TimeoutExpired:
-            self.fail("%s %d: no answer within %d s" % (kind, i, secs))
-        answers = [x for x in r.stdout.splitlines() if x.startswith("HOSTILE-ANSWER ")]
-        counts = [x for x in r.stdout.splitlines() if x.startswith("HOSTILE-COUNTS ")]
-        self.assertTrue(answers, "%s %d: no answer (exit %d): over %d MB? %s" % (kind, i, r.returncode, mb, r.stderr[-300:]))
-        return json.loads(answers[0][len("HOSTILE-ANSWER "):]), [int(x) for x in counts[0].split()[1:]]
-
-    def test_every_hostile_vector_is_answered_within_its_limits(self):
-        import run_hostile
-        v = json.load(open(run_hostile.VECTORS))
-        counts, most = {}, (0, "")
-        for kind in run_hostile.KINDS:
-            for i, c in enumerate(v[kind]):
-                key = "%s: %s" % (kind, c.get("name", "log %s" % c.get("log")))
-                with self.subTest(case=key):
-                    got, n = self.run_case(kind, i)
-                    want = run_hostile.expected(kind, c)
-                    self.assertTrue(run_hostile.agrees(got, want), "%s, not %s" % (got, want))
-                    self.assertNotIn("steps, over the limit of", json.dumps(got),
-                                     "refused by the allowance, which only a stated limit should do")
-                    counts[key] = n
-                    most = max(most, (n[0], key))
-        print("\nmost steps of any case: %d (%s); allowance %d" % (most[0], most[1], ss.ALLOWANCE))
-        self.assertLessEqual(2 * most[0], ss.ALLOWANCE)
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hostile_counts.json")
-        if os.environ.get("HOSTILE_RECORD"):
-            with open(path, "w") as f:
-                json.dump(counts, f, indent=2, sort_keys=True)
-                f.write("\n")
-            return
-        pinned = json.load(open(path))
-        moved = ["%s: %s, pinned %s" % (k, n, pinned.get(k)) for k, n in sorted(counts.items()) if pinned.get(k) != n]
-        self.assertFalse(moved, "counts moved:\n" + "\n".join(moved))
-
-
-class Sha256Compression(unittest.TestCase):
-    """The compression every commitment root is built from, against SHA-256
-    itself: a message of one block, padded, hashes to the compression of that
-    block from the standard initial state."""
-
-    def test_the_compression_is_sha256s(self):
-        import hashlib
-        import random
-        import struct
-        iv = struct.pack(">8I", *ss._IV)
-        rng = random.Random(7)
-        messages = [b"", b"abc"] + [bytes(rng.randrange(256) for _ in range(rng.randrange(56))) for _ in range(2000)]
-        for m in messages:
-            block = m + b"\x80" + bytes(55 - len(m)) + struct.pack(">Q", 8 * len(m))
-            self.assertEqual(ss.compress(iv, block), hashlib.sha256(m).digest(), m.hex())
-        self.assertEqual(ss.compress(iv, b"abc\x80" + bytes(52) + struct.pack(">Q", 24)).hex(),
-                         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-
-
-class SharedTypes(unittest.TestCase):
-    """A type shared at every level is never walked as a tree: comparing two
-    such types visits each pair of parts once, and a part of no width is
-    skipped without descending. Here, 2^40 units against the 2^40-bit word."""
-
-    def test_a_shared_type_is_compared_and_skipped_in_time(self):
-        def doubled(t):
-            for _ in range(40):
-                t = ss.ty("*", t, t)
-            return t
-        units, word = doubled(ss.UNIT), doubled(ss.ty("+", ss.UNIT, ss.UNIT))
-        self.assertTrue(within(5, lambda: sa.narrows(units, word)))
-        self.assertEqual(within(5, lambda: sa.read_under(sa.parse_type("()"), units, [], 0)), (None, 0))
-
-
 class Refusals(unittest.TestCase):
     def test_every_refusal(self):
         cases = json.loads(read(os.path.join(FIXTURES, "refusals.json")))["cases"]
@@ -236,151 +120,69 @@ class Refusals(unittest.TestCase):
         for case in cases:
             text = refusal_text(case)
             with self.subTest(case["name"]):
+                if is_v3(case):
+                    # Version 3 is the Rust reader's: this reader refuses every
+                    # such file, at the lexical layer if its text breaks the
+                    # rule there, else by naming the Rust reader.
+                    with self.assertRaises(ValueError) as e:
+                        sa.loads(text)
+                    msg = str(e.exception)
+                    self.assertTrue(RUST_READER in msg or case["expect"] in msg, (case["name"], msg))
+                    continue
                 if case.get("accept"):
-                    within(10, lambda: sa.loads(text) and None)
+                    sa.loads(text)
                     continue
                 if "derive" in case:
-                    d = within(10, lambda: sa.loads(text))
+                    d = sa.loads(text)
                     with self.assertRaises(ValueError) as e:
                         sa.derive(d, case["derive"]["params"], case["derive"]["slots"])
                 else:
                     with self.assertRaises(ValueError) as e:
-                        within(10, lambda: sa.loads(text) and None)
+                        sa.loads(text)
                 self.assertIn(case["expect"], str(e.exception), case["name"])
 
     def test_the_unedited_bases_are_read(self):
-        doc = json.loads(read(os.path.join(FIXTURES, "refusals.json")))
-        for case in doc["cases"] + doc["forms"]:
-            sa.loads(read(base_path(case)))
+        for case in json.loads(read(os.path.join(FIXTURES, "refusals.json")))["cases"]:
+            if not is_v3(case):
+                sa.loads(read(base_path(case)))
 
-    def test_every_form(self):
-        forms = json.loads(read(os.path.join(FIXTURES, "refusals.json")))["forms"]
-        self.assertGreater(len(forms), 20)
-        for case in forms:
+
+def lexical_bytes(case):
+    """A lexical case's bytes: its hex, or its recipe."""
+    if "hex" in case:
+        return bytes.fromhex(case["hex"])
+    r = case["recipe"]
+    p, f, s = (r[k].encode() for k in ("prefix", "fill", "suffix"))
+    return p + f * (r["total"] - len(p) - len(s)) + s
+
+
+class Lexical(unittest.TestCase):
+    """mirrors/fixtures/lexical.json: the lexical rule, on the file's bytes."""
+
+    def test_every_lexical_case(self):
+        cases = json.loads(read(os.path.join(FIXTURES, "lexical.json")))["cases"]
+        self.assertGreater(len(cases), 70)
+        for case in cases:
             with self.subTest(case["name"]):
-                d = sa.loads(refusal_text(case))
-                self.assertEqual(sa.readable_form(d, case["leaf"], case.get("values")), case["expect"])
-
-
-class Version3(unittest.TestCase):
-    """Version 3's vectors, read from their inputs alone."""
-
-    def load(self, name):
-        return json.loads(read(os.path.join(VECTORS3, name)))
-
-    def test_the_re_seals_keep_their_version_2_outputs(self):
-        paths = sorted(glob.glob(os.path.join(ROOT, "templates", "*", "descriptor.v3.json")))
-        self.assertEqual(len(paths), 9)
-        for path in paths:
-            d = sa.loads(read(path))
-            v = json.loads(read(path.replace("descriptor.v3.json", "vectors.v3.json")))
-            old = json.loads(read(path.replace("descriptor.v3.json", "vectors.json")))
-            self.assertEqual(v["template_hash"], d["template_hash"], path)
-            for case, before in zip(v["addresses"], old["addresses"]):
-                got = sa.derive(d, case["params"], case["slots"])
-                self.assertEqual(got, {k: case[k] for k in got}, path)
-                for k in ("script_pubkey", "address", "output_key", "merkle_root"):
-                    self.assertEqual(got[k], before[k], path)
-
-    def test_types_and_values(self):
-        v = self.load("types.json")
-        for c in v["types"]:
-            with self.subTest(c["type"]):
-                self.assertEqual(within(5, lambda: sa.leaf_count(sa.parse_type(c["type"]))), c["leaves"])
-                t = sa.parse_type(c["type"])
-                self.assertEqual(sa.type_text(t), c["type"])
-                st = sa.structure(t)
-                self.assertEqual(ss.structure_text(st), c["structure"])
-                self.assertEqual(ss.bit_width(st), c["bit_width"])
-                for x in c["values"]:
-                    bits = sa.value_bits(t, x["json"])
-                    self.assertEqual("".join(map(str, bits)), x["bits"])
-                    self.assertEqual(sa.bits_value(t, bits), (x["json"], len(bits)))
-        for bad in v["refused_types"]:
-            with self.subTest(bad):
-                self.assertRaises(ValueError, sa.parse_type, bad)
-        for bad in v["over_limit"]:
-            with self.subTest(bad):
-                with self.assertRaises(ValueError) as e:
-                    within(5, lambda: sa.parse_type(bad))
-                self.assertIn("over the limit of 512", str(e.exception))
-        for c in v["refused_values"]:
-            with self.subTest(c):
-                self.assertRaises(ValueError, sa.value_bits, sa.parse_type(c["type"]), c["json"])
-
-    def test_programs(self):
-        import base64
-        v = self.load("programs.json")
-        for p in v["programs"]:
-            with self.subTest(p["name"]):
-                raw = base64.b64decode(p["program"])
-
-                def answer():
-                    nodes = ss.decode(raw)
-                    return (ss.root(nodes), [ss.structure_brief(n.target) for n in ss.witness_nodes(nodes)],
-                            ss.cost_milli(ss.cost_program(nodes)), ss.cost_milli(nodes))
-                if "refused" in p:
-                    with self.assertRaises(ss.DecodeError) as e:
-                        within(5, answer)
-                    self.assertIn(p["refused"], str(e.exception))
+                data = lexical_bytes(case)
+                if "refused" in case:
+                    with self.assertRaises(ValueError) as e:
+                        sa.parse_json(data)
+                    self.assertIn(case["refused"], str(e.exception))
+                    self.assertLess(len(str(e.exception)), 200)
                     continue
-                root, types, cost, at_zero = within(5, answer)
-                self.assertEqual(root, p["cmr"])
-                self.assertEqual(types, [w["structure"] for w in p["witness_nodes"]])
-                self.assertEqual(cost, p["cost_milli"])
-                self.assertEqual(-(-p["cost_milli"] // 1000), p["max_cost_wu"])
-                if "fail_at_zero_milli" in p:
-                    self.assertEqual(at_zero, p["fail_at_zero_milli"])
-        a, b = v["programs"][0], v["programs"][1]
-        self.assertEqual((a["program"], a["cmr"]), (b["program"], b["cmr"]))
-        self.assertNotEqual(a["witness_nodes"], b["witness_nodes"])
-
-    def fixtures(self, v):
-        return {e["descriptor"]["template"]["name"]: e["descriptor"] for e in v["descriptors"]}
-
-    def test_stacks_and_annexes(self):
-        for c in self.load("stacks.json")["cases"]:
-            with self.subTest(c["name"]):
-                st = [bytes.fromhex(x) for x in c["stack"]]
-                cost = sa.pruned_cost(st[0], st[1])
-                wu = -(-cost // 1000)
-                annex = sa.annex_for(st, wu)
-                full = st + ([annex] if annex else [])
-                self.assertEqual((sa.stack_size(st), sa.stack_budget(st), cost, wu,
-                                  annex.hex() if annex else None, sa.stack_size(full), sa.stack_budget(full)),
-                                 (c["size"], c["budget"], c["cost_milli"], c["cost_wu"], c["annex"],
-                                  c["final_size"], c["final_budget"]))
-
-    def test_the_walk(self):
-        v = self.load("walk.json")
-        ds = self.fixtures(v)
-        for d in ds.values():
-            sa.check_descriptor(d)
-        for c in v["cases"]:
-            with self.subTest(c["name"]):
-                st = [bytes.fromhex(x) for x in c["stack"]]
-                d = ds[c["descriptor"]]
-                if "fails" in c["reads"]:
-                    self.assertRaises(ValueError, sa.walk_stack, d, c["params"], c["slots"], st)
+                v = sa.parse_json(data)
+                if "value_sha256" in case:
+                    text = json.dumps(v, sort_keys=True, separators=(",", ":")).encode()
+                    self.assertEqual(hashlib.sha256(text).hexdigest(), case["value_sha256"])
                 else:
-                    leaf, values = sa.walk_stack(d, c["params"], c["slots"], st)
-                    self.assertEqual({"leaf": leaf, "values": values}, c["reads"])
+                    self.assertEqual(v, case["value"])
 
-    def test_continues(self):
-        v = self.load("continues.json")
-        ds = self.fixtures(v)
-        for c in v["cases"]:
-            with self.subTest(c["name"]):
-                got = sa.follow_stack(ds[c["descriptor"]], c["params"], c["slots"],
-                                      [bytes.fromhex(x) for x in c["stack"]], c["outputs"])
-                if "unknown" in c["next"]:
-                    self.assertIn("unknown", got)
-                    if UNIT_PART in c["next"]["unknown"]:
-                        self.assertIn(UNIT_PART, got["unknown"])
-                else:
-                    self.assertEqual(got, c["next"])
-
-UNIT_PART = "the reading needs a value from a part that is unit in the spend"
+    def test_a_version_3_file_names_the_rust_reader(self):
+        text = read(os.path.join(ROOT, "templates", "one_key", "descriptor.v3.json"))
+        with self.assertRaises(ValueError) as e:
+            sa.loads(text)
+        self.assertIn(RUST_READER, str(e.exception))
 
 
 def one_key():

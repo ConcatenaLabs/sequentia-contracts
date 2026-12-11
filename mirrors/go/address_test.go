@@ -1,6 +1,7 @@
 package sequentiaaddress
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -9,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 )
 
 func descriptorDirs(t *testing.T) []string {
@@ -169,7 +169,7 @@ type refusal struct {
 
 func applyEdit(t *testing.T, doc any, raw json.RawMessage) {
 	t.Helper()
-	opAny, err := decodeNumbers(newReading(), raw)
+	opAny, err := decodeNumbers(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,8 +230,8 @@ func applyEdit(t *testing.T, doc any, raw json.RawMessage) {
 	case hasKey(op, "suffix"):
 		setIn(step(target, last).(string) + op["suffix"].(string))
 	case hasKey(op, "repeat"):
-		n, _ := op["times"].(json.Number).Int64()
-		setIn(strings.Repeat(op["repeat"].(string), int(n)))
+		times, _ := op["times"].(json.Number).Int64()
+		setIn(strings.Repeat(op["repeat"].(string), int(times)))
 	default:
 		t.Fatalf("unknown edit %s", raw)
 	}
@@ -242,16 +242,20 @@ func hasKey(m map[string]any, k string) bool {
 	return ok
 }
 
-// basePath is a case's base: a template directory's descriptor.json, or the file named.
-func basePath(base string) string {
-	if strings.HasSuffix(base, ".json") {
-		return filepath.Join("..", "..", base)
+// basePath is a case's base: a template directory's descriptor.json, or the
+// file named.
+func basePath(c refusal) string {
+	if strings.HasSuffix(c.Base, ".json") {
+		return filepath.Join("..", "..", c.Base)
 	}
-	return filepath.Join("..", "..", base, "descriptor.json")
+	return filepath.Join("..", "..", c.Base, "descriptor.json")
 }
 
+// rustReader is what this reader says of every version 3 file.
+const rustReader = "read by the Rust reader alone"
+
 func refusalText(t *testing.T, c refusal) []byte {
-	raw := readFile(t, basePath(c.Base))
+	raw := readFile(t, basePath(c))
 	if len(c.Text) > 0 {
 		text := string(raw)
 		for _, r := range c.Text {
@@ -262,7 +266,7 @@ func refusalText(t *testing.T, c refusal) []byte {
 		}
 		return []byte(text)
 	}
-	doc, err := decodeNumbers(newReading(), raw)
+	doc, err := decodeNumbers(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,22 +294,6 @@ func refusalText(t *testing.T, c refusal) []byte {
 
 // TestRefusals reads every case of mirrors/fixtures/refusals.json and requires
 // each to be refused for its reason.
-// within runs f on a goroutine of its own and fails the test when it gives
-// no answer within the time, so that a reader that hangs fails its test
-// rather than stalling the run.
-func within[T any](t *testing.T, d time.Duration, what string, f func() T) T {
-	t.Helper()
-	done := make(chan T, 1)
-	go func() { done <- f() }()
-	select {
-	case v := <-done:
-		return v
-	case <-time.After(d):
-		t.Fatalf("%s: no answer within %s", what, d)
-	}
-	panic("unreachable")
-}
-
 func TestRefusals(t *testing.T) {
 	var doc struct {
 		Cases []refusal `json:"cases"`
@@ -319,15 +307,16 @@ func TestRefusals(t *testing.T) {
 	refusals := 0
 	for _, c := range doc.Cases {
 		raw := refusalText(t, c)
-		type read struct {
-			d   Descriptor
-			err error
+		d, err := ParseDescriptor(raw)
+		if strings.HasSuffix(c.Base, ".json") {
+			// Version 3 is the Rust reader's: this reader refuses every such
+			// file, at the lexical layer if its text breaks the rule there,
+			// else by naming the Rust reader.
+			if err == nil || !strings.Contains(err.Error(), rustReader) && !strings.Contains(err.Error(), c.Expect) {
+				t.Errorf("%s: %v", c.Name, err)
+			}
+			continue
 		}
-		r := within(t, 10*time.Second, c.Name, func() read {
-			d, err := ParseDescriptor(raw)
-			return read{d, err}
-		})
-		d, err := r.d, r.err
 		if c.Accept {
 			if err != nil {
 				t.Errorf("%s: refused: %v", c.Name, err)
@@ -348,6 +337,78 @@ func TestRefusals(t *testing.T) {
 		}
 	}
 	t.Logf("%d refusals made, each for its reason; %d files read", refusals, len(doc.Cases)-refusals)
+}
+
+type lexicalCase struct {
+	Name   string `json:"name"`
+	Hex    string `json:"hex"`
+	Recipe *struct {
+		Prefix string `json:"prefix"`
+		Fill   string `json:"fill"`
+		Suffix string `json:"suffix"`
+		Total  int    `json:"total"`
+	} `json:"recipe"`
+	Refused     *string         `json:"refused"`
+	Value       json.RawMessage `json:"value"`
+	ValueSHA256 string          `json:"value_sha256"`
+}
+
+// sortedJSON writes a value as compact JSON with sorted keys.
+func sortedJSON(v any) string {
+	b, _ := json.Marshal(v) // encoding/json sorts map keys
+	return string(b)
+}
+
+// TestLexical reads mirrors/fixtures/lexical.json: the lexical rule, on the
+// file's bytes.
+func TestLexical(t *testing.T) {
+	var doc struct {
+		Cases []lexicalCase `json:"cases"`
+	}
+	if err := json.Unmarshal(readFile(t, filepath.Join("..", "fixtures", "lexical.json")), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Cases) < 70 {
+		t.Fatalf("%d cases", len(doc.Cases))
+	}
+	for _, c := range doc.Cases {
+		var data []byte
+		if c.Recipe != nil {
+			r := c.Recipe
+			data = []byte(r.Prefix + strings.Repeat(r.Fill, r.Total-len(r.Prefix)-len(r.Suffix)) + r.Suffix)
+		} else {
+			var err error
+			if data, err = hex.DecodeString(c.Hex); err != nil {
+				t.Fatal(err)
+			}
+		}
+		v, err := ParseJSON(data)
+		switch {
+		case c.Refused != nil:
+			if err == nil || !strings.Contains(err.Error(), *c.Refused) || len(err.Error()) >= 200 {
+				t.Errorf("%s: %v, not %q", c.Name, err, *c.Refused)
+			}
+		case err != nil:
+			t.Errorf("%s: refused: %v", c.Name, err)
+		case c.ValueSHA256 != "":
+			sum := sha256.Sum256([]byte(sortedJSON(v)))
+			if hex.EncodeToString(sum[:]) != c.ValueSHA256 {
+				t.Errorf("%s: another value", c.Name)
+			}
+		default:
+			want, err := decodeNumbers(c.Value)
+			if err != nil || !reflect.DeepEqual(v, want) {
+				t.Errorf("%s: %v, not %s", c.Name, v, c.Value)
+			}
+		}
+	}
+}
+
+func TestAVersion3FileNamesTheRustReader(t *testing.T) {
+	_, err := ParseDescriptor(readFile(t, filepath.Join("..", "..", "templates", "one_key", "descriptor.v3.json")))
+	if err == nil || !strings.Contains(err.Error(), rustReader) {
+		t.Errorf("%v", err)
+	}
 }
 
 func unsortedRoot(n *node, leaves map[string]LeafVector) []byte {
@@ -409,7 +470,7 @@ func oneKey(t *testing.T) []byte {
 
 // resealed edits the one-key template and recomputes its hash.
 func resealed(t *testing.T, edit func(map[string]any)) []byte {
-	v, err := decodeNumbers(newReading(), oneKey(t))
+	v, err := decodeNumbers(oneKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

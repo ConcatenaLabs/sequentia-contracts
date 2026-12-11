@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // NUMSKey is BIP341's point with no known discrete logarithm: an output whose
@@ -73,37 +73,9 @@ func descriptorShape(template map[string]any) map[string]any {
 	}
 }
 
-// at is where in the file a value is: a chain of steps from the root, made
-// at no cost per element and written out only for a refusal.
-type at struct {
-	up  *at
-	key string // ".name", or "" for an index
-	idx int
-}
-
-func atRoot(name string) *at        { return &at{key: name} }
-func (p *at) field(name string) *at { return &at{up: p, key: "." + name} }
-func (p *at) index(i int) *at       { return &at{up: p, idx: i} }
-func (p *at) String() string {
-	var parts []string
-	for q := p; q != nil; q = q.up {
-		if q.key != "" {
-			parts = append(parts, q.key)
-		} else {
-			parts = append(parts, "["+strconv.Itoa(q.idx)+"]")
-		}
-	}
-	var sb strings.Builder
-	for i := len(parts) - 1; i >= 0; i-- {
-		sb.WriteString(parts[i])
-	}
-	return sb.String()
-}
-
-func isInt(bg *budget, n json.Number) bool {
+func isInt(n json.Number) bool {
 	s := string(n)
-	bg.step(1 + len(s))
-	if s == "" || len(s) > 16 {
+	if s == "" {
 		return false
 	}
 	for _, c := range s {
@@ -115,25 +87,21 @@ func isInt(bg *budget, n json.Number) bool {
 	return ok && b.Cmp(integerLimit) < 0
 }
 
-// checkNumbers refuses a number that is not an integer in [0, 2^53).
-// Recursive over the JSON, whose depth checkNoRepeats has bounded.
-func checkNumbers(bg *budget, v any, p *at) error {
-	bg.step(1)
+func checkNumbers(v any, at string) error {
 	switch x := v.(type) {
 	case json.Number:
-		if !isInt(bg, x) {
-			bg.step(len(x))
-			return fmt.Errorf("%s: %s is not an integer in [0, 2^53)", p, x)
+		if !isInt(x) {
+			return fmt.Errorf("%s: %s is not an integer in [0, 2^53)", at, x)
 		}
 	case []any:
 		for i, e := range x {
-			if err := checkNumbers(bg, e, p.index(i)); err != nil {
+			if err := checkNumbers(e, fmt.Sprintf("%s[%d]", at, i)); err != nil {
 				return err
 			}
 		}
 	case map[string]any:
-		for _, k := range sortedKeys(bg, x) {
-			if err := checkNumbers(bg, x[k], p.field(k)); err != nil {
+		for _, k := range sortedKeys(x) {
+			if err := checkNumbers(x[k], at+"."+k); err != nil {
 				return err
 			}
 		}
@@ -141,46 +109,42 @@ func checkNumbers(bg *budget, v any, p *at) error {
 	return nil
 }
 
-// sortedKeys returns an object's keys in order, charged by their number and
-// length.
-func sortedKeys(bg *budget, m map[string]any) []string {
+func sortedKeys(m map[string]any) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
-		bg.step(1 + len(k))
 		out = append(out, k)
 	}
 	sort.Strings(out)
 	return out
 }
 
-func checkShape(bg *budget, v any, shape any, p *at) error {
-	bg.step(1)
+func checkShape(v any, shape any, at string) error {
 	switch s := shape.(type) {
 	case string:
 		switch s {
 		case "any", "tree":
 			return nil
 		case "int":
-			if n, ok := v.(json.Number); !ok || !isInt(bg, n) {
-				return fmt.Errorf("%s: %s is not an integer in [0, 2^53)", p, brief(bg, v))
+			if n, ok := v.(json.Number); !ok || !isInt(n) {
+				return fmt.Errorf("%s: %v is not an integer in [0, 2^53)", at, v)
 			}
 		case "str":
 			if _, ok := v.(string); !ok {
-				return fmt.Errorf("%s is not a string", p)
+				return fmt.Errorf("%s is not a string", at)
 			}
 		case "str|null":
 			if _, ok := v.(string); !ok && v != nil {
-				return fmt.Errorf("%s is not a string or null", p)
+				return fmt.Errorf("%s is not a string or null", at)
 			}
 		}
 		return nil
 	case []any:
 		arr, ok := v.([]any)
 		if !ok {
-			return fmt.Errorf("%s is not an array", p)
+			return fmt.Errorf("%s is not an array", at)
 		}
 		for i, e := range arr {
-			if err := checkShape(bg, e, s[0], p.index(i)); err != nil {
+			if err := checkShape(e, s[0], fmt.Sprintf("%s[%d]", at, i)); err != nil {
 				return err
 			}
 		}
@@ -188,52 +152,38 @@ func checkShape(bg *budget, v any, shape any, p *at) error {
 	case map[string]any:
 		obj, ok := v.(map[string]any)
 		if !ok {
-			return fmt.Errorf("%s is not an object", p)
+			return fmt.Errorf("%s is not an object", at)
 		}
-		for _, k := range sortedKeys(bg, obj) {
-			if _, ok := s[k]; !ok {
-				if _, ok := s[k+"?"]; !ok {
-					return fmt.Errorf("%s: unknown field %s", p, k)
-				}
+		fields := map[string]string{}
+		for k := range s {
+			fields[strings.TrimSuffix(k, "?")] = k
+		}
+		for _, k := range sortedKeys(obj) {
+			if _, ok := fields[k]; !ok {
+				return fmt.Errorf("%s: unknown field %s", at, k)
 			}
 		}
-		names := make([]string, 0, len(s))
-		for k := range s {
-			names = append(names, k)
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
 		}
 		sort.Strings(names)
-		for _, key := range names {
-			bg.step(1)
-			name := strings.TrimSuffix(key, "?")
+		for _, name := range names {
+			key := fields[name]
 			if e, ok := obj[name]; ok {
-				if err := checkShape(bg, e, s[key], p.field(name)); err != nil {
+				if err := checkShape(e, s[key], at+"."+name); err != nil {
 					return err
 				}
 			} else if !strings.HasSuffix(key, "?") {
-				return fmt.Errorf("%s: missing field %s", p, name)
+				return fmt.Errorf("%s: missing field %s", at, name)
 			}
 		}
 		return nil
 	}
-	return fmt.Errorf("%s: unknown shape", p)
+	return fmt.Errorf("%s: unknown shape", at)
 }
 
-// brief writes a scalar for a message, at most 64 characters of it.
-func brief(bg *budget, v any) string {
-	s := fmt.Sprint(v)
-	switch v.(type) {
-	case map[string]any, []any:
-		s = "a value"
-	}
-	if len(s) > 64 {
-		s = s[:64] + "..."
-	}
-	bg.step(len(s))
-	return s
-}
-
-func printable(bg *budget, s string) bool {
-	bg.step(1 + len(s))
+func printable(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] < 0x20 || s[i] >= 0x7f {
 			return false
@@ -242,25 +192,24 @@ func printable(bg *budget, s string) bool {
 	return true
 }
 
-func checkASCII(bg *budget, v any, p *at) error {
-	bg.step(1)
+func checkASCII(v any, at string) error {
 	switch x := v.(type) {
 	case string:
-		if !printable(bg, x) {
-			return fmt.Errorf("%s: a template is printable ASCII", p)
+		if !printable(x) {
+			return fmt.Errorf("%s: a template is printable ASCII", at)
 		}
 	case []any:
 		for i, e := range x {
-			if err := checkASCII(bg, e, p.index(i)); err != nil {
+			if err := checkASCII(e, fmt.Sprintf("%s[%d]", at, i)); err != nil {
 				return err
 			}
 		}
 	case map[string]any:
-		for _, k := range sortedKeys(bg, x) {
-			if !printable(bg, k) {
-				return fmt.Errorf("%s: a template is printable ASCII", p)
+		for _, k := range sortedKeys(x) {
+			if !printable(k) {
+				return fmt.Errorf("%s: a template is printable ASCII", at)
 			}
-			if err := checkASCII(bg, x[k], p.field(k)); err != nil {
+			if err := checkASCII(x[k], at+"."+k); err != nil {
 				return err
 			}
 		}
@@ -268,67 +217,255 @@ func checkASCII(bg *budget, v any, p *at) error {
 	return nil
 }
 
-// checkNoRepeats refuses JSON text in which an object names a field twice,
-// since readers differ on which of the two they keep, that nests arrays and
-// objects deeper than maxJSONDepth, or that has text after the value. Charged
-// by the text's length and a step per token.
-func checkNoRepeats(bg *budget, raw []byte) error {
-	bg.step(len(raw))
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var walk func(depth int) error
-	walk = func(depth int) error {
-		bg.step(1)
-		tok, err := dec.Token()
+// MaxFileBytes is the most bytes a descriptor file may hold.
+const MaxFileBytes = 512 * 1024
+
+// brief is at most n characters of s, for a message.
+func brief(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
+
+// checkJSONText is the lexical rule for a descriptor file (docs/descriptor.md,
+// The file's text), checked on its bytes before encoding/json reads them: at
+// most 512 KiB of UTF-8 with no byte order mark; numbers of digits only, no
+// leading zero, below 2^53; string escapes valid, a surrogate escape only as a
+// pair; no raw control character in a string; spaces, tabs, line feeds and
+// carriage returns only between tokens; an object names a field once; at most
+// 300 levels of arrays and objects; nothing after the value.
+func checkJSONText(data []byte) error {
+	if len(data) > MaxFileBytes {
+		return fmt.Errorf("the file is %d bytes, more than the limit of %d", len(data), MaxFileBytes)
+	}
+	if !utf8.Valid(data) {
+		return errors.New("the file is not UTF-8")
+	}
+	if bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}) {
+		return errors.New("the file starts with a byte order mark")
+	}
+	n, i := len(data), 0
+	malformed := func() error { return fmt.Errorf("the JSON is malformed at byte %d", i) }
+	ws := func() {
+		for i < n && (data[i] == ' ' || data[i] == '\t' || data[i] == '\n' || data[i] == '\r') {
+			i++
+		}
+	}
+	invalid := errors.New("a string holds an invalid escape")
+	unpaired := errors.New("a string holds an unpaired surrogate escape")
+	hex4 := func(at int) (int, error) {
+		if at+4 > n {
+			return 0, invalid
+		}
+		v := 0
+		for _, c := range data[at : at+4] {
+			switch {
+			case c >= '0' && c <= '9':
+				v = v<<4 | int(c-'0')
+			case c >= 'a' && c <= 'f':
+				v = v<<4 | int(c-'a'+10)
+			case c >= 'A' && c <= 'F':
+				v = v<<4 | int(c-'A'+10)
+			default:
+				return 0, invalid
+			}
+		}
+		return v, nil
+	}
+	// The string at i, decoded; i after its closing quote.
+	str := func() (string, error) {
+		start := i
+		i++
+		for {
+			if i >= n {
+				return "", malformed()
+			}
+			c := data[i]
+			switch {
+			case c == '"':
+				i++
+				var s string
+				if err := json.Unmarshal(data[start:i], &s); err != nil {
+					return "", malformed()
+				}
+				return s, nil
+			case c < 0x20:
+				return "", errors.New("a string holds a raw control character")
+			case c == '\\':
+				if i+1 >= n {
+					return "", invalid
+				}
+				e := data[i+1]
+				if e == 'u' {
+					u, err := hex4(i + 2)
+					if err != nil {
+						return "", err
+					}
+					switch {
+					case u >= 0xdc00 && u <= 0xdfff:
+						return "", unpaired
+					case u >= 0xd800 && u <= 0xdbff:
+						if i+8 > n || data[i+6] != '\\' || data[i+7] != 'u' {
+							return "", unpaired
+						}
+						w, err := hex4(i + 8)
+						if err != nil {
+							return "", err
+						}
+						if w < 0xdc00 || w > 0xdfff {
+							return "", unpaired
+						}
+						i += 12
+					default:
+						i += 6
+					}
+					continue
+				}
+				if !strings.ContainsRune(`"\\/bfnrt`, rune(e)) {
+					return "", invalid
+				}
+				i += 2
+			default:
+				i++
+			}
+		}
+	}
+	isNumberByte := func(c byte) bool { return c >= '0' && c <= '9' || strings.IndexByte("+-.eE", c) >= 0 }
+	number := func() error {
+		start := i
+		for i < n && isNumberByte(data[i]) {
+			i++
+		}
+		token := string(data[start:i])
+		ok := len(token) > 0 && len(token) <= 16 && !(len(token) > 1 && token[0] == '0')
+		for _, c := range token {
+			ok = ok && c >= '0' && c <= '9'
+		}
+		if ok {
+			v, err := strconv.ParseUint(token, 10, 64)
+			ok = err == nil && v < 1<<53
+		}
+		if !ok {
+			return fmt.Errorf("%s is not an integer in [0, 2^53)", brief(token, 32))
+		}
+		return nil
+	}
+	// Iterative: a stack of the open containers, each object with its field
+	// names (nil for an array).
+	var stack []map[string]bool
+	field := func(names map[string]bool) error {
+		if i >= n || data[i] != '"' {
+			return malformed()
+		}
+		k, err := str()
 		if err != nil {
 			return err
 		}
-		delim, ok := tok.(json.Delim)
-		if !ok {
-			return nil
+		if names[k] {
+			return fmt.Errorf("field %s appears twice", brief(k, 64))
 		}
-		if depth+1 > maxJSONDepth {
-			return fmt.Errorf("the JSON nests deeper than %d levels", maxJSONDepth)
+		names[k] = true
+		ws()
+		if i >= n || data[i] != ':' {
+			return malformed()
 		}
-		switch delim {
-		case '{':
-			seen := map[string]bool{}
-			for dec.More() {
-				bg.step(1)
-				kt, err := dec.Token()
-				if err != nil {
-					return err
+		i++
+		ws()
+		return nil
+	}
+	ws()
+	for {
+		// A value at i.
+		if i >= n {
+			return malformed()
+		}
+		c := data[i]
+		switch {
+		case c == '{' || c == '[':
+			if len(stack) >= maxJSONDepth {
+				return fmt.Errorf("the JSON nests deeper than %d levels", maxJSONDepth)
+			}
+			i++
+			ws()
+			if c == '{' {
+				stack = append(stack, map[string]bool{})
+				if i < n && data[i] == '}' {
+					i++
+					stack = stack[:len(stack)-1]
+				} else {
+					if err := field(stack[len(stack)-1]); err != nil {
+						return err
+					}
+					continue
 				}
-				k, _ := kt.(string)
-				if seen[k] {
-					return fmt.Errorf("field %s appears twice", k)
-				}
-				seen[k] = true
-				if err := walk(depth + 1); err != nil {
-					return err
+			} else {
+				stack = append(stack, nil)
+				if i < n && data[i] == ']' {
+					i++
+					stack = stack[:len(stack)-1]
+				} else {
+					continue
 				}
 			}
-		case '[':
-			for dec.More() {
-				if err := walk(depth + 1); err != nil {
-					return err
+		case c == '"':
+			if _, err := str(); err != nil {
+				return err
+			}
+		case c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.':
+			if err := number(); err != nil {
+				return err
+			}
+		case bytes.HasPrefix(data[i:], []byte("true")):
+			i += 4
+		case bytes.HasPrefix(data[i:], []byte("false")):
+			i += 5
+		case bytes.HasPrefix(data[i:], []byte("null")):
+			i += 4
+		default:
+			return malformed()
+		}
+		// After a value: close containers or go on to the next element.
+		next := false
+		for !next {
+			ws()
+			if len(stack) == 0 {
+				if i != n {
+					return errors.New("the JSON has text after its value")
 				}
+				return nil
+			}
+			top := stack[len(stack)-1]
+			switch {
+			case i < n && data[i] == ',':
+				i++
+				ws()
+				if top != nil {
+					if err := field(top); err != nil {
+						return err
+					}
+				}
+				next = true
+			case i < n && (top == nil && data[i] == ']' || top != nil && data[i] == '}'):
+				i++
+				stack = stack[:len(stack)-1]
+			default:
+				return malformed()
 			}
 		}
-		_, err = dec.Token()
-		return err
 	}
-	if err := walk(0); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("trailing data after the JSON value")
-	}
-	return nil
 }
 
-func decodeNumbers(bg *budget, raw []byte) (any, error) {
-	bg.step(len(raw))
+// ParseJSON reads JSON text once checkJSONText has passed it, numbers as
+// json.Number.
+func ParseJSON(raw []byte) (any, error) {
+	if err := checkJSONText(raw); err != nil {
+		return nil, err
+	}
+	return decodeNumbers(raw)
+}
+
+func decodeNumbers(raw []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
@@ -381,7 +518,6 @@ type model struct {
 	slots       []field
 	tree        *node
 	paths       []pathEntry
-	byName      map[string]int // index into params, or -1-index into slots
 }
 
 func str(m map[string]any, k string) string {
@@ -389,114 +525,66 @@ func str(m map[string]any, k string) string {
 	return s
 }
 
-func fields(bg *budget, v any) []field {
+func fields(v any) []field {
 	var out []field
 	for _, e := range v.([]any) {
-		bg.step(1)
 		p := e.(map[string]any)
 		out = append(out, field{str(p, "name"), str(p, "type"), str(p, "role")})
 	}
 	return out
 }
 
-func witnesses(bg *budget, v any) []witness {
+func witnesses(v any) []witness {
 	var out []witness
 	for _, e := range v.([]any) {
-		bg.step(1)
 		w := e.(map[string]any)
 		out = append(out, witness{str(w, "name"), str(w, "type"), str(w, "source")})
 	}
 	return out
 }
 
-// readItems reads a tapscript leaf's items, each charged.
-func readItems(bg *budget, body any, p *at) ([]item, error) {
-	arr, ok := body.([]any)
-	if !ok {
-		return nil, fmt.Errorf("%s is not an array", p)
-	}
-	var items []item
-	for i, e := range arr {
-		bg.step(1)
-		ip := p.index(i)
-		switch x := e.(type) {
-		case string:
-			b, err := unhexAny(bg, x)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %v", ip, err)
-			}
-			if len(b) == 0 {
-				return nil, fmt.Errorf("%s: empty", ip)
-			}
-			items = append(items, item{k: "bytes", b: b})
-		case map[string]any:
-			if len(x) != 1 {
-				return nil, fmt.Errorf(`%s: an item is hex, {"push": P} or {"num": P}`, ip)
-			}
-			for k, pv := range x {
-				bg.step(len(k))
-				if k != "push" && k != "num" {
-					return nil, fmt.Errorf("%s: unknown field %s", ip, k)
-				}
-				s, ok := pv.(string)
-				if !ok {
-					return nil, fmt.Errorf("%s.%s is not a string", ip, k)
-				}
-				bg.step(len(s))
-				items = append(items, item{k: k, p: s})
-			}
-		default:
-			return nil, fmt.Errorf(`%s: an item is hex, {"push": P} or {"num": P}`, ip)
-		}
-	}
-	return items, nil
-}
-
-func readNode(bg *budget, v any, depth int, p *at) (*node, error) {
-	bg.step(1)
+func readNode(v any, depth int, at string) (*node, error) {
 	if depth > maxTreeDepth {
-		return nil, fmt.Errorf("%s: the tree is deeper than %d", p, maxTreeDepth)
+		return nil, fmt.Errorf("%s: the tree is deeper than %d", at, maxTreeDepth)
 	}
 	obj, ok := v.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("%s is not an object", p)
+		return nil, fmt.Errorf("%s is not an object", at)
 	}
 	if kids, ok := obj["branch"]; ok {
-		for _, k := range sortedKeys(bg, obj) {
+		for _, k := range sortedKeys(obj) {
 			if k != "branch" {
-				return nil, fmt.Errorf("%s: unknown field %s", p, k)
+				return nil, fmt.Errorf("%s: unknown field %s", at, k)
 			}
 		}
 		arr, ok := kids.([]any)
-		bp := p.field("branch")
 		if !ok || len(arr) != 2 {
-			return nil, fmt.Errorf("%s is not an array of two nodes", bp)
+			return nil, fmt.Errorf("%s.branch is not an array of two nodes", at)
 		}
-		a, err := readNode(bg, arr[0], depth+1, bp.index(0))
+		a, err := readNode(arr[0], depth+1, at+".branch[0]")
 		if err != nil {
 			return nil, err
 		}
-		b, err := readNode(bg, arr[1], depth+1, bp.index(1))
+		b, err := readNode(arr[1], depth+1, at+".branch[1]")
 		if err != nil {
 			return nil, err
 		}
 		return &node{kind: "branch", a: a, b: b}, nil
 	}
 	kinds := []string{"simplicity", "tapscript", "data"}
-	for _, k := range sortedKeys(bg, obj) {
+	for _, k := range sortedKeys(obj) {
 		if k != "leaf" && k != "simplicity" && k != "tapscript" && k != "data" {
-			return nil, fmt.Errorf("%s: unknown field %s", p, k)
+			return nil, fmt.Errorf("%s: unknown field %s", at, k)
 		}
 	}
 	nameV, ok := obj["leaf"]
 	if !ok {
-		return nil, fmt.Errorf("%s: missing field leaf", p)
+		return nil, fmt.Errorf("%s: missing field leaf", at)
 	}
 	name, ok := nameV.(string)
 	if !ok {
-		return nil, fmt.Errorf("%s.leaf is not a string", p)
+		return nil, fmt.Errorf("%s.leaf is not a string", at)
 	}
-	bg.step(len(name))
 	var present []string
 	for _, k := range kinds {
 		if _, ok := obj[k]; ok {
@@ -504,46 +592,74 @@ func readNode(bg *budget, v any, depth int, p *at) (*node, error) {
 		}
 	}
 	if len(present) != 1 {
-		return nil, fmt.Errorf("%s: a leaf has exactly one of simplicity, tapscript and data", p)
+		return nil, fmt.Errorf("%s: a leaf has exactly one of simplicity, tapscript and data", at)
 	}
 	body := obj[present[0]]
 	switch present[0] {
 	case "simplicity":
-		if err := checkShape(bg, body, simplicityLeafShape, p.field("simplicity")); err != nil {
+		if err := checkShape(body, simplicityLeafShape, at+".simplicity"); err != nil {
 			return nil, err
 		}
 		s := body.(map[string]any)
 		return &node{kind: "simplicity", name: name, cmr: str(s, "cmr"), sha: str(s, "source_sha256"),
-			source: str(s, "source"), witness: witnesses(bg, s["witness"])}, nil
+			source: str(s, "source"), witness: witnesses(s["witness"])}, nil
 	case "tapscript":
-		items, err := readItems(bg, body, p.field("tapscript"))
-		if err != nil {
-			return nil, err
+		arr, ok := body.([]any)
+		if !ok {
+			return nil, fmt.Errorf("%s.tapscript is not an array", at)
+		}
+		var items []item
+		for i, e := range arr {
+			iat := fmt.Sprintf("%s.tapscript[%d]", at, i)
+			switch x := e.(type) {
+			case string:
+				b, err := unhexAny(x)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %v", iat, err)
+				}
+				if len(b) == 0 {
+					return nil, fmt.Errorf("%s: empty", iat)
+				}
+				items = append(items, item{k: "bytes", b: b})
+			case map[string]any:
+				if len(x) != 1 {
+					return nil, fmt.Errorf(`%s: an item is hex, {"push": P} or {"num": P}`, iat)
+				}
+				for k, pv := range x {
+					if k != "push" && k != "num" {
+						return nil, fmt.Errorf("%s: unknown field %s", iat, k)
+					}
+					p, ok := pv.(string)
+					if !ok {
+						return nil, fmt.Errorf("%s.%s is not a string", iat, k)
+					}
+					items = append(items, item{k: k, p: p})
+				}
+			default:
+				return nil, fmt.Errorf(`%s: an item is hex, {"push": P} or {"num": P}`, iat)
+			}
 		}
 		return &node{kind: "tapscript", name: name, items: items}, nil
 	default:
 		arr, ok := body.([]any)
 		if !ok {
-			return nil, fmt.Errorf("%s.data is not an array of names", p)
+			return nil, fmt.Errorf("%s.data is not an array of names", at)
 		}
 		var values []string
 		for _, e := range arr {
-			bg.step(1)
 			s, ok := e.(string)
 			if !ok {
-				return nil, fmt.Errorf("%s.data is not an array of names", p)
+				return nil, fmt.Errorf("%s.data is not an array of names", at)
 			}
-			bg.step(len(s))
 			values = append(values, s)
 		}
 		return &node{kind: "data", name: name, values: values}, nil
 	}
 }
 
-func paths(bg *budget, v any) []pathEntry {
+func paths(v any) []pathEntry {
 	var out []pathEntry
 	for _, e := range v.([]any) {
-		bg.step(1)
 		p := e.(map[string]any)
 		l, has := p["leaf"]
 		ls, _ := l.(string)
@@ -556,22 +672,21 @@ func paths(bg *budget, v any) []pathEntry {
 // version 1 template is branch(program, params): its program the leaf
 // "program", its parameters in order the data leaf "params", and every path
 // but the key path a spend of the program.
-func readModel(bg *budget, version int, t map[string]any) (*model, error) {
+func readModel(version int, t map[string]any) (*model, error) {
 	kp, has := t["key_path"]
 	kps, _ := kp.(string)
-	m := &model{internalKey: str(t, "internal_key"), keyPath: kps, hasKeyPath: has, params: fields(bg, t["params"])}
+	m := &model{internalKey: str(t, "internal_key"), keyPath: kps, hasKeyPath: has, params: fields(t["params"])}
 	if version == 1 {
 		prog := t["program"].(map[string]any)
 		var values []string
 		for _, p := range m.params {
-			bg.step(1)
 			values = append(values, p.name)
 		}
 		m.tree = &node{kind: "branch",
 			a: &node{kind: "simplicity", name: v1ProgramLeaf, cmr: str(prog, "cmr"), sha: str(prog, "source_sha256"),
-				source: str(prog, "source"), witness: witnesses(bg, prog["witness"])},
+				source: str(prog, "source"), witness: witnesses(prog["witness"])},
 			b: &node{kind: "data", name: v1DataLeaf, values: values}}
-		for _, p := range paths(bg, t["paths"]) {
+		for _, p := range paths(t["paths"]) {
 			if !(has && p.name == kps) {
 				p.leaf, p.hasLeaf = v1ProgramLeaf, true
 			}
@@ -579,35 +694,28 @@ func readModel(bg *budget, version int, t map[string]any) (*model, error) {
 		}
 		return m, nil
 	}
-	m.slots = fields(bg, t["slots"])
-	tree, err := readNode(bg, t["tree"], 0, atRoot("template").field("tree"))
+	m.slots = fields(t["slots"])
+	tree, err := readNode(t["tree"], 0, "template.tree")
 	if err != nil {
 		return nil, err
 	}
 	m.tree = tree
-	m.paths = paths(bg, t["paths"])
+	m.paths = paths(t["paths"])
 	return m, nil
 }
 
-// field finds a parameter or a slot by name, through a map made once.
 func (m *model) field(name string) (*field, bool) {
-	if m.byName == nil {
-		m.byName = map[string]int{}
-		for i := len(m.slots) - 1; i >= 0; i-- {
-			m.byName[m.slots[i].name] = -1 - i
-		}
-		for i := len(m.params) - 1; i >= 0; i-- {
-			m.byName[m.params[i].name] = i
+	for i := range m.params {
+		if m.params[i].name == name {
+			return &m.params[i], false
 		}
 	}
-	i, ok := m.byName[name]
-	switch {
-	case !ok:
-		return nil, false
-	case i >= 0:
-		return &m.params[i], false
+	for i := range m.slots {
+		if m.slots[i].name == name {
+			return &m.slots[i], true
+		}
 	}
-	return &m.slots[-1-i], true
+	return nil, false
 }
 
 type placed struct {
@@ -615,15 +723,14 @@ type placed struct {
 	depth int
 }
 
-func leavesOf(bg *budget, n *node, depth int) []placed {
-	bg.step(1)
+func leavesOf(n *node, depth int) []placed {
 	if n.kind == "branch" {
-		return append(leavesOf(bg, n.a, depth+1), leavesOf(bg, n.b, depth+1)...)
+		return append(leavesOf(n.a, depth+1), leavesOf(n.b, depth+1)...)
 	}
 	return []placed{{n, depth}}
 }
 
-func badName(bg *budget, s string) bool { return s == "" || !printable(bg, s) }
+func badName(s string) bool { return s == "" || !printable(s) }
 
 func contains(list []string, s string) bool {
 	for _, x := range list {
@@ -635,18 +742,13 @@ func contains(list []string, s string) bool {
 }
 
 // check applies every rule a reader checks without a compiler.
-func (m *model) check(bg *budget) error {
-	internal, err := unhex(bg, m.internalKey, 32)
+func (m *model) check() error {
+	internal, err := unhex(m.internalKey, 32)
 	if err != nil {
 		return fmt.Errorf("internal_key: %v", err)
 	}
 	if _, err := liftX(new(big.Int).SetBytes(internal)); err != nil {
 		return fmt.Errorf("internal_key: %v", err)
-	}
-	pathNames := map[string]bool{}
-	for _, p := range m.paths {
-		bg.step(1 + len(p.name))
-		pathNames[p.name] = true
 	}
 	if m.internalKey == NUMSKey {
 		if m.hasKeyPath {
@@ -656,7 +758,11 @@ func (m *model) check(bg *budget) error {
 		if !m.hasKeyPath {
 			return errors.New("the internal key is not the NUMS key and the template declares no key path")
 		}
-		if !pathNames[m.keyPath] {
+		ok := false
+		for _, p := range m.paths {
+			ok = ok || p.name == m.keyPath
+		}
+		if !ok {
 			return fmt.Errorf("key_path %s is not one of the template's paths", m.keyPath)
 		}
 	}
@@ -666,8 +772,7 @@ func (m *model) check(bg *budget) error {
 		group []field
 	}{{"parameter", m.params}, {"slot", m.slots}} {
 		for _, p := range g.group {
-			bg.step(1)
-			if badName(bg, p.name) {
+			if badName(p.name) {
 				return fmt.Errorf("%s name %q is empty or not printable", g.kind, p.name)
 			}
 			if seen[p.name] {
@@ -689,14 +794,12 @@ func (m *model) check(bg *budget) error {
 		}
 	}
 	leafNames, used, spendable := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	var spendableOrder []string
-	for _, pl := range leavesOf(bg, m.tree, 0) {
+	for _, pl := range leavesOf(m.tree, 0) {
 		n := pl.n
-		bg.step(1)
 		if pl.depth > maxTreeDepth {
 			return fmt.Errorf("leaf %s is deeper than %d", n.name, maxTreeDepth)
 		}
-		if badName(bg, n.name) {
+		if badName(n.name) {
 			return fmt.Errorf("leaf name %q is empty or not printable", n.name)
 		}
 		if leafNames[n.name] {
@@ -709,7 +812,6 @@ func (m *model) check(bg *budget) error {
 				return fmt.Errorf("data leaf %s commits to nothing", n.name)
 			}
 			for _, v := range n.values {
-				bg.step(1)
 				if f, _ := m.field(v); f == nil {
 					return fmt.Errorf("data leaf %s: %s is no parameter or slot", n.name, v)
 				}
@@ -717,12 +819,10 @@ func (m *model) check(bg *budget) error {
 			}
 		case "tapscript":
 			spendable[n.name] = true
-			spendableOrder = append(spendableOrder, n.name)
 			if len(n.items) == 0 {
 				return fmt.Errorf("tapscript leaf %s is empty", n.name)
 			}
 			for _, it := range n.items {
-				bg.step(1)
 				if it.k == "bytes" {
 					continue
 				}
@@ -743,11 +843,9 @@ func (m *model) check(bg *budget) error {
 			}
 		default:
 			spendable[n.name] = true
-			spendableOrder = append(spendableOrder, n.name)
 			wnames := map[string]bool{}
 			for _, w := range n.witness {
-				bg.step(1)
-				if badName(bg, w.name) || wnames[w.name] {
+				if badName(w.name) || wnames[w.name] {
 					return fmt.Errorf("leaf %s: witness %q is empty, not printable or named twice", n.name, w.name)
 				}
 				wnames[w.name] = true
@@ -755,20 +853,18 @@ func (m *model) check(bg *budget) error {
 					return err
 				}
 			}
-			bg.step(len(n.source))
 			if !sourceName.MatchString(n.source) {
 				return fmt.Errorf("leaf %s: source %q is not a file name of the form <name>.simf beside the descriptor", n.name, n.source)
 			}
-			if _, err := unhex(bg, n.cmr, 32); err != nil {
+			if _, err := unhex(n.cmr, 32); err != nil {
 				return fmt.Errorf("leaf %s: cmr: %v", n.name, err)
 			}
-			if _, err := unhex(bg, n.sha, 32); err != nil {
+			if _, err := unhex(n.sha, 32); err != nil {
 				return fmt.Errorf("leaf %s: source_sha256: %v", n.name, err)
 			}
 		}
 	}
 	for _, p := range append(append([]field{}, m.params...), m.slots...) {
-		bg.step(1)
 		if !used[p.name] {
 			return fmt.Errorf("%s is in no leaf, so it does not change the output", p.name)
 		}
@@ -778,8 +874,7 @@ func (m *model) check(bg *budget) error {
 	}
 	pnames, covered := map[string]bool{}, map[string]bool{}
 	for _, p := range m.paths {
-		bg.step(1)
-		if badName(bg, p.name) || pnames[p.name] {
+		if badName(p.name) || pnames[p.name] {
 			return fmt.Errorf("path name %q is empty, not printable or used twice", p.name)
 		}
 		pnames[p.name] = true
@@ -798,8 +893,7 @@ func (m *model) check(bg *budget) error {
 		}
 	}
 	var unspent []string
-	for _, l := range spendableOrder {
-		bg.step(1)
+	for l := range spendable {
 		if !covered[l] {
 			unspent = append(unspent, l)
 		}
@@ -817,24 +911,28 @@ func (m *model) checkWitness(leaf string, w witness) error {
 	}
 	for _, g := range []struct {
 		prefix, kind string
-		slot         bool
-	}{{"param:", "parameter", false}, {"slot:", "slot", true}} {
+		group        []field
+	}{{"param:", "parameter", m.params}, {"slot:", "slot", m.slots}} {
 		if name, ok := strings.CutPrefix(w.source, g.prefix); ok {
-			if p, isSlot := m.field(name); p != nil && isSlot == g.slot {
-				if p.ty != w.ty {
-					return fmt.Errorf("leaf %s: witness %s: type %s is not the %s's %s", leaf, w.name, w.ty, g.kind, p.ty)
+			for _, p := range g.group {
+				if p.name == name {
+					if p.ty != w.ty {
+						return fmt.Errorf("leaf %s: witness %s: type %s is not the %s's %s", leaf, w.name, w.ty, g.kind, p.ty)
+					}
+					return nil
 				}
-				return nil
 			}
 			return fmt.Errorf("leaf %s: witness %s: %s is no %s", leaf, w.name, name, g.kind)
 		}
 	}
 	if name, ok := strings.CutPrefix(w.source, "signature:sig_all_hash:"); ok {
-		if p, isSlot := m.field(name); p != nil && !isSlot {
-			if p.ty != "Pubkey" || w.ty != "Signature" {
-				return fmt.Errorf("leaf %s: witness %s: a signature is of type Signature, by a Pubkey parameter", leaf, w.name)
+		for _, p := range m.params {
+			if p.name == name {
+				if p.ty != "Pubkey" || w.ty != "Signature" {
+					return fmt.Errorf("leaf %s: witness %s: a signature is of type Signature, by a Pubkey parameter", leaf, w.name)
+				}
+				return nil
 			}
-			return nil
 		}
 		return fmt.Errorf("leaf %s: witness %s: %s is no parameter", leaf, w.name, name)
 	}
@@ -843,9 +941,9 @@ func (m *model) checkWitness(leaf string, w witness) error {
 
 // value reads a parameter's or slot's value: lowercase hex of exactly its
 // type's width, which its role does not rule out.
-func (m *model) value(bg *budget, values map[string]string, name string) ([]byte, error) {
+func (m *model) value(values map[string]string, name string) ([]byte, error) {
 	f, _ := m.field(name)
-	b, err := unhex(bg, values[name], widths[f.ty])
+	b, err := unhex(values[name], widths[f.ty])
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", name, err)
 	}
@@ -863,38 +961,21 @@ func (m *model) value(bg *budget, values map[string]string, name string) ([]byte
 	return b, nil
 }
 
-// ParseDescriptor reads a descriptor file of version 1, 2 or 3, refusing an
+// ParseDescriptor reads a descriptor file of version 1 or 2, refusing an
 // object that names a field twice, a field its version does not list, a
 // number other than an integer in [0, 2^53), text in the template that is not
 // printable ASCII, a template hash that does not match, and a tree,
-// parameter, slot or path that breaks a rule of the specification. One
-// reading: the text, its parse and every check.
-func ParseDescriptor(raw []byte) (d Descriptor, err error) {
-	bg := newReading()
-	defer bg.finish()
-	defer guard(&err)
-	return parseDescriptor(bg, raw)
-}
-
-func parseDescriptor(bg *budget, raw []byte) (Descriptor, error) {
+// parameter, slot or path that breaks a rule of the specification.
+func ParseDescriptor(raw []byte) (Descriptor, error) {
 	var d Descriptor
-	if len(raw) > MaxFileBytes {
-		return d, fmt.Errorf("the file is %d bytes, more than the limit of %d", len(raw), MaxFileBytes)
-	}
-	if err := checkNoRepeats(bg, raw); err != nil {
-		return d, err
-	}
-	v, err := decodeNumbers(bg, raw)
+	v, err := ParseJSON(raw)
 	if err != nil {
 		return d, err
 	}
-	top, ok := v.(map[string]any)
-	if ok && top["descriptor"] == json.Number("3") && len(raw) > MaxFileBytesV3 {
-		return d, fmt.Errorf("the file is %d bytes, more than the limit of %d", len(raw), MaxFileBytesV3)
-	}
-	if err := checkNumbers(bg, v, atRoot("descriptor")); err != nil {
+	if err := checkNumbers(v, "descriptor"); err != nil {
 		return d, err
 	}
+	top, ok := v.(map[string]any)
 	if !ok {
 		return d, errors.New("descriptor is not an object")
 	}
@@ -906,102 +987,75 @@ func parseDescriptor(bg *budget, raw []byte) (Descriptor, error) {
 	case "2":
 		shape, d.Version = templateV2, 2
 	case "3":
-		return parseV3(bg, raw, top)
+		return d, errors.New("descriptor version 3 is read by the Rust reader alone (seqc, or its wasm module), not by this reader")
 	default:
-		return d, fmt.Errorf("descriptor version %s is not 1, 2 or 3", brief(bg, top["descriptor"]))
+		return d, fmt.Errorf("descriptor version %s is not 1 or 2", brief(fmt.Sprint(top["descriptor"]), 64))
 	}
-	if err := checkShape(bg, v, descriptorShape(shape), atRoot("descriptor")); err != nil {
+	if err := checkShape(v, descriptorShape(shape), "descriptor"); err != nil {
 		return d, err
 	}
 	t := top["template"].(map[string]any)
-	if err := checkASCII(bg, t, atRoot("template")); err != nil {
+	if err := checkASCII(t, "template"); err != nil {
 		return d, err
 	}
 	if d.Version == 1 && t["layout"] != "fixed-root" {
-		return d, fmt.Errorf("layout %s is not fixed-root", brief(bg, t["layout"]))
+		return d, fmt.Errorf("layout %v is not fixed-root", t["layout"])
 	}
-	h, tmpl, err := templateHashOf(bg, raw)
+	var parts struct {
+		Template json.RawMessage `json:"template"`
+	}
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return d, err
+	}
+	h, err := TemplateHash(parts.Template)
 	if err != nil {
 		return d, err
 	}
 	if h != top["template_hash"] {
 		return d, errors.New("template_hash does not match the template")
 	}
-	chains, err := readChains(bg, top)
+	for _, c := range top["chains"].([]any) {
+		cm := c.(map[string]any)
+		if g, ok := cm["genesis"].(string); ok {
+			if _, err := unhex(g, 32); err != nil {
+				return d, fmt.Errorf("chain %s: genesis: %v", str(cm, "name"), err)
+			}
+		}
+		d.Chains = append(d.Chains, Chain{Name: str(cm, "name"), Bech32HRP: str(cm, "bech32_hrp")})
+	}
+	m, err := readModel(d.Version, t)
 	if err != nil {
 		return d, err
 	}
-	d.Chains = chains
-	m, err := readModel(bg, d.Version, t)
-	if err != nil {
+	if err := m.check(); err != nil {
 		return d, err
 	}
-	if err := m.check(bg); err != nil {
-		return d, err
-	}
-	d.Template, d.TemplateHash, d.model, d.template = tmpl, h, m, t
+	d.Template, d.TemplateHash, d.model, d.template = parts.Template, h, m, t
 	return d, nil
 }
 
-// templateHashOf is the template's hash and its raw text, charged by the
-// file's length for each pass over it.
-func templateHashOf(bg *budget, raw []byte) (string, json.RawMessage, error) {
-	bg.step(3 * len(raw))
-	var parts struct {
-		Template json.RawMessage `json:"template"`
-	}
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return "", nil, err
-	}
-	h, err := TemplateHash(parts.Template)
-	return h, parts.Template, err
-}
-
-func readChains(bg *budget, top map[string]any) ([]Chain, error) {
-	var out []Chain
-	for _, c := range top["chains"].([]any) {
-		bg.step(1)
-		cm := c.(map[string]any)
-		if g, ok := cm["genesis"].(string); ok {
-			if _, err := unhex(bg, g, 32); err != nil {
-				return nil, fmt.Errorf("chain %s: genesis: %v", str(cm, "name"), err)
-			}
-		}
-		out = append(out, Chain{Name: str(cm, "name"), Bech32HRP: str(cm, "bech32_hrp")})
-	}
-	return out, nil
-}
-
-// unhexAny reads lowercase hex of any even length, charged by its length.
-func unhexAny(bg *budget, s string) ([]byte, error) {
-	bg.step(len(s))
-	if len(s)%2 != 0 {
-		return nil, errors.New("not lowercase hex")
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
+// unhexAny reads lowercase hex of any even length.
+func unhexAny(s string) ([]byte, error) {
+	for _, c := range s {
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return nil, errors.New("not lowercase hex")
+			return nil, fmt.Errorf("not lowercase hex: %q", s)
 		}
 	}
-	return hex.DecodeString(s)
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, fmt.Errorf("not lowercase hex: %q", s)
+	}
+	return b, nil
 }
 
-// unhex reads lowercase hex of exactly width bytes: its characters checked,
-// then its width, and only then decoded.
-func unhex(bg *budget, s string, width int) ([]byte, error) {
-	bg.step(len(s))
-	if len(s)%2 != 0 {
-		return nil, errors.New("not lowercase hex")
+// unhex reads lowercase hex of exactly width bytes.
+func unhex(s string, width int) ([]byte, error) {
+	b, err := unhexAny(s)
+	if err != nil {
+		return nil, err
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return nil, errors.New("not lowercase hex")
-		}
+	if len(b) != width {
+		return nil, fmt.Errorf("%d bytes where %d are needed", len(b), width)
 	}
-	if len(s)/2 != width {
-		return nil, fmt.Errorf("%d bytes where %d are needed", len(s)/2, width)
-	}
-	return hex.DecodeString(s)
+	return b, nil
 }
