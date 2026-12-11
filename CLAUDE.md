@@ -50,18 +50,26 @@ obvious from the code. Node and consensus conventions live in the
   changes the commitment root of every program that includes it. Add a new
   function rather than change one a published template uses, rerun `h1`, and
   update `docs/helpers.md` with what it measures.
-- **The mirrors must stay compiler-free.** Python, JavaScript and Go derive an
-  address and decode a version 3 template's programs with the standard library
-  only, so any service can recognise a contract. Do not add a dependency to
-  them. Their Simplicity decoders are written from the node's C library, not
-  from the Rust one, so that two readers written apart check each other; their
-  jet table, `mirrors/fixtures/elements-jets.json`, is extracted from the node
-  by `parity/jet_table.py` and never edited by hand.
-- **The four readers refuse the same files.** A rule a descriptor reader applies
-  goes into the Rust crate and all three mirrors together, with a case in
-  `mirrors/fixtures/refusals.json` that names the reason; every reader's tests
-  run every case. A rule in one reader alone lets two readers take one file for
-  two templates.
+- **The mirrors must stay compiler-free.** Python, JavaScript and Go read
+  versions 1 and 2 and derive an address with the standard library only, so any
+  service can recognise a contract. Do not add a dependency to them. Version 3,
+  the descriptor and its spends, is read by the Rust reader alone (natively,
+  through `seqc descriptor call`, or as the wasm module): a mirror refuses a
+  version 3 file in one sentence that names it. Do not add a version 3 path to a
+  mirror.
+- **The four readers refuse the same files.** The lexical rule
+  (`docs/descriptor.md`, The file's text) and every version 1 and 2 rule go into
+  the Rust crate and all three mirrors together, with a case in
+  `mirrors/fixtures/lexical.json` or `mirrors/fixtures/refusals.json` that names
+  the reason; every reader's tests run every case. A rule in one reader alone
+  lets two readers take one file for two templates.
+- **The work bound is derived from the code.** `src/budget.rs` holds one term
+  per charge site's kind, each constant taken from what its sites charge, and
+  the allowance is twice the bound at the stated limits. It covers the reader's
+  own passes; the library's passes (`budget::library`) are outside it. A new loop charges its
+  trip count to a term whose constant covers it, a new limit goes into
+  `limits()`, and `tests/hostile.rs` checks every reading against its own
+  measures' bound.
 
 ## Working in this repository
 

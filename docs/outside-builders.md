@@ -113,7 +113,7 @@ Sealing writes, for each Simplicity leaf, what a reader checks. A builder can us
    A written type has at most 512 leaves, counted through arrays and tuples
    (a one-element tuple counting one more than its element), and at most 64
    levels; the written types of all the witness nodes a leaf names have at most
-   512 leaves in all; a witness node's type is at most 2^21 bits wide, no type
+   512 leaves in all; a witness node's type is at most 2^18 bits wide, no type
    of the program is more than 512 levels deep, its nodes are at most 1,024
    deep, and it is at most 32 KiB (`docs/descriptor.md`, Limits). The program
    refers once to each witness node and to each node above one, which is how

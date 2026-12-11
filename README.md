@@ -17,11 +17,12 @@ tests.
 |---|---|
 | `crates/sequentia-contracts/` | The Rust crate. It pins SimplicityHL exactly (see `Cargo.toml`) and re-exports it, together with `simplicity` and `elements`, so no other repository names the compiler itself. It holds the lints and the `seqc` command line |
 | `lints/fixtures/` | Programs the lints must refuse (`reject/`) and pass (`accept/`), each with a Simplex project that imports a dependency |
-| `parity/` | The parity gate between the Simplicity libraries a project builds with (the C library and the Rust jet table) and the node's; `jet_table.py`, which extracts the node's jet table for the mirrors; `check_costs.py` and `cost_bound.c`, which check every cost a version 3 descriptor or vector states with the node's own library |
+| `parity/` | The parity gate between the Simplicity libraries a project builds with (the C library and the Rust jet table) and the node's; `check_costs.py` and `cost_bound.c`, which check every cost a version 3 descriptor or vector states with the node's own library |
 | `helpers/` | Shared SimplicityHL helpers, included as source: output reader, wide arithmetic at 128 and 192 bits, state, relative lock, Merkle fold and update, fee cap, price attestation, a threshold of price attestations |
 | `vectors/` | `attestations.json`, the price-attestation golden vectors of [`sequentia-oracle`](https://github.com/ConcatenaLabs/sequentia-oracle), pinned by `PIN.json`; the crate's `attestation` module reproduces them byte for byte |
 | `templates/` | Contract templates: each its programs and, where its tree is a descriptor tree, its descriptor (`descriptor.json`) and its golden vectors (`vectors.json`); the templates the wallets carry also as version 3 (`descriptor.v3.json`, `vectors.v3.json`) |
-| `mirrors/` | Descriptor readers in Python, JavaScript and Go, with no compiler: each derives an instance's address and reads a version 3 template's programs with its own Simplicity decoder. `mirrors/fixtures/` holds the files every reader is checked against and the node's jet table (`elements-jets.json`) |
+| `mirrors/` | Descriptor readers of versions 1 and 2 in Python, JavaScript and Go, with no compiler: each derives an instance's address. Version 3 is read by the Rust crate alone, which other languages reach through `seqc descriptor call` or its wasm module (`examples/`). `mirrors/fixtures/` holds the files every reader is checked against: the lexical cases, the refusals and the version 2 fixtures |
+| `examples/` | Reaching the version 3 reader from Python and Go (through `seqc descriptor call`) and from JavaScript (through its wasm module) |
 | `harness/` | The regtest harness: a Sequentia node with Simplicity active, the tests that run programs on it, and their records |
 | `docs/` | `descriptor.md` specifies contract descriptors and golden vectors, and `descriptor-vectors/` holds version 3's vectors; `outside-builders.md` is how a builder outside the project writes a contract the wallets sign; `helpers.md` documents the helpers and their measured costs; `pool-split.md` specifies the pool split covenant and how a pool uses and claims it; `mint-limiter.md` describes the mint limiter; `supply-cap.md` specifies the supply cap and states what the cap holds and what its keys can still do; `verifier-token.md` specifies the covenant that holds an OpenDAMP verifier asset's token and states what it stops and what the issuer key can still do; `pignus-vault.md` specifies the Pignus loan vault and offer; `capped-sale.md` specifies the capped sale; `subscription-escrow.md` specifies the subscription escrow; `oracle-bond.md` specifies the oracle bond and states what it deters and what it does not. `seqdex-order.md` specifies the SeqDEX order and how a caller with no compiler builds its spends; `seqdex-guarded-order.md` specifies the order that moves only beside a guard coin at input 0, which is how an asset under OpenDAMP's verifier rests in an order; `arca-order.md` specifies the fill program of an order resting as a leaf in an Arca tree; `arca-accumulator.md` specifies the program of an Arca batch from which one owner leaves in one transaction; `arca-accumulator-2.md` specifies that batch without a sweep, and the release that takes back the slots their owners gave up; `arca-collab.md` specifies the collaborative path of an Arca `vtxo-2` leaf and its checkpoint, and what it binds beyond the tapscript path; `seqdex-pool-and-round.md` specifies the maker's two-sided pool and the round order, the clearing output a round publishes its one price in, and what the clearer signs. Measured results: `harness-sizes.md` compares every harness figure with a run under SimplicityHL 0.4.1; `compiler-roots.md` compares the roots of the programs other repositories ship |
 | `tools/pool-claim/` | `pool_claim.py`, which derives a pool split covenant's address from a pool's record and claims, or checks a claim of, the pool's rewards; `twin_script.py`, which wrote the tapscript twin's claim leaf |
@@ -118,11 +119,14 @@ Each reader refuses a descriptor with a field the specification does not list or
 a field named twice, a number that is not an integer below 2^53, hex that is not
 exactly its width, text that is not printable ASCII, a tree that breaks a rule of
 the specification, or a key path or leaf that no path declares, so that no two
-readers take one file for two templates. `mirrors/fixtures/refusals.json` holds a
-case for each rule, and the Rust crate and all three mirrors must refuse every
-case for its reason, and read every leaf in its `forms` in the same form.
-Version 3's vectors are `docs/descriptor-vectors/`, which every reader
-reproduces.
+readers take one file for two templates. `mirrors/fixtures/lexical.json` holds
+the rule for a file's text as cases, and `mirrors/fixtures/refusals.json` a case
+for each rule of the format: the Rust crate and all three mirrors must answer
+every lexical case alike and refuse every version 1 and 2 case for its reason.
+Version 3 is read by the Rust crate alone, which refuses each version 3 case for
+its reason and reads every leaf in its `forms` in its form; a mirror refuses a
+version 3 file in one sentence that names the Rust reader. Version 3's vectors
+are `docs/descriptor-vectors/`, which the Rust reader reproduces.
 
 Each template directory holds its programs, `descriptor.json` and
 `vectors.json`. The Rust crate, the three mirrors and CI all check every

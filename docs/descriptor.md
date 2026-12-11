@@ -8,11 +8,16 @@ by recomputing its script from the instance and comparing, never by parsing.
 
 This page is the specification. The reference implementation is
 `crates/sequentia-contracts/src/descriptor.rs` for versions 1 and 2 and
-`src/descriptor3.rs` for version 3. The mirrors in `mirrors/` (Python,
-JavaScript and Go) read every version with no compiler: they derive an
-instance's address, and decode a version 3 template's programs with a Simplicity
-decoder of their own. Every implementation is checked against the same golden
-vectors and refuses the same files (`mirrors/fixtures/refusals.json`).
+`src/descriptor3.rs` for version 3. The Rust reader is the one reader of
+version 3, the descriptor and its spends: natively, as the command-line reader
+`seqc`, and as a wasm module (see
+[Reading version 3 from other languages](#reading-version-3-from-other-languages)).
+The mirrors in `mirrors/` (Python, JavaScript and Go) read versions 1 and 2 with
+no compiler and derive an instance's address; asked to read a version 3 file,
+each refuses it in one sentence that names the Rust reader. All four readers
+apply one lexical rule to a file's text ([The file's text](#the-files-text)) and
+are checked against the same version 1 and 2 golden vectors and refusals
+(`mirrors/fixtures/refusals.json`).
 
 There are three versions. **Version 2** describes any taproot tree: Simplicity
 leaves, tapscript leaves and hidden data leaves, each named, with parameters that
@@ -233,20 +238,17 @@ form.
 Every reader refuses, rather than ignores, anything outside this specification,
 so that two readers never take one file for two different templates:
 
-- JSON that names one field twice in an object, or nests arrays and objects more
-  than 300 levels deep (the deepest tree, 128 levels, nests about 262);
+- text outside the lexical rule of [The file's text](#the-files-text): among
+  others, JSON that names one field twice in an object, nests arrays and objects
+  more than 300 levels deep, or holds a number that is not digits below 2^53;
 - a field this page does not list, at any level, matched with its exact case
   (`measured` alone is free-form, and outside the hash), and a missing one
   (`key_path`, a path's `leaf` and `measured` are the optional fields);
-- a number that is not an integer in [0, 2^53): no sign, no fraction, no
-  exponent. JavaScript reads 9007199254740993 as 9007199254740992 and `1.0` as
-  `1`, so a larger or non-integer number would hash differently in different
-  languages;
 - hex that is not lowercase or not exactly its width, trailing characters
   included;
 - a string or field name in the template that is not printable ASCII;
 - a branch of other than two nodes, a leaf of other than one kind, and a leaf
-  deeper than 128 levels;
+  deeper than 128 levels in versions 1 and 2, or 32 in version 3;
 - two leaves, two parameters or slots, two witness values or two paths of one
   name; a type or role this page does not list, or a role of the wrong type;
 - a parameter or slot in no leaf, which would not change the output; a data leaf
@@ -268,6 +270,45 @@ require each case refused for its reason. The Rust crate (`Descriptor::load`,
 JavaScript mirror (`parseDescriptor`, `derive`) and the Go mirror
 (`ParseDescriptor`, `DeriveTree`, `Derive`) apply these rules.
 
+### The file's text
+
+A descriptor file of any version is read under one lexical rule, which every
+reader checks on the file's bytes before any JSON library reads them, so that no
+library's leniency decides what a file means:
+
+```
+file      = ws value ws                  ; nothing after the value but whitespace
+value     = object / array / string / number / "true" / "false" / "null"
+object    = "{" ws [ member *( ws "," ws member ) ws ] "}"
+member    = string ws ":" ws value       ; an object names a field once
+array     = "[" ws [ value *( ws "," ws value ) ws ] "]"
+number    = "0" / %x31-39 *%x30-39        ; below 2^53
+string    = %x22 *( unescaped / escape ) %x22
+unescaped = any character but %x22, %x5C and %x00-1F
+escape    = %x5C ( %x22 / %x5C / "/" / "b" / "f" / "n" / "r" / "t" / "u" 4HEXDIG )
+ws        = *( %x20 / %x09 / %x0A / %x0D )
+```
+
+and with these:
+
+- the bytes are UTF-8: no overlong form, no encoded surrogate, nothing past
+  U+10FFFF, and no byte order mark;
+- a `\u` escape of D800 to DBFF is followed at once by a `\u` escape of DC00 to
+  DFFF, and one of DC00 to DFFF comes only so: a surrogate escape is only ever a
+  pair;
+- two names are one when they spell one string, escaped or not;
+- arrays and objects nest at most 300 levels;
+- the file is at most 512 KiB (a version 3 file, 144 KiB: [Limits](#limits)).
+
+So there is no sign, fraction, exponent or leading zero in a number (JavaScript
+reads 9007199254740993 as 9007199254740992 and `1.0` as `1`, so such a number
+would hash differently in different languages), no comment, no trailing comma, no
+`NaN` or `Infinity`, and no whitespace but the four. A refusal says which rule
+the text breaks and never copies the text whole. `mirrors/fixtures/lexical.json`
+holds the rule as cases, each token class at its edges, with the value every
+reader reads or the refusal every reader makes; `mirrors/fixtures/lexical.py`
+writes it.
+
 The Rust crate's `validate` also compiles each Simplicity leaf's source with the
 pinned compiler, and refuses a source hash, compiler, root, witness list or cost
 bound that the source does not give, a source that fails the lints, and a budget
@@ -285,7 +326,7 @@ leaf's root, that its witness nodes carry the names and types the template gives
 and that its cost bound is the one the template gives. The template also says
 which value selects each way to spend, which witness is the wallet's signature,
 what each tapscript leaf's stack holds, and, if its author chooses, where a next
-state is found on the chain. Every rule below binds every reader.
+state is found on the chain. Every rule below binds any reader of version 3.
 
 ### The file and its hash
 
@@ -345,7 +386,7 @@ A reader:
    by several cases is the compiler's usual shape. A `fail` node is accepted: the
    compiler writes one in each arm no spend may take (its `panic!` is
    `comp unit fail`). It refuses a program with a witness node whose type is
-   wider than 2^21 bits, before it compares any type or computes any cost, and
+   wider than 2^18 bits, before it compares any type or computes any cost, and
    a program that refers twice to a witness node or to a node above one;
 2. checks that its commitment root equals `cmr`;
 3. takes the witness nodes in the order the program's encoding lists them, every
@@ -394,9 +435,9 @@ program never reads is inferred as unit. So a witness's declared type is the typ
 the program uses, with `()` for a part it never reads, not necessarily the type
 its source declares.
 
-The type and the bound depend on the library's jets: `mirrors/fixtures/elements-jets.json`
-is the node's jet table, which `parity/jet_table.py` extracts from the node's
-sources and CI compares with them.
+The type and the bound depend on the library's jets: the reader takes them from
+simplicity-lang, whose jet table `parity/parity_gate.py` compares with the
+node's sources.
 
 ### Witness types and values
 
@@ -508,7 +549,7 @@ Every other leaf is unreadable: a look-alike such as `[{"push": "K"}, "ac7551"]`
 which a block accepts with no signature, `[{"push": "K"}, "ad"]`,
 `[{"push": "K"}, "ac", "51"]`, a form with a constant key, a form followed by
 `"75", "51"`, or a Simplicity leaf of any other root. `mirrors/fixtures/refusals.json`
-lists each in its `forms`, with the form every reader reads it in.
+lists each in its `forms`, with the form it is read in.
 
 ### The witness stack and the annex
 
@@ -608,9 +649,10 @@ word, and nothing checks it against the program.
 
 ### Limits
 
-Every reader applies the same limits, each checked before the work it bounds. A
+The reader applies these limits, each checked before the work it bounds. A
 limit is set at eight to sixteen times the largest value the carried templates
-and the vectors reach, unless consensus or another reader's data fixes it.
+and the vectors reach, unless consensus fixes it or the factor is stated. The
+mirrors apply the limits of the file's text and of versions 1 and 2.
 
 | Limit | Value | Largest real | Factor |
 |---|---|---|---|
@@ -619,67 +661,95 @@ and the vectors reach, unless consensus or another reader's data fixes it.
 | JSON nesting | 300 levels of arrays and objects | 10 | |
 | Numbers | integers in [0, 2^53) | | |
 | Names of parameters, slots, paths, leaves and witnesses | 1 to 64 of `A-Z a-z 0-9 _ -` | 14 | |
-| Taproot tree | 128 levels (consensus) | 2 | |
+| A version 3 taproot tree | 32 levels | 2 | 16x |
+| Its leaves | 256 | 4 | 64x |
 | One program's encoding | 32 KiB | 3,948 bytes | 8.3x |
 | A descriptor's programs together | 64 KiB | 3,948 bytes | 16.6x |
+| Type variables the reader's own inference makes in a reading | 32,768 (2^15) | 3,725 | 8.8x |
 | A program's node depth | 1,024 | 100 | 10.2x |
 | Any type of a program's node | 512 levels deep | 44 | 11.6x |
-| A witness node's type in a program | 2^21 bits wide | 4,112 bits | |
+| A witness node's type in a program | 2^18 bits wide | 4,112 bits | 64x |
 | Declared witnesses per leaf | 256 | 21 | 12.2x |
 | Arrays | 256 elements | 16 | 16x |
 | A written type | 512 leaves, 64 levels | 32 leaves, 7 levels | 16x, 9.1x |
 | A leaf's witness nodes together | 512 leaves of their written types | 44 | 11.6x |
 | A tapscript `bytes<n>` item | n at most 80 | | |
 | A Simplicity spend's stack | 4 items, or 5 when the fifth is an annex | 4 | |
-| Its witness data | 256 KiB (2^21 bits) | 226 bytes | |
+| Its witness data | 32 KiB (2^18 bits) | 226 bytes | |
 | Its pruned program | 32 KiB | 952 bytes | |
 | Its root | exactly 32 bytes | | |
-| Its control block | 33 + 32m bytes, at most 4,129 (consensus) | 65 | |
+| Its control block | 33 + 32m bytes, at most 1,057 (32 levels) | 65 | 16x |
 | Its annex | 100,000 bytes | | |
 | Its pruned cost | what its stack and an annex of 100,000 bytes buy | | |
-| The bits a walk reads | 2^21 in all, a node's bits once for every name that reads it | | |
-| A reading's steps | 40,000,000 in every reader | | |
+| The bits a walk reads | 2^18 in all, a node's bits once for every name that reads it | | |
+| The outputs a follow reads | 10,000 | | |
+| A reading's steps | the allowance, twice the work bound at these limits: 138,046,752 | | |
 
-The witness width is the widest a written type can describe within the other
-limits, 2^18 bits (512 leaves of 512 bits), times eight, and under the node's own
-limit of 5,242,880 bits.
+The witness width and the walk's bits are the widest a written type can
+describe within the other limits, 2^18 bits (512 leaves of 512 bits).
 
-Every call that reads input (a descriptor parsed, a program read, a spend walked
-or followed) is one reading with one allowance of 40,000,000 steps. Every loop
-charges it by its trip count, in what the loop's work scales with: a node
-decoded, a bit read, a byte hexed, hashed, compared or copied, a type made or
-visited, a value node read or skipped, a JSON element checked. A recursive walk
-over a written type is also refused past 64 levels. The vectors in
-`docs/descriptor-vectors/hostile.json` hold an input at each limit, one past it,
-and the combinations of limits that cost a reading most; every reader's tests
-pin each case's steps and require the most of any case to be at most half the
-allowance. The most is 14,683,244 steps in the Rust reader and 8,390,396 in the
-Go, JavaScript and Python readers, both for a pruned program read with its
-witness data, one witness node 2^21 bits wide, so the allowance refuses nothing
-within the limits. Everything a
-reading caches, its interned types among them, is freed when the reading ends.
+#### The work bound
+
+A reading is one call that reads input: a descriptor parsed, a program read, a
+spend walked or followed. Its own passes are the reader's: the lexical scan and
+the JSON it builds, the template's checks and derivation, the program's scan
+(its encoding, node depth and sharing) and type inference, the witness data read
+as the types give it, the walk, the leaves and control blocks compared, and the
+outputs a follow reads. The library's passes that follow are outside the bound:
+its decoding and type inference of each program, its sharing check, and its
+inference of each cost program. Every loop of the reader's own passes charges
+the reading by its trip count, to one of six terms, and each term's charge
+grows with one measure of the input, taken where the input enters:
+
+| Term | Measure | Steps per unit, at most |
+|---|---|---|
+| Text | bytes of the file, of its values, and of every written type | 48 |
+| Program | bytes of program; programs; type variables, and the moves of each | 170 per byte, 12,800 per program, 48 per variable, 3 per move |
+| Witness | bits of witness data; nodes whose data is read | 8 per bit, 24 per node |
+| Walk | bits the walk reads; witness nodes reached and leaves of their written types | 16 per bit, 1,100 per item |
+| Leaves | leaves derived and compared; bytes of control block, script, data and value derived | 512 per leaf, 8 per byte |
+| Outputs | bytes of the outputs a follow reads | 2 |
+
+A type variable moves into a class at least twice its old one's size, so at
+most log2 of a program's variables times: 15 at the limit.
+`crates/sequentia-contracts/src/budget.rs` holds the bound as these terms and
+evaluates it at the limits: 21,233,664 steps of text, 28,632,064 of programs,
+3,670,520 of witness data, 6,894,072 of walk, 7,213,056 of leaves and 1,380,000
+of outputs, 69,023,376 in all. The allowance is twice that, and the reader
+refuses a reading that reaches it. `tests/hostile.rs` checks every reading of
+every vector term by term against the bound its own measures give, and pins
+each case's steps.
+
+The vectors in `docs/descriptor-vectors/hostile.json` hold an input at each
+limit, one past it, and inputs built to make each term large. The most any
+case takes is 4,088,540 steps (a file of 144 KiB of about 70,000 values). The
+reader's own passes take at most 110 ms natively and 124 ms in the wasm module
+under node, on any case. A step of them took at most 32 ns natively and 42 ns in
+wasm, so the bound's 69,023,376 steps are about 2.2 s natively and 2.9 s in
+wasm.
 
 A spend may merge witness nodes that its template keeps apart: every witness node
 has one commitment root, so the merged program keeps the template's root, and
 consensus accepts it. Each name the template gives those nodes then reads the
 one merged node, so a walk counts a node's bits once for every name that reads
-it, and reads at most 2^21 bits in all. It counts them from the types' widths,
+it, and reads at most 2^18 bits in all. It counts them from the types' widths,
 after comparing the types and before reading any value. An honest spend reads
-each node under its own name, at most 2^18 bits.
+each node under its own name.
 
 A committed program refers once to a witness node and to every node above one:
 without witness data those nodes have no sharing identity, so the library's
-maximal sharing counts each reference as its own node, and every reader refuses
+maximal sharing counts each reference as its own node, and the reader refuses
 a program that refers to one twice. A walk therefore pairs each node of the
 template above a witness with one node of the spend, and goes down only where the
 template has a witness node below; there is nothing to read anywhere else, and
 equal roots already make the two programs alike.
 
-The Rust reader returns every refusal as an error and never needs a second
-thread. Its recursion is bounded by these limits: the deepest is the JSON
-parser's at 300 levels, and it reads every hostile vector with 192 KiB of stack
-natively, and in a `wasm32-unknown-unknown` module given 256 KiB. A wasm build's
-default stack is 1 MiB.
+The reader returns every refusal as an error and never needs a second thread.
+Its JSON reader and its own passes over programs and types use no recursion;
+the library's recursion goes at most as deep as the node-depth and type-depth
+limits allow. It reads every hostile vector with 128 KiB of stack natively,
+and CI runs every case on 256 KiB natively and in the `wasm32-unknown-unknown`
+module.
 
 A leaf may name one declared witness at many witness nodes, and each is read
 under its written type: the written types of all the witness nodes a leaf names
@@ -698,7 +768,7 @@ refuses a type over either limit wherever a descriptor writes one, before it
 compares anything with it or reads anything under it, and stops counting once a
 count passes its limit.
 
-A witness node of a type wider than 2^21 bits is refused before its type is
+A witness node of a type wider than 2^18 bits is refused before its type is
 compared or its cost computed, as is a program any of whose types is more than
 512 levels deep (unit is level 1, a sum or a product one more than its deeper
 part) or whose nodes are more than 1,024 deep (a node with no children is depth
@@ -706,7 +776,7 @@ part) or whose nodes are more than 1,024 deep (a node with no children is depth
 by their roots and widths and are never written out in full: a structure is
 written as text (`1`, `wN` for the N-bit word up to 2^21 bits, `(A+B)`, `(A*B)`)
 when that text is at most 256 characters and holds no wider word, and otherwise
-as `the type of root <hex>`, the type's Merkle root. Every reader writes it alike.
+as `the type of root <hex>`, the type's Merkle root.
 
 Version 3 contracts hold explicit coins. The holder's choice of confidentiality
 applies to transfers into and out of them.
@@ -733,17 +803,47 @@ scripts and addresses to be the version 2 ones.
 ### Vectors and refusals
 
 [`docs/descriptor-vectors/`](descriptor-vectors/README.md) holds version 3's
-vectors, which every reader reproduces from their inputs alone: types and values,
+vectors, which the reader reproduces from their inputs alone: types and values,
 programs, witness stacks and annexes, `continues`, and the walk.
 `mirrors/fixtures/refusals.json` holds every file a reader refuses, with the
 reason, and the form of every leaf in its `forms`.
 
-The readers are `descriptor3::Descriptor3::parse` in the Rust crate,
-`loads` in the Python mirror, `parseDescriptor` in the JavaScript mirror and
-`ParseDescriptor` in the Go mirror, each with the forms (`readable_form`,
-`readableForm`, `ReadableForm`), the annex (`annex_for`, `annexFor`, `AnnexFor`),
-the walk (`walk_stack`, `walkStack`, `WalkStack`) and following (`follow_stack`,
-`followStack`, `FollowStack`).
+The reader is `descriptor3::Descriptor3::parse` in the Rust crate, with the
+forms (`readable_form`), the annex (`annex_for`), the walk (`walk_stack`) and
+following (`follow_stack`).
+
+### Reading version 3 from other languages
+
+The Rust reader serves one call, JSON in and JSON out (`sequentia_contracts::api`):
+a request names an `op` and holds the descriptor's text, and as the op needs, the
+instance's `params` and `slots` (names to hex), a spend's `stack` (its items,
+hex) and a transaction's `outputs` (scripts, hex):
+
+| `op` | The answer |
+|---|---|
+| `read` | the template's `name`, `template_hash` and each leaf's `forms` |
+| `derive` | the instance's `script_pubkey`, `output_key` and `addresses` by chain |
+| `walk` | the spent `leaf` and the `values` of the witnesses it reached |
+| `follow` | the `output` that carries the next state and its `slots`, or why it is `unknown` |
+
+and `{"refused": "<why>"}` for anything the reader refuses. A program in another
+language reaches it in one of two ways:
+
+- **The command-line reader**: `seqc descriptor call` reads one request on
+  standard input and writes its answer on standard output. `examples/reader.py`
+  and `examples/reader.go` call it from Python and Go:
+  `python3 examples/reader.py target/release/seqc`,
+  `go run examples/reader.go target/release/seqc`.
+- **The wasm module**: `cargo build --release -p sequentia-contracts --example
+  reader_wasm --target wasm32-unknown-unknown` builds the reader as a module
+  that exports `alloc`, `call` and `release`; `examples/reader.mjs` loads it in
+  JavaScript: `node examples/reader.mjs
+  target/wasm32-unknown-unknown/release/examples/reader_wasm.wasm`.
+
+Each example reads `templates/one_key/descriptor.v3.json`, derives its first
+vector's address, and walks the first spend of
+`docs/descriptor-vectors/walk.json`, and says whether each answer is the
+vectors'.
 
 ## Instances
 
@@ -819,7 +919,7 @@ cargo run --bin seqc -- descriptor seal templates/<t>/descriptor.v3.json     # f
 cargo run --bin seqc -- descriptor vectors templates/<t>/descriptor.v3.json  # rewrite vectors.v3.json's derived fields
 cargo run --bin seqc -- descriptor check templates/<t>/descriptor.v3.json    # read it; its sources compile to its programs; the vectors match
 cargo run --bin seqc -- descriptor vectors3 docs/descriptor-vectors [--check] # write, or compare, version 3's vectors
-python3 parity/check_costs.py --node <Sequentia>/src/simplicity              # every cost, by the node's own library
+python3 parity/check_costs.py --node <Sequentia>/src/simplicity --seqc target/debug/seqc  # every cost, by the node's own library
 ```
 
 `seal` names each witness node from the compiler's own record of its names, and
@@ -829,8 +929,9 @@ with `()` for every part the program never reads (see
 of the grammar has (a word read in part), and a program compiled with debug
 symbols.
 
-`cargo test` runs `check` over every template and fixture, and runs the refusals
-and version 3's vectors; the mirrors run their own checks:
+`cargo test` runs `check` over every template and fixture, and runs the
+refusals, the lexical cases and version 3's vectors; the mirrors run their own
+checks, of versions 1 and 2 and of the lexical cases:
 
 ```sh
 python3 mirrors/python/test_sequentia_address.py
