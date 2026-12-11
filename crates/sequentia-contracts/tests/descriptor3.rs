@@ -32,9 +32,40 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// A vector or fixture file: JSON that holds, as test inputs, numbers and
+/// nesting a descriptor file may not, so it is read with no such rule.
 fn load(rel: &str) -> Value {
+    use serde::Deserialize;
     let text = std::fs::read_to_string(root().join(rel)).unwrap();
-    parse_json(&text).unwrap()
+    let mut de = serde_json::Deserializer::from_str(&text);
+    de.disable_recursion_limit();
+    Value::deserialize(&mut de).unwrap()
+}
+
+/// Pins the steps this test's readings took, all together
+/// (`tests/descriptor3_steps.json`; `STEPS_RECORD=1` writes them after a
+/// change meant to move them), so that a charge taken out of any loop these
+/// vectors reach fails a test.
+fn pin_steps(test: &str) {
+    use std::sync::Mutex;
+    static LOCK: Mutex<()> = Mutex::new(());
+    let steps: u64 = sequentia_contracts::budget::take_finished()
+        .iter()
+        .map(|(terms, _)| terms.iter().sum::<u64>())
+        .sum();
+    let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = root().join("crates/sequentia-contracts/tests/descriptor3_steps.json");
+    let mut pins: serde_json::Map<String, Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if std::env::var_os("STEPS_RECORD").is_some() {
+        pins.insert(test.to_string(), steps.into());
+        std::fs::write(&path, serde_json::to_string_pretty(&pins).unwrap() + "\n").unwrap();
+    } else {
+        let pinned = pins.get(test).and_then(Value::as_u64);
+        assert_eq!(pinned, Some(steps), "{test}: its readings took {steps} steps; rerun with STEPS_RECORD=1 if that is meant");
+    }
 }
 
 fn strings(v: &Value) -> BTreeMap<String, String> {
@@ -91,6 +122,7 @@ fn every_re_seal_is_read_and_keeps_its_version_2_outputs() {
             }
         }
     }
+    pin_steps("every_re_seal_is_read_and_keeps_its_version_2_outputs");
 }
 
 #[test]
@@ -118,6 +150,7 @@ fn the_renamed_leaves_are_section_3_8s() {
             assert!(d.template.paths.iter().any(|p| p.name == path && p.leaf.as_deref() == Some(l)));
         }
     }
+    pin_steps("the_renamed_leaves_are_section_3_8s");
 }
 
 #[test]
@@ -153,6 +186,7 @@ fn types_and_values() {
         let ty = parse_type(c["type"].as_str().unwrap()).unwrap();
         assert!(value_bits(&ty, &c["json"]).is_err(), "{c}");
     }
+    pin_steps("types_and_values");
 }
 
 #[test]
@@ -192,6 +226,7 @@ fn programs() {
     assert_eq!(ps[0]["program"], ps[1]["program"]);
     assert_eq!(ps[0]["cmr"], ps[1]["cmr"]);
     assert_ne!(ps[0]["witness_nodes"], ps[1]["witness_nodes"]);
+    pin_steps("programs");
 }
 
 /// A fixture contract: the descriptors named in a vector file, by name.
@@ -235,6 +270,7 @@ fn stacks_and_annexes() {
     assert_eq!(lengths[0], 0);
     assert_eq!(lengths[1], 1);
     assert!(lengths[2] > 252);
+    pin_steps("stacks_and_annexes");
 }
 
 #[test]
@@ -253,6 +289,7 @@ fn the_walk() {
             None => assert!(got.is_err(), "{}", c["name"]),
         }
     }
+    pin_steps("the_walk");
 }
 
 #[test]
@@ -282,6 +319,7 @@ fn continues() {
             _ => panic!("{}: {got:?}", c["name"]),
         }
     }
+    pin_steps("continues");
 }
 
 fn edit(doc: &mut Value, op: &Value) {
@@ -337,11 +375,13 @@ fn every_form() {
         let got = readable_form(&d.template, case["leaf"].as_str().unwrap(), values.as_ref());
         assert_eq!(got, case["expect"].as_str(), "{}", case["name"]);
     }
+    pin_steps("every_form");
 }
 
 #[test]
 fn the_generator_writes_the_vectors_as_they_are() {
     sequentia_contracts::vectors3::write(&root().join("docs/descriptor-vectors"), true).unwrap();
+    pin_steps("the_generator_writes_the_vectors_as_they_are");
 }
 
 /// Sealing takes each declared type from the compiled program: the type the
@@ -376,6 +416,7 @@ fn sealing_writes_unit_for_every_part_the_program_never_reads() {
         d["template"]["tree"]["simplicity"]["witness"][0]["type"],
         "((),(bool,(u32,())))"
     );
+    pin_steps("sealing_writes_unit_for_every_part_the_program_never_reads");
 }
 
 /// A type shared at every level is never walked as a tree: comparing two
@@ -401,4 +442,58 @@ fn a_shared_type_is_compared_and_skipped_in_time() {
         read_under(&parse_type("()").unwrap(), &units, &[], &mut at).map(|v| (v, at))
     });
     assert_eq!(read.unwrap(), (Value::Null, 0));
+    pin_steps("a_shared_type_is_compared_and_skipped_in_time");
+}
+
+/// The jets' types, made into type variables once each per program, number at
+/// most `budget::k::JET_VARS`: their distinct parts over every Elements jet.
+#[test]
+fn the_jets_types_fit_the_bound() {
+    use sequentia_contracts::simplicity::jet::{Elements, Jet};
+    use sequentia_contracts::simplicity::types::Final;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    let mut seen: HashSet<[u8; 32]> = HashSet::new();
+    let mut stack: Vec<Arc<Final>> = Vec::new();
+    for j in Elements::ALL {
+        stack.push(j.source_ty().to_final());
+        stack.push(j.target_ty().to_final());
+    }
+    while let Some(t) = stack.pop() {
+        if !seen.insert(t.tmr().to_byte_array()) {
+            continue;
+        }
+        if let Some((a, b)) = t.as_sum().or_else(|| t.as_product()) {
+            stack.push(Arc::clone(a));
+            stack.push(Arc::clone(b));
+        }
+    }
+    println!("the jets' types have {} distinct parts", seen.len());
+    assert!(seen.len() as u64 <= sequentia_contracts::budget::k::JET_VARS);
+    pin_steps("the_jets_types_fit_the_bound");
+}
+
+/// The limit on type variables is at least eight times what a reading of any
+/// carried template makes.
+#[test]
+fn the_type_variable_limit_is_eight_times_the_carried_templates() {
+    use sequentia_contracts::budget::take_finished;
+    use sequentia_contracts::scan3::MAX_TYPE_VARS;
+    let mut most = (0, String::new());
+    for entry in std::fs::read_dir(root().join("templates")).unwrap() {
+        let path = entry.unwrap().path().join("descriptor.v3.json");
+        if !path.exists() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = take_finished();
+        Descriptor3::parse(&text).unwrap();
+        for (_, m) in take_finished() {
+            if m.type_vars > most.0 {
+                most = (m.type_vars, path.display().to_string());
+            }
+        }
+    }
+    println!("the carried templates' readings make at most {} type variables ({})", most.0, most.1);
+    assert!(most.0 > 0 && most.0 * 8 <= MAX_TYPE_VARS);
 }

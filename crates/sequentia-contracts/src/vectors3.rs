@@ -1790,6 +1790,49 @@ fn shared_template() -> Vec<u8> {
     pack(&bits)
 }
 
+/// A Simplicity leaf named `name` whose program writes the 16-bit word `i`:
+/// each such leaf a distinct program of a few bytes.
+fn word_leaf(name: &str, i: usize) -> Result<Value, String> {
+    let prog = simplicityhl::simplicity::types::Context::with_context(|ctx| {
+        use simplicityhl::simplicity::node::CoreConstructible;
+        let word = simplicityhl::simplicity::Word::u16(u16::try_from(i).unwrap_or(0));
+        let c = CNode::comp(&CNode::const_word(&ctx, word), &CNode::unit(&ctx)).map_err(|e| e.to_string())?;
+        Ok::<_, String>(c.finalize_types().map_err(|e| e.to_string())?.to_vec_without_witness())
+    })?;
+    leaf_json(name, &prog, &[], &[])
+}
+
+/// A balanced tree of `leaves`.
+fn balanced(mut level: Vec<Value>) -> Result<Value, String> {
+    while level.len() > 1 {
+        let mut next = Vec::new();
+        for two in level.chunks(2) {
+            next.push(match two {
+                [a, b] => json!({"branch": [a, b]}),
+                [a] => a.clone(),
+                _ => return Err("no leaf".into()),
+            });
+        }
+        level = next;
+    }
+    level.pop().ok_or_else(|| "no leaf".to_string())
+}
+
+/// A tree whose `target` leaf is `depth` levels deep: each level's other side
+/// one filler leaf, but the top's, a balanced tree of the rest (no leaf
+/// deeper than the target while the rest number at most 2^(depth - 1)).
+fn deep_tree(target: Value, depth: usize, mut fillers: Vec<Value>) -> Result<Value, String> {
+    if depth == 0 || fillers.len() < depth {
+        return Err("too few fillers for the depth".into());
+    }
+    let singles = fillers.split_off(fillers.len() - (depth - 1));
+    let mut node = target;
+    for leaf in singles {
+        node = json!({"branch": [leaf, node]});
+    }
+    Ok(json!({"branch": [balanced(fillers)?, node]}))
+}
+
 /// A contract of `program` whose witness nodes are J1..Jm, each written `()`,
 /// then N, written `ty`.
 fn merged_named(name: &str, program: &[u8], m: usize, ty: &str) -> Result<Value, String> {
@@ -2065,9 +2108,9 @@ fn reason(msg: &str) -> String {
         "levels, over the limit of 512",
         "leaves in all, over the limit of 512",
         "leaves, over the limit of 512",
-        "wider than 2097152 bits, over the limit of 2097152",
+        "wider than 262144 bits, over the limit of 262144",
         "steps, over the limit of",
-        "for every name that reads it, more than the limit of 2097152",
+        "for every name that reads it, more than the limit of 262144",
         "sharing is not maximal",
         "more than the limit of 147456",
         "more than the limit of 32768",
@@ -2156,7 +2199,7 @@ fn hostile() -> Result<Value, String> {
         programs.push(json!({"name": name, "program": base64_encode(bytes), "answer": answer}));
         Ok(())
     };
-    for k in [21u32, 22, 31] {
+    for k in [18u32, 19, 31] {
         program_case(&format!("a witness typed as the 2^{k}-bit word"), &hostile_program("word", k)?)?;
     }
     program_case("a witness of 2^16 units", &hostile_program("units", 16)?)?;
@@ -2256,6 +2299,27 @@ fn hostile() -> Result<Value, String> {
     }
 
     // Descriptors given as text.
+    // The tree: 32 levels deep (read) and 33 (refused); 256 leaves (read
+    // elsewhere) and 257 (refused).
+    for depth in [crate::descriptor3::MAX_TREE_DEPTH, crate::descriptor3::MAX_TREE_DEPTH + 1] {
+        let fillers: Vec<Value> = (0..depth).map(|i| word_leaf(&format!("f{i}"), i)).collect::<Result<_, _>>()?;
+        let tree = deep_tree(word_leaf("deep", 60_000)?, depth, fillers)?;
+        let mut names: Vec<String> = (0..depth).map(|i| format!("f{i}")).collect();
+        names.push("deep".into());
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        descriptor_case(
+            &format!("a tree {depth} levels deep{}", if depth > crate::descriptor3::MAX_TREE_DEPTH { "" } else { ": read" }),
+            contract(&format!("hostile/depth{depth}"), tree, &refs, json!([])),
+        );
+    }
+    {
+        let n = crate::descriptor3::MAX_LEAVES + 1;
+        let leaves: Vec<Value> = (0..n).map(|i| word_leaf(&format!("l{i}"), i)).collect::<Result<_, _>>()?;
+        let names: Vec<String> = (0..n).map(|i| format!("l{i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        descriptor_case(&format!("{n} leaves"), contract("hostile/leaves", balanced(leaves)?, &refs, json!([])));
+    }
+
     let mut files = Vec::new();
     let mut file_case = |name: &str, text: String| {
         let answer = text_answer(&text);
@@ -2360,13 +2424,13 @@ fn hostile() -> Result<Value, String> {
     // One node of the spend read under many names: the template's witness
     // nodes kept apart, the spend's merged into one.
     for (name, m) in [
-        ("15 names written () and N, one node of 2^17 bits in the spend: 2^21 bits read, at the limit", 15usize),
-        ("16 names written () and N, one node of 2^17 bits in the spend: one node past the limit", 16),
-        ("255 names written () and N, one node of 2^17 bits in the spend", 255),
+        ("15 names written () and N, one node of 2^14 bits in the spend: 2^18 bits read, at the limit", 15usize),
+        ("16 names written () and N, one node of 2^14 bits in the spend: one node past the limit", 16),
+        ("255 names written () and N, one node of 2^14 bits in the spend", 255),
     ] {
-        let (program, _) = merged_names(m, 17, false)?;
-        let d = merged_named(&format!("hostile/merged{m}"), &program, m, "[Signature;256]")?;
-        let (pruned, witness) = merged_names(m, 17, true)?;
+        let (program, _) = merged_names(m, 14, false)?;
+        let d = merged_named(&format!("hostile/merged{m}"), &program, m, "[Signature;32]")?;
+        let (pruned, witness) = merged_names(m, 14, true)?;
         let st = stack_of_spend(&d, "main", pruned, witness)?;
         spend_case(name, d, st)?;
     }
@@ -2416,20 +2480,20 @@ fn hostile() -> Result<Value, String> {
     };
     let mut wide_witness = w18.clone();
     wide_witness.resize(crate::descriptor3::MAX_WITNESS_DATA, 0);
-    spend_case("witness data of 256 KiB, the program needing 32 KiB", d18.clone(), with(0, wide_witness.clone()))?;
+    spend_case("witness data of 32 KiB, the program needing 32 KiB", d18.clone(), with(0, wide_witness.clone()))?;
     wide_witness.push(0);
-    spend_case("witness data one byte past 256 KiB", d18.clone(), with(0, wide_witness))?;
+    spend_case("witness data one byte past 32 KiB", d18.clone(), with(0, wide_witness))?;
     let mut big_program = p18.clone();
     big_program.resize(max_program + 1, 0);
     spend_case("a pruned program one byte past 32 KiB", d18.clone(), with(1, big_program))?;
     spend_case("a root of 31 bytes", d18.clone(), with(2, vec![7; 31]))?;
     let mut cb = honest18[3].clone();
     cb.resize(crate::descriptor3::MAX_CONTROL_BLOCK, 0);
-    spend_case("a control block of 4,129 bytes, matching no leaf", d18.clone(), with(3, cb.clone()))?;
+    spend_case("a control block of 1,057 bytes, matching no leaf", d18.clone(), with(3, cb.clone()))?;
     cb.push(0);
-    spend_case("a control block of 4,130 bytes", d18.clone(), with(3, cb.clone()))?;
+    spend_case("a control block of 1,058 bytes", d18.clone(), with(3, cb.clone()))?;
     cb.resize(crate::descriptor3::MAX_CONTROL_BLOCK + 32, 0);
-    spend_case("a control block of 4,161 bytes: 129 levels, one past the limit", d18.clone(), with(3, cb.clone()))?;
+    spend_case("a control block of 1,089 bytes: 33 levels, one past the limit", d18.clone(), with(3, cb.clone()))?;
     cb.resize(64 * 1024, 0);
     spend_case("a control block of 64 KiB", d18.clone(), with(3, cb))?;
     let mut annex = vec![0u8; crate::descriptor3::MAX_ANNEX];
@@ -2457,7 +2521,7 @@ fn hostile() -> Result<Value, String> {
             leaves.push(leaf);
             names.push(format!("l{i}"));
             let size: usize = leaves.iter().map(|l| l.to_string().len() + 120).sum();
-            if size > max_file * 3 / 4 || leaves.len() >= 512 {
+            if size > max_file * 3 / 4 || leaves.len() >= crate::descriptor3::MAX_LEAVES {
                 break;
             }
             i += 1;
@@ -2484,13 +2548,34 @@ fn hostile() -> Result<Value, String> {
         let mut st2 = st.clone();
         st2[3] = cb;
         spend_case(
-            &format!("{} leaves, a control block of 4,129 bytes matching none", names.len()),
+            &format!("{} leaves, a control block of 1,057 bytes matching none", names.len()),
             d.clone(),
             st2,
         )?;
         let mut st3 = st;
         st3[3] = vec![0; 64 * 1024];
         spend_case(&format!("{} leaves, a control block of 64 KiB", names.len()), d, st3)?;
+    }
+    // The widest walk from a leaf 32 levels deep among 256 leaves: the most
+    // leaves derived and compared, the longest control block, beside the
+    // widest read.
+    {
+        let depth = crate::descriptor3::MAX_TREE_DEPTH;
+        let n = crate::descriptor3::MAX_LEAVES - 1;
+        let fillers: Vec<Value> = (0..n).map(|i| word_leaf(&format!("l{i}"), i)).collect::<Result<_, _>>()?;
+        let main = leaf_json("main", &hostile_program("word", 18)?, &[("T", "[[Signature;2];256]")], &["T"])?;
+        let tree = deep_tree(main, depth, fillers)?;
+        let mut names: Vec<String> = (0..n).map(|i| format!("l{i}")).collect();
+        names.push("main".into());
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let d = contract("hostile/deepwide", tree, &refs, json!([]));
+        let st = stack_of_spend(&d, "main", p18.clone(), w18.clone())?;
+        spend_case("the widest walk from a leaf 32 levels deep among 256 leaves: read", d.clone(), st.clone())?;
+        let mut annex = vec![0u8; crate::descriptor3::MAX_ANNEX];
+        annex[0] = 0x50;
+        let mut full = st;
+        full.push(annex);
+        spend_case("the same with an annex of 100,000 bytes: read", d, full)?;
     }
     // A spend whose pruned cost no annex of 100,000 bytes covers.
     {
@@ -2516,14 +2601,35 @@ fn hostile() -> Result<Value, String> {
         spend_case("a spend whose pruned cost no annex of 100,000 bytes covers", d, st)?;
     }
 
+    // A follower: the most outputs a transaction may have, the next state's
+    // last; and one more.
+    let mut follows = Vec::new();
+    {
+        let (d, source) = counter("bool")?;
+        let (params, slots) = counter_instance(41);
+        let next_spk = Descriptor3::from_value(&d)?.model()?.derive(&params, &counter_instance(42).1)?.script_pubkey;
+        let (stack, _, _) = counter_spend(&d, &source, "bool", "false", &[next_spk.clone()])?;
+        let d3 = Descriptor3::from_value(&d)?;
+        for n in [crate::descriptor3::MAX_OUTPUTS, crate::descriptor3::MAX_OUTPUTS + 1] {
+            let mut outputs: Vec<String> = (1..n).map(|i| format!("5120{i:064x}")).collect();
+            outputs.push(next_spk.clone());
+            let got = follow_stack(&d3, &params, &slots, &stack, &outputs);
+            follows.push(json!({
+                "name": format!("{n} outputs, the next state's last{}", if n > crate::descriptor3::MAX_OUTPUTS { "" } else { ": followed" }),
+                "descriptor": d, "params": params, "slots": slots,
+                "stack": hexes(&stack), "outputs": outputs, "answer": next_json(&got),
+            }));
+        }
+    }
+
     // Spends' costs, read alone.
     let mut pruned = Vec::new();
     for (name, kind, k) in [
-        ("a spend of a witness of 2^21 bits, the widest: read", "word", 21u32),
+        ("a spend of a witness of 2^18 bits, the widest: read", "word", 18u32),
         ("a spend of a witness of 2^40 units with no bits", "units", 40),
-        ("a spend whose witness is a 2^22-bit word", "word", 22),
+        ("a spend whose witness is a 2^19-bit word", "word", 19),
     ] {
-        let (program, witness) = if kind == "word" && k > 21 {
+        let (program, witness) = if kind == "word" && k > 18 {
             (hostile_program(kind, k)?, vec![0u8; 16])
         } else {
             hostile_spend(kind, k)?
@@ -2545,7 +2651,7 @@ fn hostile() -> Result<Value, String> {
     }
 
     // Each case's answer marks it over a stated limit or within them all.
-    for list in [&mut types, &mut programs, &mut descriptors, &mut files, &mut spends, &mut pruned] {
+    for list in [&mut types, &mut programs, &mut descriptors, &mut files, &mut spends, &mut pruned, &mut follows] {
         for c in list.iter_mut() {
             let want = if c.get("refused").is_some() { json!({"refused": c["refused"].clone()}) } else { c["answer"].clone() };
             c["within"] = (!over_a_limit(&want)).into();
@@ -2564,8 +2670,9 @@ fn hostile() -> Result<Value, String> {
                   a contract and a spend's witness stack: the refusal of the contract, or the leaf \\
                   the walk reads and the SHA-256 of the values it reads, written as compact JSON \\
                   with sorted keys, or that the walk fails. pruned: a spend's pruned program and \\
-                  witness data: its cost bound, or its refusal. words: how a reader writes the word \\
-                  of 2^log bits. A refusal gives the part every reader's message holds.",
+                  witness data: its cost bound, or its refusal. follows: a contract, an instance, a \\
+                  spend and a transaction's outputs: the output that carries the next state, or \\
+                  why it is unknown. words: how a reader writes the word of 2^log bits. A refusal gives the part every reader's message holds.",
         "limits": {"seconds": 20, "memory_mb": 2048},
         "types": types,
         "programs": programs,
@@ -2573,6 +2680,7 @@ fn hostile() -> Result<Value, String> {
         "files": files,
         "spends": spends,
         "pruned": pruned,
+        "follows": follows,
         "words": words,
     }))
 }
@@ -2580,7 +2688,12 @@ fn hostile() -> Result<Value, String> {
 /// Whether a case's answer is a refusal by a stated limit: such a case is
 /// over the limits, every other one within them.
 fn over_a_limit(answer: &Value) -> bool {
-    let msg = format!("{}{}", answer["refused"].as_str().unwrap_or(""), answer["fails"].as_str().unwrap_or(""));
+    let msg = format!(
+        "{}{}{}",
+        answer["refused"].as_str().unwrap_or(""),
+        answer["fails"].as_str().unwrap_or(""),
+        answer["unknown"].as_str().unwrap_or("")
+    );
     [
         "over the limit",
         "more than the limit",
@@ -2651,6 +2764,15 @@ pub fn hostile_answer(kind: &str, c: &Value) -> (Value, u64, u64, u64) {
                     Ok(cost) => json!({"cost_milli": cost}),
                     Err(e) => json!({"refused": e}),
                 }
+            }
+            "follows" => {
+                let d = Descriptor3::from_value(&c["descriptor"])?;
+                let strings = |v: &Value| -> Strings {
+                    v.as_object().into_iter().flatten().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string()))).collect()
+                };
+                let outputs: Vec<String> =
+                    c["outputs"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_string)).collect();
+                next_json(&follow_stack(&d, &strings(&c["params"]), &strings(&c["slots"]), &hexes_to_bytes(&c["stack"])?, &outputs))
             }
             "words" => {
                 let mut w = Final::sum(Final::unit(), Final::unit());

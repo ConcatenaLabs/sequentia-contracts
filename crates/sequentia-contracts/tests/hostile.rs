@@ -20,7 +20,7 @@ use sequentia_contracts::budget::ALLOWANCE;
 use sequentia_contracts::vectors3::{hostile_agrees, hostile_answer};
 use serde_json::{json, Value};
 
-const KINDS: [&str; 7] = ["types", "programs", "descriptors", "files", "spends", "pruned", "words"];
+const KINDS: [&str; 8] = ["types", "programs", "descriptors", "files", "spends", "pruned", "follows", "words"];
 
 fn vectors() -> Value {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/descriptor-vectors/hostile.json");
@@ -51,6 +51,21 @@ fn hostile_case() {
     let v = vectors();
     let c = &v[kind][i.parse::<usize>().unwrap()];
     let (got, steps, written, program) = hostile_answer(kind, c);
+    // Every reading's steps, term by term, within the bound its own measures give.
+    for (per_term, m) in sequentia_contracts::budget::take_finished() {
+        let bound = sequentia_contracts::budget::bound_terms(&m);
+        for (t, (s, b)) in per_term.iter().zip(bound.iter()).enumerate() {
+            if s > b {
+                println!("HOSTILE-OVER term {t}: {s} steps, bound {b}, measures {m:?}");
+            }
+        }
+        // The library's inferences run only on programs ours has read under
+        // the cap, and make at most as many variables as ours, each pass.
+        let library = sequentia_contracts::budget::k::LIBRARY_VARS.saturating_mul(m.type_vars);
+        if m.library_vars > library {
+            println!("HOSTILE-OVER library: {} type variables, ours {}, measures {m:?}", m.library_vars, m.type_vars);
+        }
+    }
     println!("HOSTILE-ANSWER {got}");
     println!("HOSTILE-COUNTS {steps} {written} {program}");
 }
@@ -92,6 +107,9 @@ fn run_case(v: &Value, kind: &str, i: usize) -> Result<(Value, [u64; 3]), String
     let got = field("HOSTILE-ANSWER ").ok_or(format!("no answer ({status}): over {} MB?", kib / 1024))?;
     let counts = field("HOSTILE-COUNTS ").ok_or("no counts")?;
     let n: Vec<u64> = counts.split(' ').map(|x| x.parse().unwrap()).collect();
+    if let Some(over) = field("HOSTILE-OVER ") {
+        return Err(format!("over the work bound: {over}"));
+    }
     Ok((serde_json::from_str(&got).unwrap(), [n[0], n[1], n[2]]))
 }
 

@@ -16,6 +16,8 @@ for (const { module: m, name } of WebAssembly.Module.imports(module)) {
   imports[m] ??= {};
   imports[m][name] = () => { throw new Error(`the module called its import ${m}.${name}`); };
 }
+// The one import the module uses: the clock it times each case by.
+if (imports.host) imports.host.now_ms = () => performance.now();
 const instance = new WebAssembly.Instance(module, imports);
 const { memory, alloc, run } = instance.exports;
 const text = readFileSync(vectorsPath);

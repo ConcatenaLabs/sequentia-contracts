@@ -13,6 +13,16 @@ use sequentia_contracts::descriptor::{
 };
 use serde_json::Value;
 
+/// A fixture file, read as plain JSON: it is not a descriptor file, nests
+/// deeper than serde_json's default limit, and holds numbers the descriptor
+/// rule refuses.
+fn read_fixture(text: &str) -> Value {
+    use serde::Deserialize;
+    let mut de = serde_json::Deserializer::from_str(text);
+    de.disable_recursion_limit();
+    Value::deserialize(&mut de).unwrap()
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -194,8 +204,7 @@ fn a_version_3_file_is_refused_with_the_versions_this_reader_reads() {
 #[test]
 fn every_refusal_is_made_for_its_reason() {
     let text = std::fs::read_to_string(root().join("mirrors/fixtures/refusals.json")).unwrap();
-    // The corpus nests a tree deeper than serde_json's default limit allows.
-    let doc = sequentia_contracts::descriptor::parse_json(&text).unwrap();
+    let doc = read_fixture(&text);
     let cases = doc["cases"].as_array().unwrap();
     assert!(cases.len() > 50);
     let mut wrong = Vec::new();
@@ -481,4 +490,49 @@ fn a_resolved_source_lints_as_its_unresolved_source_does() {
         "fn main() { let a: u256 = jet::lbtc_asset(); assert!(jet::eq_256(a, a)); }\n",
     );
     assert!(!r.is_clean());
+}
+
+/// A lexical case's bytes: its hex, or its recipe (prefix, fill to total bytes, suffix).
+fn lexical_bytes(c: &Value) -> Vec<u8> {
+    if let Some(h) = c["hex"].as_str() {
+        return (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+            .collect();
+    }
+    let r = &c["recipe"];
+    let (p, f, s) = (r["prefix"].as_str().unwrap(), r["fill"].as_str().unwrap(), r["suffix"].as_str().unwrap());
+    let total = usize::try_from(r["total"].as_u64().unwrap()).unwrap();
+    format!("{p}{}{s}", f.repeat(total - p.len() - s.len())).into_bytes()
+}
+
+/// `mirrors/fixtures/lexical.json`: the lexical rule for a descriptor file, on
+/// its bytes, as every reader answers it.
+#[test]
+fn every_lexical_case_is_answered_as_the_rule_says() {
+    use sequentia_contracts::descriptor::parse_descriptor_json;
+    let text = std::fs::read_to_string(root().join("mirrors/fixtures/lexical.json")).unwrap();
+    let doc = read_fixture(&text);
+    let cases = doc["cases"].as_array().unwrap();
+    assert!(cases.len() > 70);
+    let mut wrong = Vec::new();
+    for c in cases {
+        let name = c["name"].as_str().unwrap();
+        let got = parse_descriptor_json(&lexical_bytes(c));
+        let ok = match (&got, c.get("refused").and_then(Value::as_str)) {
+            (Err(e), Some(phrase)) => e.contains(phrase) && e.len() < 200,
+            (Ok(v), None) => match c.get("value_sha256").and_then(Value::as_str) {
+                Some(sum) => {
+                    use sequentia_contracts::elements::hashes::{sha256, Hash};
+                    sequentia_contracts::hex(&sha256::Hash::hash(v.to_string().as_bytes()).to_byte_array()) == sum
+                }
+                None => *v == c["value"],
+            },
+            _ => false,
+        };
+        if !ok {
+            wrong.push(format!("{name}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

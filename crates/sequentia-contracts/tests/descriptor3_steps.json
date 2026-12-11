@@ -1,0 +1,14 @@
+{
+  "a_shared_type_is_compared_and_skipped_in_time": 0,
+  "continues": 474813,
+  "every_form": 1227470,
+  "every_re_seal_is_read_and_keeps_its_version_2_outputs": 1515551,
+  "programs": 0,
+  "sealing_writes_unit_for_every_part_the_program_never_reads": 2859,
+  "stacks_and_annexes": 11899,
+  "the_generator_writes_the_vectors_as_they_are": 48652247,
+  "the_jets_types_fit_the_bound": 0,
+  "the_renamed_leaves_are_section_3_8s": 230880,
+  "the_walk": 515674,
+  "types_and_values": 21447
+}

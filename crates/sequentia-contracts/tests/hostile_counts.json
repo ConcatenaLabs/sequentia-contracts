@@ -1,36 +1,41 @@
 {
   "descriptors: 1,024 witness nodes of [();256]": [
-    149343,
+    188555,
     2,
     0
   ],
+  "descriptors: 257 leaves": [
+    231664,
+    0,
+    0
+  ],
   "descriptors: 512 written leaves: [[u8;2];256] over the 4,096-bit word: read": [
-    5803,
+    5908,
     3,
     0
   ],
   "descriptors: 64 paths selecting by one witness 63 Eithers deep: read": [
-    113405,
+    114239,
     64,
     0
   ],
   "descriptors: 8 witness nodes of [();64]: 512 leaves in all, at the limit": [
-    5430,
+    5623,
     2,
     0
   ],
   "descriptors: 9 witness nodes of [();64]: 576 leaves in all": [
-    4764,
+    5043,
     2,
     0
   ],
   "descriptors: a contract whose program is the most nodes 32 KiB holds: read": [
-    1813784,
+    1853117,
     1,
     0
   ],
   "descriptors: a leaf declaring 256 witnesses": [
-    81498,
+    81525,
     1,
     0
   ],
@@ -39,8 +44,18 @@
     0,
     0
   ],
+  "descriptors: a tree 32 levels deep: read": [
+    50774,
+    0,
+    0
+  ],
+  "descriptors: a tree 33 levels deep": [
+    16965,
+    0,
+    0
+  ],
   "descriptors: a witness typed 512 levels deep, written as u8: the message names its root": [
-    27187,
+    29293,
     1,
     512
   ],
@@ -50,12 +65,12 @@
     0
   ],
   "descriptors: two programs of 32 KiB, 64 KiB together: read": [
-    3626215,
+    3704888,
     1,
     0
   ],
   "files: 300 levels of JSON: read": [
-    7874,
+    6531,
     1,
     0
   ],
@@ -65,7 +80,7 @@
     0
   ],
   "files: about 70,000 values in a file of 144 KiB: read": [
-    592186,
+    444765,
     1,
     0
   ],
@@ -75,47 +90,57 @@
     0
   ],
   "files: two programs of 32 KiB in a file of 144 KiB: read": [
-    4157323,
+    4088540,
     1,
     0
   ],
+  "follows: 10000 outputs, the next state's last: followed": [
+    694705,
+    2,
+    0
+  ],
+  "follows: 10001 outputs, the next state's last": [
+    13750,
+    2,
+    0
+  ],
   "programs: 33 nodes whose type doubles 30 times": [
-    2397,
+    2546,
     0,
     0
   ],
   "programs: a constant word of 2^17 bits, 16 KiB: read": [
-    131689,
+    131713,
     0,
     0
   ],
   "programs: a type 513 levels deep: take^512(unit)": [
-    7726,
+    10871,
     0,
     0
   ],
   "programs: a type exactly 512 levels deep: take^511(unit) under a witness": [
-    31396,
+    32986,
     0,
     512
   ],
   "programs: a witness of 2^16 units": [
-    3247,
+    3401,
     0,
     17
   ],
-  "programs: a witness typed as the 2^21-bit word": [
-    4553,
+  "programs: a witness typed as the 2^18-bit word": [
+    4148,
     0,
-    22
+    19
   ],
-  "programs: a witness typed as the 2^22-bit word": [
-    1061,
+  "programs: a witness typed as the 2^19-bit word": [
+    1399,
     0,
     0
   ],
   "programs: a witness typed as the 2^31-bit word": [
-    1439,
+    2144,
     0,
     0
   ],
@@ -125,17 +150,17 @@
     0
   ],
   "programs: nodes 1,025 deep: comp(p, p) 1,024 times": [
-    3075,
+    10266,
     0,
     0
   ],
   "programs: nodes 37,000 deep in 32 KiB: comp(p, p) 37,000 times": [
-    75027,
+    334055,
     0,
     0
   ],
   "programs: nodes exactly 1,024 deep: comp(p, p) 1,023 times": [
-    44085,
+    45125,
     0,
     0
   ],
@@ -145,152 +170,157 @@
     0
   ],
   "programs: the most nodes 32 KiB holds within the node-depth limit: read": [
-    1597125,
+    1636458,
     0,
     4
   ],
   "programs: types 10,241 levels deep from nodes 22 deep: 1,024 projections of 10, composed": [
-    129902,
+    212353,
     0,
     0
   ],
-  "pruned: a spend of a witness of 2^21 bits, the widest: read": [
-    14683244,
+  "pruned: a spend of a witness of 2^18 bits, the widest: read": [
+    1838063,
     0,
     0
   ],
   "pruned: a spend of a witness of 2^40 units with no bits": [
-    5413,
+    5970,
     0,
     0
   ],
-  "pruned: a spend whose witness is a 2^22-bit word": [
-    986,
+  "pruned: a spend whose witness is a 2^19-bit word": [
+    1333,
     0,
     0
   ],
-  "spends: 15 names written () and N, one node of 2^17 bits in the spend: 2^21 bits read, at the limit": [
-    12875670,
+  "spends: 15 names written () and N, one node of 2^14 bits in the spend: 2^18 bits read, at the limit": [
+    1615875,
     2,
     0
   ],
-  "spends: 16 names written () and N, one node of 2^17 bits in the spend: one node past the limit": [
-    11774,
+  "spends: 16 names written () and N, one node of 2^14 bits in the spend: one node past the limit": [
+    10814,
     2,
     0
   ],
-  "spends: 255 names written () and N, one node of 2^17 bits in the spend": [
-    77072,
+  "spends: 255 names written () and N, one node of 2^14 bits in the spend": [
+    81423,
     2,
     0
   ],
-  "spends: 380 leaves, a control block of 4,129 bytes matching none": [
-    4814200,
+  "spends: 256 leaves, a control block of 1,057 bytes matching none": [
+    388101,
     0,
     0
   ],
-  "spends: 380 leaves, a control block of 64 KiB": [
-    568989,
+  "spends: 256 leaves, a control block of 64 KiB": [
+    388101,
     0,
     0
   ],
   "spends: 8 witness nodes of [();64] with a spend of no bits: read at the limit": [
-    11050,
+    7485,
     2,
     0
   ],
   "spends: 9 witness nodes of [();64] with a spend of no bits": [
-    4764,
+    5043,
     2,
     0
   ],
   "spends: a 32 KiB program a spend can pay for, read with the widest written value: read": [
-    3069697,
+    3464616,
     3,
     0
   ],
-  "spends: a control block of 4,129 bytes, matching no leaf": [
-    16937,
+  "spends: a control block of 1,057 bytes, matching no leaf": [
+    7226,
     3,
     0
   ],
-  "spends: a control block of 4,130 bytes": [
-    7073,
+  "spends: a control block of 1,058 bytes": [
+    7226,
     3,
     0
   ],
-  "spends: a control block of 4,161 bytes: 129 levels, one past the limit": [
-    7073,
+  "spends: a control block of 1,089 bytes: 33 levels, one past the limit": [
+    7226,
     3,
     0
   ],
   "spends: a control block of 64 KiB": [
-    7073,
+    7226,
     3,
     0
   ],
   "spends: a pruned program 10,241 types deep from nodes 22 deep, under an honest root": [
-    124860,
+    203615,
     3,
     0
   ],
   "spends: a pruned program one byte past 32 KiB": [
-    7073,
+    7226,
     3,
     0
   ],
   "spends: a root of 31 bytes": [
-    7073,
+    7226,
     3,
     0
   ],
   "spends: a spend whose pruned cost no annex of 100,000 bytes covers": [
-    9645,
+    6827,
     1,
     0
   ],
   "spends: a template that refers twice to a node above its witness, and a spend that splits it": [
-    2675,
+    2755,
     1,
     0
   ],
   "spends: an annex of 100,000 bytes: read": [
-    2143896,
+    2140471,
     3,
     0
   ],
   "spends: an annex of 100,001 bytes": [
-    7073,
+    7226,
     3,
     0
   ],
   "spends: at both depth limits: a type 512 levels deep beside a witness written 64 levels deep, read": [
-    48392,
+    48798,
     64,
     0
   ],
   "spends: six items": [
-    7073,
+    7226,
     3,
     0
   ],
   "spends: the same with an annex of 100,000 bytes: read": [
-    3069697,
+    2394524,
+    3,
+    0
+  ],
+  "spends: the widest walk from a leaf 32 levels deep among 256 leaves: read": [
+    2394524,
     3,
     0
   ],
   "spends: the widest written value: [[Signature;2];256] from a 32 KiB spend: read": [
-    2143896,
+    2140471,
     3,
     0
   ],
-  "spends: witness data of 256 KiB, the program needing 32 KiB": [
-    1583068,
+  "spends: witness data of 32 KiB, the program needing 32 KiB": [
+    2140471,
     3,
     0
   ],
-  "spends: witness data one byte past 256 KiB": [
-    7073,
+  "spends: witness data one byte past 32 KiB": [
+    7226,
     3,
     0
   ],

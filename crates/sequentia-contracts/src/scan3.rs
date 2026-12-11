@@ -34,7 +34,10 @@ pub const MAX_NODE_DEPTH: usize = 1024;
 /// product one more than its deeper part.
 pub const MAX_TYPE_DEPTH: usize = 512;
 /// The widest a witness node's type may be.
-pub const MAX_WITNESS_BITS: u64 = 1 << 21;
+pub const MAX_WITNESS_BITS: u64 = 1 << 18;
+/// The most type variables a reading's own inference makes, over all its
+/// programs: checked as each is made, so the inference stops at the limit.
+pub const MAX_TYPE_VARS: u64 = 1 << 15;
 
 /// A node as the encoding gives it; children are absolute indices.
 #[derive(Debug, Clone)]
@@ -93,6 +96,10 @@ pub(crate) fn scan(bytes: &[u8], committed: bool) -> Result<Vec<Scanned>, String
             bytes.len()
         ));
     }
+    crate::budget::measure(|m| {
+        m.program_bytes = m.program_bytes.saturating_add(bytes.len() as u64);
+        m.programs = m.programs.saturating_add(1);
+    });
     let mut bits = BitIter::from(bytes);
     let len = bits
         .read_natural::<usize>(None)
@@ -127,7 +134,6 @@ pub(crate) fn scan(bytes: &[u8], committed: bool) -> Result<Vec<Scanned>, String
                 if width > bits_left(bytes.len(), bits.n_total_read()) {
                     return Err("the program does not decode: the bits end early".into());
                 }
-                charge_len(width)?;
                 for _ in 0..width {
                     bits.read_bit().map_err(early)?;
                 }
@@ -184,6 +190,9 @@ pub(crate) fn scan(bytes: &[u8], committed: bool) -> Result<Vec<Scanned>, String
         };
         nodes.push(node);
     }
+    // Every bit the nodes read (naturals, jets' codes, words, hidden roots,
+    // fails' entropy), charged once: at most the program's bits.
+    charge_len(bits.n_total_read())?;
     bits.close().map_err(|e| format!("the program does not decode: {e}"))?;
     // Hidden nodes: only as one arm of a case, never the root.
     let hidden = |i: usize, nodes: &[Scanned]| matches!(nodes.get(i), Some(Scanned::Hidden));
@@ -257,33 +266,36 @@ enum Bound {
     Prod(usize, usize),
 }
 
+/// Type variables and their classes, by weighted quick-find: each variable
+/// holds its class's representative, so a find is one step; a union moves
+/// the smaller class into the larger, a step per variable moved. A variable
+/// moves only into a class at least twice its old one's size, so it moves at
+/// most log2 of the variables times: the inference's work is at most its
+/// unifications and finds plus `V log2 V` for `V` variables.
 struct Types {
-    parent: Vec<usize>,
+    rep: Vec<usize>,
+    members: Vec<Vec<usize>>,
     bound: Vec<Bound>,
 }
 
 impl Types {
     fn new_var(&mut self, b: Bound) -> Result<usize, String> {
         charge(1)?;
-        let i = self.parent.len();
-        self.parent.push(i);
+        if crate::budget::measures().type_vars >= MAX_TYPE_VARS {
+            return Err(format!(
+                "the programs need more than {MAX_TYPE_VARS} type variables, over the limit of {MAX_TYPE_VARS}"
+            ));
+        }
+        let i = self.rep.len();
+        self.rep.push(i);
+        self.members.push(vec![i]);
         self.bound.push(b);
+        crate::budget::measure_type_var();
         Ok(i)
     }
-    fn find(&mut self, mut x: usize) -> Result<usize, String> {
-        // Path halving: each step charged.
-        loop {
-            charge(1)?;
-            let p = *self.parent.get(x).ok_or("a type variable out of range")?;
-            if p == x {
-                return Ok(x);
-            }
-            let gp = *self.parent.get(p).ok_or("a type variable out of range")?;
-            if let Some(slot) = self.parent.get_mut(x) {
-                *slot = gp;
-            }
-            x = gp;
-        }
+    fn find(&mut self, x: usize) -> Result<usize, String> {
+        charge(1)?;
+        self.rep.get(x).copied().ok_or_else(|| "a type variable out of range".to_string())
     }
     fn get(&self, x: usize) -> Bound {
         self.bound.get(x).copied().unwrap_or(Bound::Free)
@@ -299,24 +311,39 @@ impl Types {
                 continue;
             }
             let (bx, by) = (self.get(x), self.get(y));
-            match (bx, by) {
-                (Bound::Free, _) => self.link(x, y),
-                (_, Bound::Free) => self.link(y, x),
-                (Bound::Unit, Bound::Unit) => self.link(x, y),
+            let kept = match (bx, by) {
+                (Bound::Free, b) | (b, Bound::Free) => b,
+                (Bound::Unit, Bound::Unit) => Bound::Unit,
                 (Bound::Sum(a1, a2), Bound::Sum(b1, b2)) | (Bound::Prod(a1, a2), Bound::Prod(b1, b2)) => {
-                    self.link(x, y);
                     work.push((a2, b2));
                     work.push((a1, b1));
+                    bx
                 }
                 _ => return Err("the program does not type".into()),
-            }
+            };
+            self.merge(x, y, kept)?;
         }
         Ok(())
     }
-    fn link(&mut self, from: usize, to: usize) {
-        if let Some(slot) = self.parent.get_mut(from) {
-            *slot = to;
+    /// Moves the smaller of two classes into the larger, a step per variable
+    /// moved; the class keeps `kept` as its bound.
+    fn merge(&mut self, x: usize, y: usize, kept: Bound) -> Result<(), String> {
+        let size = |t: &Self, r: usize| t.members.get(r).map_or(0, Vec::len);
+        let (big, small) = if size(self, x) >= size(self, y) { (x, y) } else { (y, x) };
+        let moved = self.members.get_mut(small).map(std::mem::take).unwrap_or_default();
+        crate::budget::charge_len(moved.len())?;
+        for v in &moved {
+            if let Some(slot) = self.rep.get_mut(*v) {
+                *slot = big;
+            }
         }
+        if let Some(list) = self.members.get_mut(big) {
+            list.extend(moved);
+        }
+        if let Some(slot) = self.bound.get_mut(big) {
+            *slot = kept;
+        }
+        Ok(())
     }
     fn unit(&mut self) -> Result<usize, String> {
         self.new_var(Bound::Unit)
@@ -366,8 +393,9 @@ impl Types {
 /// What the inference finds: for each node its source and target depth, and
 /// each witness node's width, in encoding order.
 pub(crate) struct Inferred {
-    /// The steps the inference took: the library's decoding repeats it, and
-    /// is charged as much again.
+    /// The steps the inference took. The reading is charged as much again
+    /// for each of the library's passes over the program; their own work is
+    /// outside the bound.
     pub steps: u64,
 }
 
@@ -381,7 +409,7 @@ pub(crate) struct Inferred {
 #[allow(clippy::too_many_lines)]
 pub(crate) fn infer(nodes: &[Scanned]) -> Result<Inferred, String> {
     let before = crate::budget::steps_taken();
-    let mut ty = Types { parent: Vec::new(), bound: Vec::new() };
+    let mut ty = Types { rep: Vec::new(), members: Vec::new(), bound: Vec::new() };
     let mut arrows: Vec<(usize, usize)> = Vec::with_capacity(nodes.len());
     let mut jets: HashMap<[u8; 32], usize> = HashMap::new();
     let at = |arrows: &Vec<(usize, usize)>, i: usize| -> Result<(usize, usize), String> {
@@ -545,4 +573,43 @@ pub(crate) fn infer(nodes: &[Scanned]) -> Result<Inferred, String> {
         }
     }
     Ok(Inferred { steps: crate::budget::steps_taken().saturating_sub(before) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{infer, Scanned, MAX_TYPE_VARS};
+
+    /// The type variables a list of nodes makes, in a reading of its own.
+    fn vars(nodes: &[Scanned]) -> Result<u64, String> {
+        crate::budget::reading(|| {
+            infer(nodes)?;
+            Ok(crate::budget::measures().type_vars)
+        })
+    }
+
+    /// `iden` makes one variable, `unit` two, and the root's unit type one:
+    /// `idens` idens then `units` units make `idens + 2 units + 1`.
+    fn nodes(idens: usize, units: usize) -> Vec<Scanned> {
+        let mut n = vec![Scanned::Iden; idens];
+        n.extend(std::iter::repeat_n(Scanned::Unit, units));
+        n
+    }
+
+    #[test]
+    fn the_inference_stops_at_the_type_variable_limit() {
+        let units = usize::try_from((MAX_TYPE_VARS - 2) / 2).unwrap();
+        assert_eq!(vars(&nodes(1, units)), Ok(MAX_TYPE_VARS));
+        let past = vars(&nodes(2, units)).unwrap_err();
+        assert!(past.contains(&format!("type variables, over the limit of {MAX_TYPE_VARS}")), "{past}");
+        // Refused at the variable past the limit, not after the pass: the
+        // last unit is never reached.
+        let mut far = nodes(2, units);
+        far.extend(nodes(0, 1_000_000));
+        let steps = crate::budget::reading(|| {
+            let r = infer(&far).map(|_| ());
+            Ok((r, crate::budget::steps_taken()))
+        })
+        .unwrap();
+        assert!(steps.0.is_err() && steps.1 < 4 * MAX_TYPE_VARS, "{steps:?}");
+    }
 }

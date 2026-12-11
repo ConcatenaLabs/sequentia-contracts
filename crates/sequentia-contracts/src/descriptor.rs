@@ -34,11 +34,9 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -395,114 +393,306 @@ fn path_text(root: &Value, at: &str, trail: &[PathPart]) -> String {
     s
 }
 
-/// Reads JSON text, refusing an object that names one field twice: readers
-/// differ on which of the two they keep, so such a file has no one meaning.
-///
-/// # Errors
-/// When the text is not JSON, or an object repeats a field.
-pub fn parse_json(text: &str) -> Result<Value, String> {
-    check_json_depth(text)?;
-    let mut de = serde_json::Deserializer::from_str(text);
-    // The depth is bounded above, by MAX_JSON_DEPTH rather than serde_json's 128.
-    de.disable_recursion_limit();
-    let value = StrictValue
-        .deserialize(&mut de)
-        .map_err(|e| e.to_string())?;
-    de.end().map_err(|e| e.to_string())?;
-    Ok(value)
-}
+/// The most bytes a descriptor file may hold, of any version.
+pub const MAX_FILE_BYTES_ANY: usize = 512 * 1024;
 
 /// The most levels of arrays and objects a descriptor or vector file nests.
-/// A tree of the greatest depth, 128, nests about 262; serde_json's own
-/// limit, 128, would refuse a tree of depth 63.
 pub const MAX_JSON_DEPTH: usize = 300;
 
-/// Refuses JSON text that nests arrays and objects deeper than [`MAX_JSON_DEPTH`].
+/// At most `n` characters of `s`, for a message.
+#[must_use]
+pub fn brief(s: &str, n: usize) -> String {
+    match s.char_indices().nth(n) {
+        Some((at, _)) => format!("{}...", s.get(..at).unwrap_or("")),
+        None => s.to_string(),
+    }
+}
+
+/// Reads a descriptor file's bytes under the lexical rule (`docs/descriptor.md`,
+/// The file's text): at most [`MAX_FILE_BYTES_ANY`] bytes, then [`parse_json_bytes`].
 ///
 /// # Errors
-/// When it does.
-pub fn check_json_depth(text: &str) -> Result<(), String> {
-    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
-    for b in text.bytes() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'[' | b'{' => {
-                depth = depth.saturating_add(1);
-                if depth > MAX_JSON_DEPTH {
-                    return Err(format!(
-                        "the JSON nests deeper than {MAX_JSON_DEPTH} levels"
-                    ));
+/// The first rule the bytes break.
+pub fn parse_descriptor_json(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.len() > MAX_FILE_BYTES_ANY {
+        return Err(format!(
+            "the file is {} bytes, more than the limit of {MAX_FILE_BYTES_ANY}",
+            bytes.len()
+        ));
+    }
+    parse_json_bytes(bytes)
+}
+
+/// Reads JSON text under the lexical rule; see [`parse_json_bytes`].
+///
+/// # Errors
+/// The first rule the text breaks.
+pub fn parse_json(text: &str) -> Result<Value, String> {
+    parse_json_bytes(text.as_bytes())
+}
+
+/// An open container of the JSON being read.
+enum Open {
+    Array(Vec<Value>),
+    /// An object, its fields so far, and the name of the field being read.
+    Object(Map<String, Value>, String),
+}
+
+/// Reads JSON bytes under the lexical rule, checked on the bytes themselves
+/// and read here, with no other JSON library and no recursion: UTF-8 with no
+/// byte order mark; numbers of digits only, no leading zero, below 2^53;
+/// string escapes valid, a surrogate escape only as a pair; no raw control
+/// character in a string; spaces, tabs, line feeds and carriage returns only
+/// between tokens; an object names a field once; at most [`MAX_JSON_DEPTH`]
+/// levels of arrays and objects; nothing after the value. Charged by its bytes.
+///
+/// # Errors
+/// The first rule the bytes break.
+pub fn parse_json_bytes(data: &[u8]) -> Result<Value, String> {
+    crate::budget::measure(|m| m.text = m.text.saturating_add(data.len() as u64));
+    crate::budget::charge_len(data.len())?;
+    if std::str::from_utf8(data).is_err() {
+        return Err("the file is not UTF-8".into());
+    }
+    if data.starts_with(&[0xef, 0xbb, 0xbf]) {
+        return Err("the file starts with a byte order mark".into());
+    }
+    let mut r = JsonReader { data, i: 0 };
+    let mut stack: Vec<Open> = Vec::new();
+    r.ws();
+    loop {
+        // A value at i, or the start of a container.
+        let value = match r.peek() {
+            Some(c @ (b'{' | b'[')) => {
+                if stack.len() >= MAX_JSON_DEPTH {
+                    return Err(format!("the JSON nests deeper than {MAX_JSON_DEPTH} levels"));
+                }
+                r.i = r.i.saturating_add(1);
+                r.ws();
+                if c == b'{' {
+                    if r.peek() == Some(b'}') {
+                        r.i = r.i.saturating_add(1);
+                        Value::Object(Map::new())
+                    } else {
+                        let map = Map::new();
+                        let name = r.field(&map)?;
+                        stack.push(Open::Object(map, name));
+                        continue;
+                    }
+                } else if r.peek() == Some(b']') {
+                    r.i = r.i.saturating_add(1);
+                    Value::Array(Vec::new())
+                } else {
+                    stack.push(Open::Array(Vec::new()));
+                    continue;
                 }
             }
-            b']' | b'}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-struct StrictValue;
-
-impl<'de> DeserializeSeed<'de> for StrictValue {
-    type Value = Value;
-    fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
-        d.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for StrictValue {
-    type Value = Value;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a JSON value")
-    }
-    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
-        Ok(Value::Bool(v))
-    }
-    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
-        Ok(Value::from(v))
-    }
-    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
-        Ok(Value::from(v))
-    }
-    fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
-        Ok(Value::from(v))
-    }
-    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
-        Ok(Value::String(v.to_string()))
-    }
-    fn visit_string<E>(self, v: String) -> Result<Value, E> {
-        Ok(Value::String(v))
-    }
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        let mut out = Vec::new();
-        while let Some(v) = seq.next_element_seed(StrictValue)? {
-            out.push(v);
-        }
-        Ok(Value::Array(out))
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let mut out = Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if out.contains_key(&key) {
-                return Err(de::Error::custom(format!("field {key} appears twice")));
+            Some(b'"') => Value::String(r.string()?),
+            Some(b'0'..=b'9' | b'+' | b'-' | b'.') => r.number()?,
+            _ if r.rest().starts_with(b"true") => {
+                r.i = r.i.saturating_add(4);
+                Value::Bool(true)
             }
-            let v = map.next_value_seed(StrictValue)?;
-            out.insert(key, v);
+            _ if r.rest().starts_with(b"false") => {
+                r.i = r.i.saturating_add(5);
+                Value::Bool(false)
+            }
+            _ if r.rest().starts_with(b"null") => {
+                r.i = r.i.saturating_add(4);
+                Value::Null
+            }
+            _ => return Err(r.malformed()),
+        };
+        // After a value: put it in its container, close containers, or go on.
+        let mut value = Some(value);
+        while let Some(v) = value.take() {
+            match stack.last_mut() {
+                None => {
+                    r.ws();
+                    if r.i != data.len() {
+                        return Err("the JSON has text after its value".into());
+                    }
+                    return Ok(v);
+                }
+                Some(Open::Array(items)) => items.push(v),
+                Some(Open::Object(map, name)) => {
+                    map.insert(std::mem::take(name), v);
+                }
+            }
+            r.ws();
+            match (r.peek(), stack.last_mut()) {
+                (Some(b','), Some(Open::Array(_))) => {
+                    r.i = r.i.saturating_add(1);
+                    r.ws();
+                }
+                (Some(b','), Some(Open::Object(map, name))) => {
+                    r.i = r.i.saturating_add(1);
+                    r.ws();
+                    *name = r.field(map)?;
+                }
+                (Some(b']'), Some(Open::Array(_))) | (Some(b'}'), Some(Open::Object(..))) => {
+                    r.i = r.i.saturating_add(1);
+                    value = match stack.pop() {
+                        Some(Open::Array(items)) => Some(Value::Array(items)),
+                        Some(Open::Object(map, _)) => Some(Value::Object(map)),
+                        None => None,
+                    };
+                }
+                _ => return Err(r.malformed()),
+            }
         }
-        Ok(Value::Object(out))
+    }
+}
+
+struct JsonReader<'a> {
+    data: &'a [u8],
+    i: usize,
+}
+
+impl JsonReader<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.data.get(self.i).copied()
+    }
+
+    fn rest(&self) -> &[u8] {
+        self.data.get(self.i..).unwrap_or(&[])
+    }
+
+    fn malformed(&self) -> String {
+        format!("the JSON is malformed at byte {}", self.i)
+    }
+
+    fn ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.i = self.i.saturating_add(1);
+        }
+    }
+
+    /// A field's name and the colon after it, refusing a name the object has.
+    fn field(&mut self, map: &Map<String, Value>) -> Result<String, String> {
+        if self.peek() != Some(b'"') {
+            return Err(self.malformed());
+        }
+        let name = self.string()?;
+        if map.contains_key(&name) {
+            return Err(format!("field {} appears twice", brief(&name, 64)));
+        }
+        self.ws();
+        if self.peek() != Some(b':') {
+            return Err(self.malformed());
+        }
+        self.i = self.i.saturating_add(1);
+        self.ws();
+        Ok(name)
+    }
+
+    fn hex4(&self, at: usize) -> Result<u32, String> {
+        let invalid = || "a string holds an invalid escape".to_string();
+        let digits = self.data.get(at..at.saturating_add(4)).ok_or_else(invalid)?;
+        let mut v = 0u32;
+        for c in digits {
+            let d = char::from(*c).to_digit(16).ok_or_else(invalid)?;
+            v = v.wrapping_mul(16).wrapping_add(d);
+        }
+        Ok(v)
+    }
+
+    /// The string at i, decoded; i after its closing quote.
+    fn string(&mut self) -> Result<String, String> {
+        let unpaired = || "a string holds an unpaired surrogate escape".to_string();
+        let mut out = String::new();
+        self.i = self.i.saturating_add(1);
+        loop {
+            let Some(c) = self.peek() else { return Err(self.malformed()) };
+            match c {
+                b'"' => {
+                    self.i = self.i.saturating_add(1);
+                    return Ok(out);
+                }
+                0..=0x1f => return Err("a string holds a raw control character".into()),
+                b'\\' => {
+                    let e = self.data.get(self.i.saturating_add(1)).copied();
+                    let simple = match e {
+                        Some(b'"') => Some('"'),
+                        Some(b'\\') => Some('\\'),
+                        Some(b'/') => Some('/'),
+                        Some(b'b') => Some('\u{8}'),
+                        Some(b'f') => Some('\u{c}'),
+                        Some(b'n') => Some('\n'),
+                        Some(b'r') => Some('\r'),
+                        Some(b't') => Some('\t'),
+                        Some(b'u') => None,
+                        _ => return Err("a string holds an invalid escape".into()),
+                    };
+                    if let Some(ch) = simple {
+                        out.push(ch);
+                        self.i = self.i.saturating_add(2);
+                        continue;
+                    }
+                    let u = self.hex4(self.i.saturating_add(2))?;
+                    let code = match u {
+                        0xdc00..=0xdfff => return Err(unpaired()),
+                        0xd800..=0xdbff => {
+                            let at = self.i.saturating_add(6);
+                            if self.data.get(at..at.saturating_add(2)) != Some(b"\\u".as_slice()) {
+                                return Err(unpaired());
+                            }
+                            let w = self.hex4(at.saturating_add(2))?;
+                            if !(0xdc00..=0xdfff).contains(&w) {
+                                return Err(unpaired());
+                            }
+                            self.i = self.i.saturating_add(12);
+                            0x10000u32
+                                .saturating_add(u.saturating_sub(0xd800).wrapping_shl(10))
+                                .saturating_add(w.saturating_sub(0xdc00))
+                        }
+                        _ => {
+                            self.i = self.i.saturating_add(6);
+                            u
+                        }
+                    };
+                    out.push(char::from_u32(code).ok_or_else(unpaired)?);
+                }
+                _ => {
+                    // One character of the (valid) UTF-8, copied whole.
+                    let len = match c {
+                        0x00..=0x7f => 1,
+                        0xc0..=0xdf => 2,
+                        0xe0..=0xef => 3,
+                        _ => 4,
+                    };
+                    let end = self.i.saturating_add(len);
+                    let ch = self
+                        .data
+                        .get(self.i..end)
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                        .ok_or("the file is not UTF-8")?;
+                    out.push_str(ch);
+                    self.i = end;
+                }
+            }
+        }
+    }
+
+    fn number(&mut self) -> Result<Value, String> {
+        let start = self.i;
+        while matches!(self.peek(), Some(b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E')) {
+            self.i = self.i.saturating_add(1);
+        }
+        let token = self
+            .data
+            .get(start..self.i)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .unwrap_or("");
+        let digits = !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit());
+        let value = (digits && token.len() <= 16 && !(token.len() > 1 && token.starts_with('0')))
+            .then(|| token.parse::<u64>().ok())
+            .flatten()
+            .filter(|v| *v < 1 << 53);
+        match value {
+            Some(v) => Ok(Value::Number(v.into())),
+            None => Err(format!("{} is not an integer in [0, 2^53)", brief(token, 32))),
+        }
     }
 }
 
@@ -1073,6 +1263,17 @@ impl Model {
         params: &BTreeMap<String, String>,
         slots: &BTreeMap<String, String>,
     ) -> Result<TreeDerived, String> {
+        let _term = crate::budget::term(crate::budget::Term::Leaves);
+        // The values given are compared with the template's names before any
+        // is read, and measured by their bytes.
+        if params.len() != self.params.len() {
+            return Err(format!("parameters given: {}, the template has {}", params.len(), self.params.len()));
+        }
+        if slots.len() != self.slots.len() {
+            return Err(format!("slots given: {}, the template has {}", slots.len(), self.slots.len()));
+        }
+        let given: usize = params.iter().chain(slots.iter()).map(|(k, v)| k.len().saturating_add(v.len())).fold(0, usize::saturating_add);
+        crate::budget::measure(|m| m.control_bytes = m.control_bytes.saturating_add(given as u64));
         crate::budget::charge_len(self.params.len().saturating_add(self.slots.len()).saturating_add(params.len()).saturating_add(slots.len()))?;
         let want: BTreeSet<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
         let got: BTreeSet<&str> = params.keys().map(String::as_str).collect();
@@ -1097,6 +1298,7 @@ impl Model {
         for (leaf, depth) in self.tree.leaves() {
             // The builder merges a leaf up the tree: as many steps as its depth.
             crate::budget::charge_len(depth.saturating_add(1))?;
+            crate::budget::measure(|m| m.leaves = m.leaves.saturating_add(1));
             match leaf {
                 Node::Data {
                     name,
@@ -1104,6 +1306,7 @@ impl Model {
                 } => {
                     let bytes = self.data(names, &values)?;
                     crate::budget::charge_len(bytes.len().saturating_mul(2))?;
+                    crate::budget::measure(|m| m.control_bytes = m.control_bytes.saturating_add(bytes.len() as u64));
                     let h = tapdata_hash(&bytes);
                     builder = builder.add_hidden(depth, h).map_err(|e| e.to_string())?;
                     leaves.insert(
@@ -1154,11 +1357,16 @@ impl Model {
             .finalize(&secp, internal)
             .map_err(|e| format!("the tree is incomplete: {e}"))?;
         for (name, script, version) in scripts {
-            // A control block holds the leaf's path: at most 128 levels of 32 bytes.
-            crate::budget::charge_len(script.len().saturating_add(33 + 32 * 128))?;
             let cb = info
                 .control_block(&(script.clone(), version))
                 .ok_or("a leaf is missing from its tree")?;
+            // The leaf's path, as the library builds it, and its control
+            // block and script written out.
+            let cb_len = cb.serialize().len();
+            crate::budget::charge_len(script.len().saturating_add(cb_len.saturating_mul(2)))?;
+            crate::budget::measure(|m| {
+                m.control_bytes = m.control_bytes.saturating_add((script.len().saturating_add(cb_len)) as u64);
+            });
             let is_tapscript = version.as_u8() == LEAF_VERSION_TAPSCRIPT;
             leaves.insert(
                 name,
@@ -1304,7 +1512,7 @@ impl Descriptor {
     /// # Errors
     /// When the text is not a descriptor.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let value = parse_json(text)?;
+        let value = parse_descriptor_json(text.as_bytes())?;
         check_integers(&value, "descriptor")?;
         Self::from_value(value)
     }
