@@ -1,0 +1,45 @@
+// Reaches the version 3 reader from JavaScript through its wasm module
+// (crates/sequentia-contracts/examples/reader_wasm.rs, built for
+// wasm32-unknown-unknown): one JSON request in, its JSON answer out
+// (docs/descriptor.md, Reading version 3 from other languages).
+//
+//   node examples/reader.mjs <reader_wasm.wasm>
+//
+// Reads templates/one_key/descriptor.v3.json, derives its first vector's
+// address, and walks the first spend of docs/descriptor-vectors/walk.json,
+// checking each answer against the vectors.
+import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+
+const module = new WebAssembly.Module(readFileSync(process.argv[2]));
+// The module's imports (wasm-bindgen's, through a dependency's random
+// numbers, which the reader never draws) fail the call if one is ever used.
+const imports = {};
+for (const { module: m, name } of WebAssembly.Module.imports(module)) {
+  imports[m] ??= {};
+  imports[m][name] = () => { throw new Error(`the reader called its import ${m}.${name}`); };
+}
+const { memory, alloc, call: answer, release } = new WebAssembly.Instance(module, imports).exports;
+
+function call(request) {
+  const text = Buffer.from(JSON.stringify(request));
+  const ptr = alloc(text.length);
+  new Uint8Array(memory.buffer, ptr, text.length).set(text);
+  const at = answer(ptr, text.length);
+  const len = new DataView(memory.buffer).getUint32(at, true);
+  const out = JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer, at + 4, len)));
+  release(at);
+  return out;
+}
+
+const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+const text = read('templates/one_key/descriptor.v3.json');
+console.log('read:', JSON.stringify(call({ op: 'read', descriptor: text })));
+const v = JSON.parse(read('templates/one_key/vectors.v3.json')).addresses[0];
+const derived = call({ op: 'derive', descriptor: text, params: v.params, slots: v.slots });
+console.log('derive:', JSON.stringify(derived.addresses), derived.script_pubkey === v.script_pubkey ? 'agrees' : 'DIFFERS');
+const walks = JSON.parse(read('docs/descriptor-vectors/walk.json'));
+const c = walks.cases[0];
+const d = walks.descriptors.find((x) => x.descriptor.template.name === c.descriptor).descriptor;
+const got = call({ op: 'walk', descriptor: JSON.stringify(d), params: c.params, slots: c.slots, stack: c.stack });
+console.log('walk:', JSON.stringify(got), isDeepStrictEqual(got, c.reads) ? 'agrees' : 'DIFFERS');

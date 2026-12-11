@@ -27,3 +27,8 @@ sequentia-tx = ["dep:elements", "elements/sequentia"]
 [[example]]
 name = "hostile_wasm"
 crate-type = ["cdylib"]
+
+# The version 3 reader as a wasm module (src/api.rs), run by examples/reader.mjs.
+[[example]]
+name = "reader_wasm"
+crate-type = ["cdylib"]

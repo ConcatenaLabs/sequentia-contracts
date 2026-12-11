@@ -70,7 +70,7 @@ use serde_json::{json, Map, Value};
 fn usage() -> ExitCode {
     eprintln!(
         "usage: seqc version | seqc lint [options] <file>... | seqc run < request.json | seqc expand <file>\n       \
-         seqc descriptor (seal | check | vectors | as-v2) <template dir>..."
+         seqc descriptor (seal | check | vectors | as-v2) <template dir>... | seqc descriptor (call | parse) < file"
     );
     ExitCode::from(2)
 }
@@ -671,6 +671,70 @@ fn main() -> ExitCode {
         }
         Some("lint") => cmd_lint(&args[1..]),
         Some("run") => cmd_run(),
+        // A descriptor file of any version on stdin, its bytes as they are,
+        // read with every check but the compiler's (what the mirrors check):
+        // `{"read":true}`, or `{"refused":why}`.
+        Some("descriptor") if args.get(1).map(String::as_str) == Some("parse") => {
+            use sequentia_contracts::descriptor::{parse_descriptor_json, Descriptor, MAX_FILE_BYTES_ANY};
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            if std::io::stdin().take(MAX_FILE_BYTES_ANY as u64 + 1).read_to_end(&mut bytes).is_err() {
+                return ExitCode::FAILURE;
+            }
+            let read = parse_descriptor_json(&bytes).and_then(|v| {
+                let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+                if v["descriptor"] == 3 {
+                    sequentia_contracts::descriptor3::Descriptor3::parse(text).map(|_| ())
+                } else {
+                    // Every check up to the first source the compiler would read.
+                    Descriptor::parse(text).and_then(|d| match d.validate_sources(&Default::default()) {
+                        Err(e) if e.contains("no text given for the source") => Ok(()),
+                        other => other,
+                    })
+                }
+            });
+            println!("{}", match read {
+                Ok(()) => json!({"read": true}),
+                Err(e) => json!({"refused": e}),
+            });
+            ExitCode::SUCCESS
+        }
+        // One call of the version 3 reader: a JSON request on stdin, its
+        // JSON answer on stdout (sequentia_contracts::api).
+        Some("descriptor") if args.get(1).map(String::as_str) == Some("call") => {
+            use std::io::Read;
+            let mut request = String::new();
+            if std::io::stdin().take(sequentia_contracts::api::MAX_REQUEST_BYTES as u64 + 1).read_to_string(&mut request).is_err() {
+                println!("{}", serde_json::json!({"refused": "the request is not UTF-8"}));
+                return ExitCode::FAILURE;
+            }
+            println!("{}", sequentia_contracts::api::call(&request));
+            ExitCode::SUCCESS
+        }
+        // For parity/check_costs.py: each stdin line a program's hex, and
+        // its witness data's after a space for a spend's pruned program.
+        Some("descriptor") if args.get(1).map(String::as_str) == Some("costs") => {
+            use std::io::BufRead;
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { return ExitCode::FAILURE };
+                let mut parts = line.split_whitespace();
+                let bytes = |h: Option<&str>| h.map(sequentia_contracts::descriptor::unhex_any).transpose();
+                let answer = match (bytes(parts.next()), bytes(parts.next())) {
+                    (Ok(Some(program)), Ok(witness)) => {
+                        match sequentia_contracts::descriptor3::cost_facts(&program, witness.as_deref()) {
+                            Ok((cmr, cost, Some((cp, hidden)))) => {
+                                format!("cmr {cmr} cost {cost} costprogram {} hidden {hidden}", sequentia_contracts::hex(&cp))
+                            }
+                            Ok((cmr, cost, None)) => format!("cmr {cmr} cost {cost}"),
+                            Err(e) => format!("refused {e}"),
+                        }
+                    }
+                    _ => "refused the line is not hex".to_string(),
+                };
+                println!("{answer}");
+            }
+            ExitCode::SUCCESS
+        }
         Some("descriptor") if args.get(1).map(String::as_str) == Some("vectors3") => {
             let Some(dir) = args.get(2) else { return usage() };
             let check = args.get(3).map(String::as_str) == Some("--check");

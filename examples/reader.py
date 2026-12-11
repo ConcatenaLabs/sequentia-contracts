@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Reaches the version 3 reader from Python through the command-line reader:
+`seqc descriptor call` takes one JSON request on stdin and writes its JSON
+answer (docs/descriptor.md, Reading version 3 from other languages).
+
+    python3 examples/reader.py [path to seqc]
+
+Reads templates/one_key/descriptor.v3.json, derives its first vector's
+address, and walks the first spend of docs/descriptor-vectors/walk.json,
+checking each answer against the vectors."""
+import json
+import os
+import subprocess
+import sys
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+SEQC = sys.argv[1] if len(sys.argv) > 1 else "seqc"
+
+
+def call(request):
+    out = subprocess.run([SEQC, "descriptor", "call"], input=json.dumps(request),
+                         capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+text = open(os.path.join(ROOT, "templates", "one_key", "descriptor.v3.json")).read()
+print("read:", call({"op": "read", "descriptor": text}))
+vector = json.load(open(os.path.join(ROOT, "templates", "one_key", "vectors.v3.json")))["addresses"][0]
+derived = call({"op": "derive", "descriptor": text, "params": vector["params"], "slots": vector["slots"]})
+print("derive:", derived["addresses"], "agrees" if derived["script_pubkey"] == vector["script_pubkey"] else "DIFFERS")
+
+walks = json.load(open(os.path.join(ROOT, "docs", "descriptor-vectors", "walk.json")))
+case = walks["cases"][0]
+descriptor = next(d["descriptor"] for d in walks["descriptors"] if d["descriptor"]["template"]["name"] == case["descriptor"])
+read = call({"op": "walk", "descriptor": json.dumps(descriptor), "params": case["params"], "slots": case["slots"],
+             "stack": case["stack"]})
+print("walk:", read, "agrees" if read == case["reads"] else "DIFFERS")
