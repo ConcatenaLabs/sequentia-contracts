@@ -51,17 +51,18 @@ jobs:
           node-version: "22"
       # The reader's modules deny unwrap, expect, indexing, panics and
       # unchecked arithmetic: clippy makes each an error.
-      - name: Clippy on the crate, its deny lists as errors
-        run: cargo clippy --locked -p sequentia-contracts --lib
+      - name: Clippy on the crate and all its targets, its deny lists as errors
+        run: cargo clippy --locked -p sequentia-contracts --all-targets
       - name: Every hostile case in a panic = "abort" build, on a 256 KiB stack
         run: |
           cargo build --locked --release -p sequentia-contracts --example hostile_answer \
             --config 'profile.release.panic="abort"'
           (ulimit -s 256; target/release/examples/hostile_answer docs/descriptor-vectors/hostile.json)
-      - name: Every hostile case in the wasm32-unknown-unknown module, under node
+      - name: Every hostile case in the wasm32-unknown-unknown module on a 256 KiB stack, under node
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo build --locked --release -p sequentia-contracts --example hostile_wasm \
+          RUSTFLAGS="-C link-arg=-zstack-size=262144" \
+            cargo build --locked --release -p sequentia-contracts --example hostile_wasm \
             --target wasm32-unknown-unknown --config 'profile.release.panic="abort"'
           node --disable-wasm-trap-handler crates/sequentia-contracts/examples/hostile_wasm.mjs \
             target/wasm32-unknown-unknown/release/examples/hostile_wasm.wasm docs/descriptor-vectors/hostile.json
@@ -72,7 +73,8 @@ jobs:
       - name: The reader from Python and Go (seqc descriptor call) and JavaScript (its wasm module)
         run: |
           cargo build --locked --release --bin seqc
-          cargo build --locked --release -p sequentia-contracts --example reader_wasm --target wasm32-unknown-unknown
+          cargo build --locked --release -p sequentia-contracts --example reader_wasm --target wasm32-unknown-unknown \
+            --config 'profile.release.panic="abort"'
           for run in "python3 examples/reader.py target/release/seqc" "go run examples/reader.go target/release/seqc" \
             "node examples/reader.mjs target/wasm32-unknown-unknown/release/examples/reader_wasm.wasm"; do
             out=$($run) || exit 1

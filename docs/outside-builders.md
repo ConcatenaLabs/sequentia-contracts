@@ -5,8 +5,9 @@ in Simplicity or tapscript and wants the wallets to fund it and sign its spends
 from a site. Everything a wallet needs comes from one file, the contract's
 version 3 descriptor ([`descriptor.md`](descriptor.md)); nothing of ours has to
 be compiled, released or changed for a new contract. The file, its vectors
-([`descriptor-vectors/`](descriptor-vectors/README.md)) and the readers in
-`mirrors/` are the whole format.
+([`descriptor-vectors/`](descriptor-vectors/README.md)) and the reader in the
+Rust crate (reached from other languages through `seqc descriptor call` or its
+wasm module) are the whole format.
 
 ## What a wallet does with a contract
 
@@ -131,8 +132,8 @@ Sealing writes, for each Simplicity leaf, what a reader checks. A builder can us
 7. `template_hash` is SHA-256 of the canonical JSON of the `template` member:
    keys sorted bytewise at every level, no whitespace, printable ASCII only.
 
-Then read the file with a reader (`mirrors/python`, `mirrors/js`, `mirrors/go`,
-or the Rust crate): each refuses what a wallet refuses, for the same reason.
+Then read the file with the reader (the Rust crate, `seqc descriptor call`, or
+its wasm module): it refuses what a wallet refuses, for the same reason.
 `docs/descriptor-vectors/` and the re-sealed templates under `templates/` are
 worked examples.
 
