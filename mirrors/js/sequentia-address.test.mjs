@@ -8,6 +8,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   derive, templateHash, segwitV1Address, parseDescriptor, parseJson, tagged, paramBytes, model, scriptNum,
+  checkDescriptor,
 } from './sequentia-address.mjs';
 import { createHash } from 'node:crypto';
 
@@ -173,6 +174,16 @@ test('every lexical case is answered as the rule says', () => {
 
 test('a version 3 file names the Rust reader', () => {
   assert.throws(() => parseDescriptor(read(join(root, 'templates', 'one_key', 'descriptor.v3.json'))), new RegExp(RUST_READER));
+});
+
+test('every entry reads the version before anything else', () => {
+  // No template at all, and a number no descriptor may hold: the version is
+  // what each entry reads first.
+  const bare = { descriptor: 3 };
+  const odd = { descriptor: 3, template: { n: 1.5 } };
+  assert.throws(() => model(bare), new RegExp(RUST_READER));
+  assert.throws(() => checkDescriptor(odd), new RegExp(RUST_READER));
+  assert.throws(() => derive(bare, {}), new RegExp(RUST_READER));
 });
 
 test('model takes versions 1 and 2 only', () => {

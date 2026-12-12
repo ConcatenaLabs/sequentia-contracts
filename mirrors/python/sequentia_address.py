@@ -194,7 +194,7 @@ def _version(d):
     """A descriptor's version, 1 or 2; first, before anything else is read."""
     version = d.get("descriptor") if isinstance(d, dict) else None
     if type(version) is not int or version not in (1, 2):
-        if version == 3:
+        if type(version) is int and version == 3:
             raise ValueError("descriptor version 3 is read by the Rust reader alone (seqc, or its wasm module), "
                              "not by this reader")
         raise ValueError("descriptor version %s is not 1 or 2" % brief(repr(version)))

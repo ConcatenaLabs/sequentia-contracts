@@ -192,6 +192,20 @@ class Lexical(unittest.TestCase):
             sa.model(d)
         self.assertIn(RUST_READER, str(e.exception))
 
+    def test_every_entry_reads_the_version_before_anything_else(self):
+        # No template at all, and a number no descriptor may hold: the
+        # version is what each entry reads first.
+        bare = {"descriptor": 3}
+        odd = {"descriptor": 3, "template": {"n": 1.5}}
+        for entry, d in [(sa.model, bare), (sa.check_descriptor, odd), (lambda x: sa.derive(x, {}), bare)]:
+            with self.assertRaises(ValueError) as e:
+                entry(d)
+            self.assertIn(RUST_READER, str(e.exception))
+        # A version that is 3 only as a float is not version 3.
+        with self.assertRaises(ValueError) as e:
+            sa.check_descriptor({"descriptor": 3.0})
+        self.assertNotIn(RUST_READER, str(e.exception))
+
 
 def one_key():
     return json.loads(read(os.path.join(ROOT, "templates", "one_key", "descriptor.json")))
