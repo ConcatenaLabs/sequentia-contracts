@@ -13,11 +13,12 @@
 //!   ([`annex_for`]), and the reading of a spent state's witness values
 //!   ([`walk`]).
 //!
-//! This module reads programs with the `simplicity-lang` crate the pinned
-//! compiler depends on. The Python, JavaScript and Go mirrors read them with
-//! their own decoder, written from the node's C library, and every reader is
-//! checked against the same vectors (`docs/descriptor-vectors/`) and the same
-//! refusals (`mirrors/fixtures/refusals.json`).
+//! This module reads programs with its own scan and type inference
+//! (`scan3`), then with the `simplicity-lang` crate the pinned compiler
+//! depends on. It is the one reader of version 3: the Python, JavaScript and
+//! Go mirrors refuse a version 3 file, naming it. It is checked against the
+//! vectors (`docs/descriptor-vectors/`) and the refusals
+//! (`mirrors/fixtures/refusals.json`).
 
 // A refusal is a value on every path: nothing here may panic on an input.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unreachable, clippy::todo, clippy::unimplemented, clippy::arithmetic_side_effects)]
@@ -1101,48 +1102,52 @@ fn base64_value(c: u8) -> Option<u32> {
 /// # Errors
 /// When it is not.
 pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
-    let bad = || "program is not canonical base64".to_string();
-    if !s.len().is_multiple_of(4) {
-        return Err(bad());
-    }
-    charge_len(s.len())?;
-    let b = s.as_bytes();
-    let chunks = b.len() / 4;
-    let mut out = Vec::with_capacity(chunks.saturating_mul(3));
-    for (ci, chunk) in b.chunks(4).enumerate() {
-        let last = ci.saturating_add(1) == chunks;
-        let mut vals = [0u32; 4];
-        let mut pad = 0usize;
-        for (i, c) in chunk.iter().enumerate() {
-            if *c == b'=' {
-                if !last || i < 2 {
+    crate::budget::utility(|| {
+        let bad = || "program is not canonical base64".to_string();
+        if !s.len().is_multiple_of(4) {
+            return Err(bad());
+        }
+        charge_len(s.len())?;
+        let b = s.as_bytes();
+        let chunks = b.len() / 4;
+        let mut out = Vec::with_capacity(chunks.saturating_mul(3));
+        for (ci, chunk) in b.chunks(4).enumerate() {
+            let last = ci.saturating_add(1) == chunks;
+            let mut vals = [0u32; 4];
+            let mut pad = 0usize;
+            for (i, c) in chunk.iter().enumerate() {
+                if *c == b'=' {
+                    if !last || i < 2 {
+                        return Err(bad());
+                    }
+                    pad = pad.saturating_add(1);
+                    continue;
+                }
+                if pad > 0 {
                     return Err(bad());
                 }
-                pad = pad.saturating_add(1);
-                continue;
+                if let Some(slot) = vals.get_mut(i) {
+                    *slot = base64_value(*c).ok_or_else(bad)?;
+                }
             }
-            if pad > 0 {
-                return Err(bad());
-            }
-            if let Some(slot) = vals.get_mut(i) {
-                *slot = base64_value(*c).ok_or_else(bad)?;
-            }
+            let [v0, v1, v2, v3] = vals;
+            let n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+            let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+            out.extend_from_slice(bytes.get(..3usize.saturating_sub(pad)).ok_or_else(bad)?);
         }
-        let [v0, v1, v2, v3] = vals;
-        let n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
-        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
-        out.extend_from_slice(bytes.get(..3usize.saturating_sub(pad)).ok_or_else(bad)?);
-    }
-    if base64_encode(&out) != s {
-        return Err(bad());
-    }
-    Ok(out)
+        if base64_encode(&out) != s {
+            return Err(bad());
+        }
+        Ok(out)
+    })
 }
 
 /// Standard, padded base64, charged by its length.
 #[must_use]
 pub fn base64_encode(b: &[u8]) -> String {
-    let _ = charge_len(b.len());
+    // Charged to the reading it runs in, or to one of its own; the charge can
+    // only refuse past the allowance, which an encoding does not stop at.
+    let _ = budget::utility(|| charge_len(b.len()));
     let mut out = String::with_capacity(b.len().div_ceil(3).saturating_mul(4));
     for chunk in b.chunks(3) {
         let at = |i: usize| u32::from(chunk.get(i).copied().unwrap_or(0));
@@ -1531,55 +1536,59 @@ impl Descriptor3 {
     /// # Errors
     /// A refusal by the allowance.
     pub fn model(&self) -> Result<Model, String> {
-        fn conv(n: &Node3) -> Result<Node, String> {
-            charge(1)?;
-            Ok(match n {
-                Node3::Branch(a, b) => Node::Branch(Box::new(conv(a)?), Box::new(conv(b)?)),
-                Node3::Simplicity { name, leaf } => Node::Simplicity {
-                    name: name.clone(),
-                    // Version 2's model checks a source name and hash that
-                    // version 3 does not require; these stand in for them.
-                    program: SimplicityLeaf {
-                        source: "program.simf".into(),
-                        source_sha256: "00".repeat(32),
-                        compiler: crate::descriptor::Compiler {
-                            name: String::new(),
-                            version: String::new(),
+        budget::utility(|| {
+            // The template is copied into the model: charged by its size.
+            charge_len(usize::try_from(self.size).unwrap_or(usize::MAX))?;
+            fn conv(n: &Node3) -> Result<Node, String> {
+                charge(1)?;
+                Ok(match n {
+                    Node3::Branch(a, b) => Node::Branch(Box::new(conv(a)?), Box::new(conv(b)?)),
+                    Node3::Simplicity { name, leaf } => Node::Simplicity {
+                        name: name.clone(),
+                        // Version 2's model checks a source name and hash that
+                        // version 3 does not require; these stand in for them.
+                        program: SimplicityLeaf {
+                            source: "program.simf".into(),
+                            source_sha256: "00".repeat(32),
+                            compiler: crate::descriptor::Compiler {
+                                name: String::new(),
+                                version: String::new(),
+                            },
+                            cmr: leaf.cmr.clone(),
+                            witness: Vec::new(),
+                            max_cost_wu: leaf.max_cost_wu,
                         },
-                        cmr: leaf.cmr.clone(),
-                        witness: Vec::new(),
-                        max_cost_wu: leaf.max_cost_wu,
                     },
-                },
-                Node3::Tapscript { name, items, .. } => {
-                    charge_len(items.len())?;
-                    Node::Tapscript { name: name.clone(), items: items.clone() }
-                }
-                Node3::Data { name, values } => {
-                    charge_len(values.len())?;
-                    Node::Data { name: name.clone(), values: values.clone() }
-                }
-            })
-        }
-        let t = &self.template;
-        charge_len(t.params.len().saturating_add(t.slots.len()).saturating_add(t.paths.len()))?;
-        Ok(Model {
-            internal_key: t.internal_key.clone(),
-            key_path: t.key_path.clone(),
-            params: t.params.clone(),
-            slots: t.slots.clone(),
-            budget: t.budget,
-            tree: conv(&t.tree)?,
-            paths: t
-                .paths
-                .iter()
-                .map(|p| Path2 {
-                    name: p.name.clone(),
-                    who: p.who.clone(),
-                    effect: p.effect.clone(),
-                    leaf: p.leaf.clone(),
+                    Node3::Tapscript { name, items, .. } => {
+                        charge_len(items.len())?;
+                        Node::Tapscript { name: name.clone(), items: items.clone() }
+                    }
+                    Node3::Data { name, values } => {
+                        charge_len(values.len())?;
+                        Node::Data { name: name.clone(), values: values.clone() }
+                    }
                 })
-                .collect(),
+            }
+            let t = &self.template;
+            charge_len(t.params.len().saturating_add(t.slots.len()).saturating_add(t.paths.len()))?;
+            Ok(Model {
+                internal_key: t.internal_key.clone(),
+                key_path: t.key_path.clone(),
+                params: t.params.clone(),
+                slots: t.slots.clone(),
+                budget: t.budget,
+                tree: conv(&t.tree)?,
+                paths: t
+                    .paths
+                    .iter()
+                    .map(|p| Path2 {
+                        name: p.name.clone(),
+                        who: p.who.clone(),
+                        effect: p.effect.clone(),
+                        leaf: p.leaf.clone(),
+                    })
+                    .collect(),
+            })
         })
     }
 
@@ -2682,14 +2691,17 @@ pub fn stack_budget(items: &[Vec<u8>]) -> u64 {
 /// # Errors
 /// When no annex of at most [`MAX_ANNEX`] bytes covers the cost.
 pub fn annex_for(items: &[Vec<u8>], cost_wu: u64) -> Result<Option<Vec<u8>>, String> {
-    let sizes: Vec<usize> = items.iter().map(Vec::len).collect();
-    Ok(annex_len(&sizes, cost_wu)?.map(|len| {
+    crate::budget::utility(|| {
+        let sizes: Vec<usize> = items.iter().map(Vec::len).collect();
+        let Some(len) = annex_len(&sizes, cost_wu)? else { return Ok(None) };
+        // The annex is made here, and charged by its bytes.
+        charge_len(len)?;
         let mut annex = vec![0u8; len];
         if let Some(tag) = annex.first_mut() {
             *tag = 0x50;
         }
-        annex
-    }))
+        Ok(Some(annex))
+    })
 }
 
 /// The length of the annex a stack of items of these sizes needs, worked out
@@ -2728,7 +2740,6 @@ fn annex_len(sizes: &[usize], cost_wu: u64) -> Result<Option<usize>, String> {
         charge(1)?;
         len = len.saturating_add(1);
     }
-    charge_len(len)?;
     Ok(Some(len))
 }
 
@@ -3112,9 +3123,11 @@ fn merge(a: &Value, b: &Value) -> Result<Option<Value>, String> {
     charge(1)?;
     let _level = Deeper::written()?;
     if is_absent(a) {
+        charge_value(b)?;
         return Ok(Some(b.clone()));
     }
     if is_absent(b) {
+        charge_value(a)?;
         return Ok(Some(a.clone()));
     }
     match (a, b) {
@@ -3132,9 +3145,35 @@ fn merge(a: &Value, b: &Value) -> Result<Option<Value>, String> {
             let (Some((k, p)), Some(q)) = (x.iter().next(), y.values().next()) else { return Ok(None) };
             Ok(merge(p, q)?.map(|v| serde_json::json!({ k.clone(): v })))
         }
-        _ if a == b => Ok(Some(a.clone())),
-        _ => Ok(None),
+        _ => {
+            // Compared, and copied when equal: charged by both values' size.
+            charge_value(a)?;
+            charge_value(b)?;
+            Ok((a == b).then(|| a.clone()))
+        }
     }
+}
+
+/// Charges a value by its size, before it is copied or compared whole: a
+/// step for each of its nodes and each byte of its strings, without
+/// recursion.
+fn charge_value(v: &Value) -> Result<(), String> {
+    let mut stack = vec![v];
+    while let Some(x) = stack.pop() {
+        charge(1)?;
+        match x {
+            Value::String(s) => charge_len(s.len())?,
+            Value::Array(a) => stack.extend(a.iter()),
+            Value::Object(o) => {
+                for (k, v) in o {
+                    charge_len(k.len())?;
+                    stack.push(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Whether a spend's type `s` narrows a declared structure `t`: equal; unit in
@@ -3144,24 +3183,26 @@ fn merge(a: &Value, b: &Value) -> Result<Option<Value>, String> {
 /// # Errors
 /// A refusal by the allowance.
 pub fn narrows(s: &Final, t: &Final) -> Result<bool, String> {
-    // Each pair of parts is looked at once: the types are shared, and walking
-    // them as trees could take time exponential in their size.
-    let mut seen = std::collections::HashSet::new();
-    let mut stack = vec![(s, t)];
-    while let Some((a, b)) = stack.pop() {
-        charge(1)?;
-        if a.tmr() == b.tmr() || a.is_unit() || b.is_unit() || !seen.insert((a.tmr(), b.tmr())) {
-            continue;
+    crate::budget::utility(|| {
+        // Each pair of parts is looked at once: the types are shared, and walking
+        // them as trees could take time exponential in their size.
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![(s, t)];
+        while let Some((a, b)) = stack.pop() {
+            charge(1)?;
+            if a.tmr() == b.tmr() || a.is_unit() || b.is_unit() || !seen.insert((a.tmr(), b.tmr())) {
+                continue;
+            }
+            let parts = match (a.as_sum(), b.as_sum(), a.as_product(), b.as_product()) {
+                (Some(x), Some(y), _, _) | (_, _, Some(x), Some(y)) => (x, y),
+                _ => return Ok(false),
+            };
+            let ((aa, ab), (ba, bb)) = parts;
+            stack.push((ab, bb));
+            stack.push((aa, ba));
         }
-        let parts = match (a.as_sum(), b.as_sum(), a.as_product(), b.as_product()) {
-            (Some(x), Some(y), _, _) | (_, _, Some(x), Some(y)) => (x, y),
-            _ => return Ok(false),
-        };
-        let ((aa, ab), (ba, bb)) = parts;
-        stack.push((ab, bb));
-        stack.push((aa, ba));
-    }
-    Ok(true)
+        Ok(true)
+    })
 }
 
 /// The part a value of type `f` is read as, as the library's typeSkip has

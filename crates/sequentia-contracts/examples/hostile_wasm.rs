@@ -46,6 +46,7 @@ fn nanos() -> u64 {
 
 fn report(text: &str) -> String {
     sequentia_contracts::budget::set_clock(nanos);
+    sequentia_contracts::budget::record_readings(true);
     let v: Value = match serde_json::from_str(text) {
         Ok(v) => v,
         Err(e) => return format!("the vectors do not read: {e}\n"),

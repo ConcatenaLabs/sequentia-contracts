@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use sequentia_contracts::descriptor::{
     template_hash, Descriptor, Node, TreeVector, Vectors, VectorsV2,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// A fixture file, read as plain JSON: it is not a descriptor file, nests
 /// deeper than serde_json's default limit, and holds numbers the descriptor
@@ -535,4 +535,28 @@ fn every_lexical_case_is_answered_as_the_rule_says() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Every way in takes one size rule: a file read from disk one byte past
+/// 512 KiB is refused as `Descriptor::parse` and every mirror refuse it.
+#[test]
+fn loading_a_file_takes_the_same_size_rule_as_parsing_it() {
+    let text = std::fs::read_to_string(root().join("mirrors/fixtures/one_key_as_v2/descriptor.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    let base = serde_json::to_string(&v).unwrap().len();
+    let limit = sequentia_contracts::descriptor::MAX_FILE_BYTES_ANY;
+    v["measured"] = json!({"pad": "a".repeat(limit + 1 - base - "\"measured\":{\"pad\":\"\"},".len())});
+    let big = serde_json::to_string(&v).unwrap();
+    assert!(big.len() > limit);
+    let dir = std::env::temp_dir().join(format!("descriptor-load-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("descriptor.json");
+    std::fs::write(&path, &big).unwrap();
+    let loaded = Descriptor::load(&path).map(|_| ());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    let parsed = Descriptor::parse(&big).map(|_| ());
+    for r in [loaded, parsed] {
+        assert!(r.as_ref().unwrap_err().contains("more than the limit of 524288"), "{r:?}");
+    }
 }

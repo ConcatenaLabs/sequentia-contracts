@@ -157,67 +157,69 @@ pub fn seal_value(
     d: &mut Value,
     read: &mut dyn FnMut(&str) -> Result<String, String>,
 ) -> Result<(), String> {
-    fn walk(
-        node: &mut Value,
-        read: &mut dyn FnMut(&str) -> Result<String, String>,
-    ) -> Result<(), String> {
-        if let Some(children) = node.get_mut("branch").and_then(Value::as_array_mut) {
-            for c in children {
-                walk(c, read)?;
-            }
-            return Ok(());
-        }
-        let name = node.get("leaf").and_then(Value::as_str).unwrap_or("").to_string();
-        if let Some(s) = node.get_mut("simplicity") {
-            let Some(source) = s.get("source").and_then(Value::as_str).map(str::to_string) else {
-                return Ok(());
-            };
-            let text = read(&source)?;
-            let c = compile3(&text).map_err(|e| format!("leaf {name}: {e}"))?;
-            // Each declared type is the one the program gives the name: the
-            // written type, with `()` for any part the program never reads.
-            if let Some(ws) = s.get_mut("witness").and_then(Value::as_array_mut) {
-                for w in ws {
-                    let Some(wname) = w.get("name").and_then(Value::as_str).map(str::to_string) else {
-                        continue;
-                    };
-                    let Some(written) = w.get("type").and_then(Value::as_str).map(str::to_string) else {
-                        continue;
-                    };
-                    let inferred: Vec<_> = c
-                        .witness_nodes
-                        .iter()
-                        .zip(&c.witness_types)
-                        .filter(|(n, _)| **n == wname)
-                        .map(|(_, t)| Arc::clone(t))
-                        .collect();
-                    let Some(first) = inferred.first() else { continue };
-                    if inferred.iter().any(|t| t.tmr() != first.tmr()) {
-                        return Err(format!("leaf {name}: witness {wname}'s nodes have two types"));
-                    }
-                    let ty = crate::descriptor3::parse_type(&written)?;
-                    let Some(narrowed) = crate::descriptor3::narrow_type(&ty, first)? else {
-                        return Err(format!(
-                            "leaf {name}: witness {wname}: no type of the grammar has the type the program gives it, {}",
-                            crate::descriptor3::structure_brief(first)?
-                        ));
-                    };
-                    w["type"] = narrowed.to_string().into();
+    crate::budget::utility(|| {
+        fn walk(
+            node: &mut Value,
+            read: &mut dyn FnMut(&str) -> Result<String, String>,
+        ) -> Result<(), String> {
+            if let Some(children) = node.get_mut("branch").and_then(Value::as_array_mut) {
+                for c in children {
+                    walk(c, read)?;
                 }
+                return Ok(());
             }
-            s["program"] = base64_encode(&c.program).into();
-            s["cmr"] = c.cmr.into();
-            s["witness_nodes"] = c.witness_nodes.into();
-            s["max_cost_wu"] = c.max_cost_wu.into();
-            s["source_sha256"] = c.source_sha256.into();
-            s["compiler"] = serde_json::json!({"name": "simplicityhl", "version": COMPILER_VERSION});
+            let name = node.get("leaf").and_then(Value::as_str).unwrap_or("").to_string();
+            if let Some(s) = node.get_mut("simplicity") {
+                let Some(source) = s.get("source").and_then(Value::as_str).map(str::to_string) else {
+                    return Ok(());
+                };
+                let text = read(&source)?;
+                let c = compile3(&text).map_err(|e| format!("leaf {name}: {e}"))?;
+                // Each declared type is the one the program gives the name: the
+                // written type, with `()` for any part the program never reads.
+                if let Some(ws) = s.get_mut("witness").and_then(Value::as_array_mut) {
+                    for w in ws {
+                        let Some(wname) = w.get("name").and_then(Value::as_str).map(str::to_string) else {
+                            continue;
+                        };
+                        let Some(written) = w.get("type").and_then(Value::as_str).map(str::to_string) else {
+                            continue;
+                        };
+                        let inferred: Vec<_> = c
+                            .witness_nodes
+                            .iter()
+                            .zip(&c.witness_types)
+                            .filter(|(n, _)| **n == wname)
+                            .map(|(_, t)| Arc::clone(t))
+                            .collect();
+                        let Some(first) = inferred.first() else { continue };
+                        if inferred.iter().any(|t| t.tmr() != first.tmr()) {
+                            return Err(format!("leaf {name}: witness {wname}'s nodes have two types"));
+                        }
+                        let ty = crate::descriptor3::parse_type(&written)?;
+                        let Some(narrowed) = crate::descriptor3::narrow_type(&ty, first)? else {
+                            return Err(format!(
+                                "leaf {name}: witness {wname}: no type of the grammar has the type the program gives it, {}",
+                                crate::descriptor3::structure_brief(first)?
+                            ));
+                        };
+                        w["type"] = narrowed.to_string().into();
+                    }
+                }
+                s["program"] = base64_encode(&c.program).into();
+                s["cmr"] = c.cmr.into();
+                s["witness_nodes"] = c.witness_nodes.into();
+                s["max_cost_wu"] = c.max_cost_wu.into();
+                s["source_sha256"] = c.source_sha256.into();
+                s["compiler"] = serde_json::json!({"name": "simplicityhl", "version": COMPILER_VERSION});
+            }
+            Ok(())
         }
+        walk(&mut d["template"]["tree"], read)?;
+        let hash = template_hash(&d["template"]);
+        d["template_hash"] = hash.into();
         Ok(())
-    }
-    walk(&mut d["template"]["tree"], read)?;
-    let hash = template_hash(&d["template"]);
-    d["template_hash"] = hash.into();
-    Ok(())
+    })
 }
 
 /// Seals the version 3 descriptor at `path`, reading sources beside it.
@@ -243,16 +245,18 @@ pub fn seal_file(path: &Path) -> Result<String, String> {
 /// # Errors
 /// When one does not.
 pub fn check_sources(d: &Value, dir: &Path) -> Result<(), String> {
-    let mut sealed = d.clone();
-    seal_value(&mut sealed, &mut |source| {
-        let p = dir.join(source);
-        let raw = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        crate::expand(&raw)
-    })?;
-    if &sealed != d {
-        return Err("a leaf's program, root, witness nodes or cost differ from what its source compiles to (seqc descriptor seal)".into());
-    }
-    Ok(())
+    crate::budget::utility(|| {
+        let mut sealed = d.clone();
+        seal_value(&mut sealed, &mut |source| {
+            let p = dir.join(source);
+            let raw = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            crate::expand(&raw)
+        })?;
+        if &sealed != d {
+            return Err("a leaf's program, root, witness nodes or cost differ from what its source compiles to (seqc descriptor seal)".into());
+        }
+        Ok(())
+    })
 }
 
 /// A descriptor written as the repository writes its files: two-space indent,

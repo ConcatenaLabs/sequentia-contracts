@@ -2112,6 +2112,7 @@ fn reason(msg: &str) -> String {
         "steps, over the limit of",
         "for every name that reads it, more than the limit of 262144",
         "sharing is not maximal",
+        "type variables, over the limit of 32768",
         "more than the limit of 147456",
         "more than the limit of 32768",
         "more than the limit of 65536",
@@ -2209,6 +2210,10 @@ fn hostile() -> Result<Value, String> {
     program_case(
         "types 10,241 levels deep from nodes 22 deep: 1,024 projections of 10, composed",
         &projections(1024, 10)?,
+    )?;
+    program_case(
+        "type variables past the limit: 1,700 projections of 10, composed, refused as its own inference makes them",
+        &projections(1700, 10)?,
     )?;
     program_case("nodes exactly 1,024 deep: comp(p, p) 1,023 times", &comp_chain(1023)?)?;
     program_case("nodes 1,025 deep: comp(p, p) 1,024 times", &comp_chain(1024)?)?;

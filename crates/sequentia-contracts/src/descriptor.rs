@@ -44,7 +44,7 @@ use simplicityhl::elements::bitcoin::key::XOnlyPublicKey;
 use simplicityhl::elements::hashes::{sha256, Hash, HashEngine};
 use simplicityhl::elements::secp256k1_zkp::{Parity, Secp256k1};
 use simplicityhl::elements::taproot::{LeafVersion, TapLeafHash, TaprootBuilder};
-use simplicityhl::elements::{Address, AddressParams, Script};
+use simplicityhl::elements::Script;
 
 use crate::{cmr_hex, compile, hex, COMPILER_VERSION};
 
@@ -324,39 +324,41 @@ pub const INTEGER_LIMIT: u64 = 1 << 53;
 /// # Errors
 /// Names the first such number and where it is.
 pub fn check_integers(value: &Value, at: &str) -> Result<(), String> {
-    // A walk without recursion; the path is written only for the refusal.
-    let mut stack: Vec<(&Value, Option<usize>, usize)> = vec![(value, None, 0)];
-    let mut trail: Vec<PathPart> = Vec::new();
-    while let Some((v, part, depth)) = stack.pop() {
-        crate::budget::charge(1)?;
-        trail.truncate(depth);
-        if let Some(p) = part {
-            trail.push(PathPart(p));
-        }
-        match v {
-            Value::Number(n) => match n.as_u64() {
-                Some(x) if x < INTEGER_LIMIT => {}
-                _ => {
-                    let path = path_text(value, at, &trail);
-                    return Err(format!(
-                        "{path}: {n} is not an integer in [0, 2^53); descriptors hold no other number"
-                    ));
-                }
-            },
-            Value::Array(items) => {
-                for (i, x) in items.iter().enumerate().rev() {
-                    stack.push((x, Some(i), trail.len()));
-                }
+    crate::budget::utility(|| {
+        // A walk without recursion; the path is written only for the refusal.
+        let mut stack: Vec<(&Value, Option<usize>, usize)> = vec![(value, None, 0)];
+        let mut trail: Vec<PathPart> = Vec::new();
+        while let Some((v, part, depth)) = stack.pop() {
+            crate::budget::charge(1)?;
+            trail.truncate(depth);
+            if let Some(p) = part {
+                trail.push(PathPart(p));
             }
-            Value::Object(map) => {
-                for (i, x) in map.values().enumerate().collect::<Vec<_>>().into_iter().rev() {
-                    stack.push((x, Some(i), trail.len()));
+            match v {
+                Value::Number(n) => match n.as_u64() {
+                    Some(x) if x < INTEGER_LIMIT => {}
+                    _ => {
+                        let path = path_text(value, at, &trail);
+                        return Err(format!(
+                            "{path}: {n} is not an integer in [0, 2^53); descriptors hold no other number"
+                        ));
+                    }
+                },
+                Value::Array(items) => {
+                    for (i, x) in items.iter().enumerate().rev() {
+                        stack.push((x, Some(i), trail.len()));
+                    }
                 }
+                Value::Object(map) => {
+                    for (i, x) in map.values().enumerate().collect::<Vec<_>>().into_iter().rev() {
+                        stack.push((x, Some(i), trail.len()));
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// One step of a path into a JSON value: the index of an array element or of
@@ -449,7 +451,23 @@ enum Open {
 /// # Errors
 /// The first rule the bytes break.
 pub fn parse_json_bytes(data: &[u8]) -> Result<Value, String> {
-    crate::budget::measure(|m| m.text = m.text.saturating_add(data.len() as u64));
+    crate::budget::reading(|| {
+        crate::budget::measure(|m| m.text = m.text.saturating_add(data.len() as u64));
+        json_bytes(data)
+    })
+}
+
+/// A request to the reader ([`crate::api`]) read as JSON under the same
+/// rule, its bytes measured as a request's, not as a descriptor's text.
+///
+/// # Errors
+/// The first rule the bytes break.
+pub(crate) fn parse_request_json(data: &[u8]) -> Result<Value, String> {
+    crate::budget::measure(|m| m.request = m.request.saturating_add(data.len() as u64));
+    json_bytes(data)
+}
+
+fn json_bytes(data: &[u8]) -> Result<Value, String> {
     crate::budget::charge_len(data.len())?;
     if std::str::from_utf8(data).is_err() {
         return Err("the file is not UTF-8".into());
@@ -696,6 +714,20 @@ impl JsonReader<'_> {
     }
 }
 
+/// A descriptor file read from disk as its bytes, under the one size rule
+/// and lexical rule every way in shares ([`parse_descriptor_json`]): at most
+/// one byte past the limit is read.
+fn read_descriptor_file(path: &Path) -> Result<Value, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take((MAX_FILE_BYTES_ANY as u64).saturating_add(1)).read_to_end(&mut bytes))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let value = parse_descriptor_json(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    check_integers(&value, &path.display().to_string())?;
+    Ok(value)
+}
+
 fn read_json(path: &Path) -> Result<Value, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let value = parse_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -795,6 +827,9 @@ pub struct Derived {
     pub script_pubkey: String,
 }
 
+/// A model's parameters and slots by name.
+type Index<'a> = BTreeMap<&'a str, &'a Param>;
+
 /// What a descriptor of either version says about its output: the version 2
 /// model, into which a version 1 template is read as `branch(program, params)`.
 #[derive(Debug, Clone)]
@@ -886,45 +921,47 @@ fn printable(s: &str) -> bool {
 /// # Errors
 /// Names where.
 pub fn printable_value(v: &Value, at: &str) -> Result<(), String> {
-    // A walk without recursion, charged per value and per byte of text; the
-    // path is written only for the refusal.
-    let mut stack: Vec<(&Value, Option<usize>, usize)> = vec![(v, None, 0)];
-    let mut trail: Vec<PathPart> = Vec::new();
-    while let Some((x, part, depth)) = stack.pop() {
-        crate::budget::charge(1)?;
-        trail.truncate(depth);
-        if let Some(p) = part {
-            trail.push(PathPart(p));
-        }
-        match x {
-            Value::String(s) => {
-                crate::budget::charge_len(s.len())?;
-                if !printable(s) {
-                    let path = path_text(v, at, &trail);
-                    return Err(format!("{path}: a template is printable ASCII"));
-                }
+    crate::budget::utility(|| {
+        // A walk without recursion, charged per value and per byte of text; the
+        // path is written only for the refusal.
+        let mut stack: Vec<(&Value, Option<usize>, usize)> = vec![(v, None, 0)];
+        let mut trail: Vec<PathPart> = Vec::new();
+        while let Some((x, part, depth)) = stack.pop() {
+            crate::budget::charge(1)?;
+            trail.truncate(depth);
+            if let Some(p) = part {
+                trail.push(PathPart(p));
             }
-            Value::Array(items) => {
-                for (i, y) in items.iter().enumerate().rev() {
-                    stack.push((y, Some(i), trail.len()));
-                }
-            }
-            Value::Object(map) => {
-                for (k, _) in map {
-                    crate::budget::charge_len(k.len())?;
-                    if !printable(k) {
+            match x {
+                Value::String(s) => {
+                    crate::budget::charge_len(s.len())?;
+                    if !printable(s) {
                         let path = path_text(v, at, &trail);
                         return Err(format!("{path}: a template is printable ASCII"));
                     }
                 }
-                for (i, y) in map.values().enumerate().collect::<Vec<_>>().into_iter().rev() {
-                    stack.push((y, Some(i), trail.len()));
+                Value::Array(items) => {
+                    for (i, y) in items.iter().enumerate().rev() {
+                        stack.push((y, Some(i), trail.len()));
+                    }
                 }
+                Value::Object(map) => {
+                    for (k, _) in map {
+                        crate::budget::charge_len(k.len())?;
+                        if !printable(k) {
+                            let path = path_text(v, at, &trail);
+                            return Err(format!("{path}: a template is printable ASCII"));
+                        }
+                    }
+                    for (i, y) in map.values().enumerate().collect::<Vec<_>>().into_iter().rev() {
+                        stack.push((y, Some(i), trail.len()));
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn bad_name(s: &str) -> bool {
@@ -944,217 +981,206 @@ impl Model {
             .collect())
     }
 
-    fn field(&self, name: &str) -> Option<(&Param, bool)> {
-        self.params
-            .iter()
-            .find(|p| p.name == name)
-            .map(|p| (p, false))
-            .or_else(|| {
-                self.slots
-                    .iter()
-                    .find(|p| p.name == name)
-                    .map(|p| (p, true))
-            })
-    }
-
     /// Checks everything a reader checks without a compiler.
     ///
     /// # Errors
     /// The first rule the model breaks.
     #[allow(clippy::too_many_lines)]
     pub fn check(&self) -> Result<(), String> {
-        let fields = self.field_map()?;
-        let key = unhex_exact(&self.internal_key, 32).map_err(|e| format!("internal_key: {e}"))?;
-        XOnlyPublicKey::from_slice(&key).map_err(|_| "internal_key: not a point".to_string())?;
-        let nums = self.internal_key == NUMS_KEY;
-        match (&self.key_path, nums) {
-            (None, true) => {}
-            (Some(_), true) => return Err(
-                "key_path is declared, but the internal key is the NUMS key, which has no key path"
-                    .into(),
-            ),
-            (None, false) => {
-                return Err(format!(
-                    "internal_key {} is not the NUMS key, so the output has a key path, and the \
-                     template does not declare it (key_path, and a path of that name in paths)",
-                    self.internal_key
-                ))
-            }
-            (Some(name), false) => {
-                crate::budget::charge_len(self.paths.len())?;
-                if !self.paths.iter().any(|p| &p.name == name) {
+        crate::budget::utility(|| {
+            let fields = self.field_map()?;
+            let key = unhex_exact(&self.internal_key, 32).map_err(|e| format!("internal_key: {e}"))?;
+            XOnlyPublicKey::from_slice(&key).map_err(|_| "internal_key: not a point".to_string())?;
+            let nums = self.internal_key == NUMS_KEY;
+            match (&self.key_path, nums) {
+                (None, true) => {}
+                (Some(_), true) => return Err(
+                    "key_path is declared, but the internal key is the NUMS key, which has no key path"
+                        .into(),
+                ),
+                (None, false) => {
                     return Err(format!(
-                        "key_path {name} is not one of the template's paths"
+                        "internal_key {} is not the NUMS key, so the output has a key path, and the \
+                         template does not declare it (key_path, and a path of that name in paths)",
+                        self.internal_key
+                    ))
+                }
+                (Some(name), false) => {
+                    crate::budget::charge_len(self.paths.len())?;
+                    if !self.paths.iter().any(|p| &p.name == name) {
+                        return Err(format!(
+                            "key_path {name} is not one of the template's paths"
+                        ));
+                    }
+                }
+            }
+
+            let mut names = BTreeSet::new();
+            for (p, kind) in self
+                .params
+                .iter()
+                .map(|p| (p, "parameter"))
+                .chain(self.slots.iter().map(|p| (p, "slot")))
+            {
+                crate::budget::charge_len(p.name.len().saturating_add(1))?;
+                if bad_name(&p.name) {
+                    return Err(format!(
+                        "{kind} name {:?} is empty or not printable",
+                        p.name
+                    ));
+                }
+                if !names.insert(p.name.as_str()) {
+                    return Err(format!("{kind} {} is named twice", p.name));
+                }
+                if type_width(&p.ty).is_none() {
+                    return Err(format!("{kind} {}: type {} is not allowed", p.name, p.ty));
+                }
+                if !ROLES.contains(&p.role.as_str()) {
+                    return Err(format!("{kind} {}: role {} is not allowed", p.name, p.role));
+                }
+                if p.role == "pubkey" && p.ty != "Pubkey" {
+                    return Err(format!("{kind} {}: a pubkey is of type Pubkey", p.name));
+                }
+                if p.role == "sequence" && p.ty != "u32" {
+                    return Err(format!("{kind} {}: a sequence is of type u32", p.name));
+                }
+            }
+
+            let mut leaf_names = BTreeSet::new();
+            let mut used = BTreeSet::new();
+            let mut spendable = BTreeSet::new();
+            for (leaf, depth) in self.tree.leaves() {
+                crate::budget::charge(1)?;
+                let name = leaf.name().unwrap_or("");
+                if depth > MAX_TREE_DEPTH {
+                    return Err(format!(
+                        "leaf {name} is at depth {depth}, deeper than {MAX_TREE_DEPTH}"
+                    ));
+                }
+                if bad_name(name) {
+                    return Err(format!("leaf name {name:?} is empty or not printable"));
+                }
+                if !leaf_names.insert(name) {
+                    return Err(format!("leaf {name} is named twice"));
+                }
+                match leaf {
+                    Node::Data { values, .. } => {
+                        if values.is_empty() {
+                            return Err(format!("data leaf {name} commits to nothing"));
+                        }
+                        for v in values {
+                            crate::budget::charge(1)?;
+                            if !fields.contains_key(v.as_str()) {
+                                return Err(format!("data leaf {name}: {v} is no parameter or slot"));
+                            }
+                            used.insert(v.as_str());
+                        }
+                    }
+                    Node::Tapscript { items, .. } => {
+                        spendable.insert(name);
+                        if items.is_empty() {
+                            return Err(format!("tapscript leaf {name} is empty"));
+                        }
+                        for item in items {
+                            crate::budget::charge(1)?;
+                            let (ScriptItem::Push(p) | ScriptItem::Num(p)) = item else {
+                                continue;
+                            };
+                            let Some((param, is_slot)) = fields.get(p.as_str()).copied() else {
+                                return Err(format!("tapscript leaf {name}: {p} is no parameter"));
+                            };
+                            if is_slot {
+                                return Err(format!(
+                                    "tapscript leaf {name}: {p} is a slot; a script holds parameters only"
+                                ));
+                            }
+                            let width = type_width(&param.ty)
+                                .ok_or_else(|| format!("tapscript leaf {name}: {p}: type {} is not allowed", param.ty))?;
+                            if matches!(item, ScriptItem::Push(_)) && width < 2 {
+                                return Err(format!(
+                                    "tapscript leaf {name}: push {p} is one byte; use num"
+                                ));
+                            }
+                            if matches!(item, ScriptItem::Num(_)) && width > 8 {
+                                return Err(format!(
+                                    "tapscript leaf {name}: num {p} is wider than 8 bytes"
+                                ));
+                            }
+                            used.insert(p.as_str());
+                        }
+                    }
+                    Node::Simplicity { program, .. } => {
+                        spendable.insert(name);
+                        let mut witness_names = BTreeSet::new();
+                        for w in &program.witness {
+                            crate::budget::charge(1)?;
+                            if bad_name(&w.name) || !witness_names.insert(w.name.as_str()) {
+                                return Err(format!(
+                                    "leaf {name}: witness {:?} is empty, not printable or named twice",
+                                    w.name
+                                ));
+                            }
+                            self.check_witness_source(name, w)?;
+                        }
+                        if !source_name_ok(&program.source) {
+                            return Err(format!(
+                                "leaf {name}: source {:?} is not a file name of the form <name>.simf beside the descriptor",
+                                program.source
+                            ));
+                        }
+                        unhex_exact(&program.cmr, 32).map_err(|e| format!("leaf {name}: cmr: {e}"))?;
+                        unhex_exact(&program.source_sha256, 32)
+                            .map_err(|e| format!("leaf {name}: source_sha256: {e}"))?;
+                    }
+                    Node::Branch(..) => return Err("a branch is not a leaf".into()),
+                }
+            }
+            for p in self.params.iter().chain(&self.slots) {
+                crate::budget::charge(1)?;
+                if !used.contains(p.name.as_str()) {
+                    return Err(format!(
+                        "{} is in no leaf, so it does not change the output",
+                        p.name
                     ));
                 }
             }
-        }
 
-        let mut names = BTreeSet::new();
-        for (p, kind) in self
-            .params
-            .iter()
-            .map(|p| (p, "parameter"))
-            .chain(self.slots.iter().map(|p| (p, "slot")))
-        {
-            crate::budget::charge_len(p.name.len().saturating_add(1))?;
-            if bad_name(&p.name) {
-                return Err(format!(
-                    "{kind} name {:?} is empty or not printable",
-                    p.name
-                ));
+            if self.paths.is_empty() {
+                return Err("the template has no path".into());
             }
-            if !names.insert(p.name.as_str()) {
-                return Err(format!("{kind} {} is named twice", p.name));
-            }
-            if type_width(&p.ty).is_none() {
-                return Err(format!("{kind} {}: type {} is not allowed", p.name, p.ty));
-            }
-            if !ROLES.contains(&p.role.as_str()) {
-                return Err(format!("{kind} {}: role {} is not allowed", p.name, p.role));
-            }
-            if p.role == "pubkey" && p.ty != "Pubkey" {
-                return Err(format!("{kind} {}: a pubkey is of type Pubkey", p.name));
-            }
-            if p.role == "sequence" && p.ty != "u32" {
-                return Err(format!("{kind} {}: a sequence is of type u32", p.name));
-            }
-        }
-
-        let mut leaf_names = BTreeSet::new();
-        let mut used = BTreeSet::new();
-        let mut spendable = BTreeSet::new();
-        for (leaf, depth) in self.tree.leaves() {
-            crate::budget::charge(1)?;
-            let name = leaf.name().unwrap_or("");
-            if depth > MAX_TREE_DEPTH {
-                return Err(format!(
-                    "leaf {name} is at depth {depth}, deeper than {MAX_TREE_DEPTH}"
-                ));
-            }
-            if bad_name(name) {
-                return Err(format!("leaf name {name:?} is empty or not printable"));
-            }
-            if !leaf_names.insert(name) {
-                return Err(format!("leaf {name} is named twice"));
-            }
-            match leaf {
-                Node::Data { values, .. } => {
-                    if values.is_empty() {
-                        return Err(format!("data leaf {name} commits to nothing"));
-                    }
-                    for v in values {
-                        crate::budget::charge(1)?;
-                        if !fields.contains_key(v.as_str()) {
-                            return Err(format!("data leaf {name}: {v} is no parameter or slot"));
-                        }
-                        used.insert(v.as_str());
-                    }
+            let mut path_names = BTreeSet::new();
+            let mut covered = BTreeSet::new();
+            for p in &self.paths {
+                crate::budget::charge(1)?;
+                if bad_name(&p.name) || !path_names.insert(p.name.as_str()) {
+                    return Err(format!(
+                        "path name {:?} is empty, not printable or used twice",
+                        p.name
+                    ));
                 }
-                Node::Tapscript { items, .. } => {
-                    spendable.insert(name);
-                    if items.is_empty() {
-                        return Err(format!("tapscript leaf {name} is empty"));
+                let is_key = self.key_path.as_deref() == Some(p.name.as_str());
+                match (&p.leaf, is_key) {
+                    (Some(_), true) => {
+                        return Err(format!("path {}: the key path spends no leaf", p.name))
                     }
-                    for item in items {
-                        crate::budget::charge(1)?;
-                        let (ScriptItem::Push(p) | ScriptItem::Num(p)) = item else {
-                            continue;
-                        };
-                        let Some((param, is_slot)) = fields.get(p.as_str()).copied() else {
-                            return Err(format!("tapscript leaf {name}: {p} is no parameter"));
-                        };
-                        if is_slot {
+                    (None, false) => return Err(format!("path {} names no leaf", p.name)),
+                    (Some(l), false) => {
+                        if !spendable.contains(l.as_str()) {
                             return Err(format!(
-                                "tapscript leaf {name}: {p} is a slot; a script holds parameters only"
+                                "path {}: {l} is not a Simplicity or tapscript leaf",
+                                p.name
                             ));
                         }
-                        let width = type_width(&param.ty)
-                            .ok_or_else(|| format!("tapscript leaf {name}: {p}: type {} is not allowed", param.ty))?;
-                        if matches!(item, ScriptItem::Push(_)) && width < 2 {
-                            return Err(format!(
-                                "tapscript leaf {name}: push {p} is one byte; use num"
-                            ));
-                        }
-                        if matches!(item, ScriptItem::Num(_)) && width > 8 {
-                            return Err(format!(
-                                "tapscript leaf {name}: num {p} is wider than 8 bytes"
-                            ));
-                        }
-                        used.insert(p.as_str());
+                        covered.insert(l.as_str());
                     }
+                    (None, true) => {}
                 }
-                Node::Simplicity { program, .. } => {
-                    spendable.insert(name);
-                    let mut witness_names = BTreeSet::new();
-                    for w in &program.witness {
-                        crate::budget::charge(1)?;
-                        if bad_name(&w.name) || !witness_names.insert(w.name.as_str()) {
-                            return Err(format!(
-                                "leaf {name}: witness {:?} is empty, not printable or named twice",
-                                w.name
-                            ));
-                        }
-                        self.check_witness_source(name, w)?;
-                    }
-                    if !source_name_ok(&program.source) {
-                        return Err(format!(
-                            "leaf {name}: source {:?} is not a file name of the form <name>.simf beside the descriptor",
-                            program.source
-                        ));
-                    }
-                    unhex_exact(&program.cmr, 32).map_err(|e| format!("leaf {name}: cmr: {e}"))?;
-                    unhex_exact(&program.source_sha256, 32)
-                        .map_err(|e| format!("leaf {name}: source_sha256: {e}"))?;
-                }
-                Node::Branch(..) => return Err("a branch is not a leaf".into()),
             }
-        }
-        for p in self.params.iter().chain(&self.slots) {
-            crate::budget::charge(1)?;
-            if !used.contains(p.name.as_str()) {
-                return Err(format!(
-                    "{} is in no leaf, so it does not change the output",
-                    p.name
-                ));
+            if let Some(l) = spendable.iter().find(|l| !covered.contains(*l)) {
+                return Err(format!("leaf {l} is spendable and no path describes it"));
             }
-        }
-
-        if self.paths.is_empty() {
-            return Err("the template has no path".into());
-        }
-        let mut path_names = BTreeSet::new();
-        let mut covered = BTreeSet::new();
-        for p in &self.paths {
-            crate::budget::charge(1)?;
-            if bad_name(&p.name) || !path_names.insert(p.name.as_str()) {
-                return Err(format!(
-                    "path name {:?} is empty, not printable or used twice",
-                    p.name
-                ));
-            }
-            let is_key = self.key_path.as_deref() == Some(p.name.as_str());
-            match (&p.leaf, is_key) {
-                (Some(_), true) => {
-                    return Err(format!("path {}: the key path spends no leaf", p.name))
-                }
-                (None, false) => return Err(format!("path {} names no leaf", p.name)),
-                (Some(l), false) => {
-                    if !spendable.contains(l.as_str()) {
-                        return Err(format!(
-                            "path {}: {l} is not a Simplicity or tapscript leaf",
-                            p.name
-                        ));
-                    }
-                    covered.insert(l.as_str());
-                }
-                (None, true) => {}
-            }
-        }
-        if let Some(l) = spendable.iter().find(|l| !covered.contains(*l)) {
-            return Err(format!("leaf {l} is spendable and no path describes it"));
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn check_witness_source(&self, leaf: &str, w: &WitnessValue) -> Result<(), String> {
@@ -1189,11 +1215,23 @@ impl Model {
         ))
     }
 
-    fn bytes_of(&self, name: &str, values: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+    /// Each parameter and slot by name, built once for a derivation so that
+    /// every value's lookup is one step.
+    fn index(&self) -> Result<Index<'_>, String> {
         crate::budget::charge_len(self.params.len().saturating_add(self.slots.len()))?;
-        let (p, _) = self
-            .field(name)
-            .ok_or_else(|| format!("{name} is unknown"))?;
+        let mut index = BTreeMap::new();
+        for p in &self.params {
+            index.entry(p.name.as_str()).or_insert(p);
+        }
+        for p in &self.slots {
+            index.entry(p.name.as_str()).or_insert(p);
+        }
+        Ok(index)
+    }
+
+    fn bytes_of(&self, index: &Index<'_>, name: &str, values: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+        crate::budget::charge(1)?;
+        let p = index.get(name).copied().ok_or_else(|| format!("{name} is unknown"))?;
         let width = type_width(&p.ty).ok_or_else(|| format!("type {}", p.ty))?;
         let value = values
             .get(name)
@@ -1212,6 +1250,17 @@ impl Model {
         items: &[ScriptItem],
         values: &BTreeMap<String, String>,
     ) -> Result<Vec<u8>, String> {
+        crate::budget::utility(|| {
+            self.script_in(&self.index()?, items, values)
+        })
+    }
+
+    fn script_in(
+        &self,
+        index: &Index<'_>,
+        items: &[ScriptItem],
+        values: &BTreeMap<String, String>,
+    ) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
         for item in items {
             crate::budget::charge(1)?;
@@ -1221,12 +1270,12 @@ impl Model {
                     out.extend_from_slice(b);
                 }
                 ScriptItem::Push(p) => {
-                    let b = self.bytes_of(p, values)?;
+                    let b = self.bytes_of(index, p, values)?;
                     out.push(u8::try_from(b.len()).map_err(|e| e.to_string())?);
                     out.extend(b);
                 }
                 ScriptItem::Num(p) => {
-                    let b = self.bytes_of(p, values)?;
+                    let b = self.bytes_of(index, p, values)?;
                     let v = b.iter().fold(0u64, |acc, x| (acc << 8) | u64::from(*x));
                     out.extend(script_num(v));
                 }
@@ -1244,9 +1293,20 @@ impl Model {
         names: &[String],
         values: &BTreeMap<String, String>,
     ) -> Result<Vec<u8>, String> {
+        crate::budget::utility(|| {
+            self.data_in(&self.index()?, names, values)
+        })
+    }
+
+    fn data_in(
+        &self,
+        index: &Index<'_>,
+        names: &[String],
+        values: &BTreeMap<String, String>,
+    ) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
         for n in names {
-            out.extend(self.bytes_of(n, values)?);
+            out.extend(self.bytes_of(index, n, values)?);
         }
         Ok(out)
     }
@@ -1263,130 +1323,135 @@ impl Model {
         params: &BTreeMap<String, String>,
         slots: &BTreeMap<String, String>,
     ) -> Result<TreeDerived, String> {
-        let _term = crate::budget::term(crate::budget::Term::Leaves);
-        // The values given are compared with the template's names before any
-        // is read, and measured by their bytes.
-        if params.len() != self.params.len() {
-            return Err(format!("parameters given: {}, the template has {}", params.len(), self.params.len()));
-        }
-        if slots.len() != self.slots.len() {
-            return Err(format!("slots given: {}, the template has {}", slots.len(), self.slots.len()));
-        }
-        let given: usize = params.iter().chain(slots.iter()).map(|(k, v)| k.len().saturating_add(v.len())).fold(0, usize::saturating_add);
-        crate::budget::measure(|m| m.control_bytes = m.control_bytes.saturating_add(given as u64));
-        crate::budget::charge_len(self.params.len().saturating_add(self.slots.len()).saturating_add(params.len()).saturating_add(slots.len()))?;
-        let want: BTreeSet<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
-        let got: BTreeSet<&str> = params.keys().map(String::as_str).collect();
-        if want != got {
-            return Err(format!(
-                "parameters given {got:?}, the template has {want:?}"
-            ));
-        }
-        let want: BTreeSet<&str> = self.slots.iter().map(|p| p.name.as_str()).collect();
-        let got: BTreeSet<&str> = slots.keys().map(String::as_str).collect();
-        if want != got {
-            return Err(format!("slots given {got:?}, the template has {want:?}"));
-        }
-        let mut values = params.clone();
-        values.extend(slots.iter().map(|(k, v)| (k.clone(), v.clone())));
-
-        let internal = XOnlyPublicKey::from_slice(&unhex_exact(&self.internal_key, 32)?)
-            .map_err(|e| format!("internal_key: {e}"))?;
-        let mut builder = TaprootBuilder::new();
-        let mut scripts: Vec<(String, Script, LeafVersion)> = Vec::new();
-        let mut leaves = BTreeMap::new();
-        for (leaf, depth) in self.tree.leaves() {
-            // The builder merges a leaf up the tree: as many steps as its depth.
-            crate::budget::charge_len(depth.saturating_add(1))?;
-            crate::budget::measure(|m| m.leaves = m.leaves.saturating_add(1));
-            match leaf {
-                Node::Data {
-                    name,
-                    values: names,
-                } => {
-                    let bytes = self.data(names, &values)?;
-                    crate::budget::charge_len(bytes.len().saturating_mul(2))?;
-                    crate::budget::measure(|m| m.control_bytes = m.control_bytes.saturating_add(bytes.len() as u64));
-                    let h = tapdata_hash(&bytes);
-                    builder = builder.add_hidden(depth, h).map_err(|e| e.to_string())?;
-                    leaves.insert(
-                        name.clone(),
-                        LeafVector {
-                            hash: hex(h.as_ref()),
-                            control_block: None,
-                            script: None,
-                            data: Some(hex(&bytes)),
-                        },
-                    );
-                }
-                Node::Simplicity { name, program } => {
-                    let version =
-                        LeafVersion::from_u8(LEAF_VERSION_SIMPLICITY).map_err(|e| e.to_string())?;
-                    let script = Script::from(unhex_exact(&program.cmr, 32)?);
-                    builder = builder
-                        .add_leaf_with_ver(depth, script.clone(), version)
-                        .map_err(|e| e.to_string())?;
-                    scripts.push((name.clone(), script, version));
-                }
-                Node::Tapscript { name, items } => {
-                    let version =
-                        LeafVersion::from_u8(LEAF_VERSION_TAPSCRIPT).map_err(|e| e.to_string())?;
-                    let script = Script::from(self.script(items, &values)?);
-                    crate::budget::charge_len(script.len())?;
-                    builder = builder
-                        .add_leaf_with_ver(depth, script.clone(), version)
-                        .map_err(|e| e.to_string())?;
-                    scripts.push((name.clone(), script, version));
-                }
-                Node::Branch(..) => return Err("a branch is not a leaf".into()),
+        crate::budget::reading(|| {
+            let _term = crate::budget::term(crate::budget::Term::Leaves);
+            // The values given are compared with the template's names before any
+            // is read, and measured by their bytes.
+            if params.len() != self.params.len() {
+                return Err(format!("parameters given: {}, the template has {}", params.len(), self.params.len()));
             }
-        }
-        // Two leaves of one script at one version: found with a map, once per leaf.
-        let mut first: BTreeMap<(&[u8], u8), &str> = BTreeMap::new();
-        for (a, sa, va) in &scripts {
-            crate::budget::charge_len(sa.len().saturating_add(1))?;
-            if let Some(b) = first.insert((sa.as_bytes(), va.as_u8()), a.as_str()) {
+            if slots.len() != self.slots.len() {
+                return Err(format!("slots given: {}, the template has {}", slots.len(), self.slots.len()));
+            }
+            let given: usize = params.iter().chain(slots.iter()).map(|(k, v)| k.len().saturating_add(v.len())).fold(0, usize::saturating_add);
+            crate::budget::measure(|m| m.control_bytes = m.control_bytes.saturating_add(given as u64));
+            crate::budget::charge_len(self.params.len().saturating_add(self.slots.len()).saturating_add(params.len()).saturating_add(slots.len()))?;
+            let want: BTreeSet<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
+            let got: BTreeSet<&str> = params.keys().map(String::as_str).collect();
+            if want != got {
                 return Err(format!(
-                    "leaves {b} and {a} are one script at one leaf version, so no control block \
-                     tells them apart"
+                    "parameters given {got:?}, the template has {want:?}"
                 ));
             }
-        }
-        let secp = Secp256k1::verification_only();
-        let info = builder
-            .finalize(&secp, internal)
-            .map_err(|e| format!("the tree is incomplete: {e}"))?;
-        for (name, script, version) in scripts {
-            let cb = info
-                .control_block(&(script.clone(), version))
-                .ok_or("a leaf is missing from its tree")?;
-            // The leaf's path, as the library builds it, and its control
-            // block and script written out.
-            let cb_len = cb.serialize().len();
-            crate::budget::charge_len(script.len().saturating_add(cb_len.saturating_mul(2)))?;
-            crate::budget::measure(|m| {
-                m.control_bytes = m.control_bytes.saturating_add((script.len().saturating_add(cb_len)) as u64);
-            });
-            let is_tapscript = version.as_u8() == LEAF_VERSION_TAPSCRIPT;
-            leaves.insert(
-                name,
-                LeafVector {
-                    hash: hex(TapLeafHash::from_script(&script, version).as_ref()),
-                    control_block: Some(hex(&cb.serialize())),
-                    script: is_tapscript.then(|| hex(script.as_bytes())),
-                    data: None,
-                },
-            );
-        }
-        let output_key = info.output_key();
-        let script_pubkey = Script::new_v1_p2tr_tweaked(output_key);
-        Ok(TreeDerived {
-            leaves,
-            merkle_root: hex(info.merkle_root().ok_or("no merkle root")?.as_ref()),
-            tweak: hex(info.tap_tweak().as_ref()),
-            output_key: hex(&output_key.into_inner().serialize()),
-            output_key_parity: u8::from(info.output_key_parity() == Parity::Odd),
-            script_pubkey: hex(script_pubkey.as_bytes()),
+            let want: BTreeSet<&str> = self.slots.iter().map(|p| p.name.as_str()).collect();
+            let got: BTreeSet<&str> = slots.keys().map(String::as_str).collect();
+            if want != got {
+                return Err(format!("slots given {got:?}, the template has {want:?}"));
+            }
+            // The values are copied once: charged by their bytes.
+            crate::budget::charge_len(given)?;
+            let mut values = params.clone();
+            values.extend(slots.iter().map(|(k, v)| (k.clone(), v.clone())));
+            let index = self.index()?;
+
+            let internal = XOnlyPublicKey::from_slice(&unhex_exact(&self.internal_key, 32)?)
+                .map_err(|e| format!("internal_key: {e}"))?;
+            let mut builder = TaprootBuilder::new();
+            let mut scripts: Vec<(String, Script, LeafVersion)> = Vec::new();
+            let mut leaves = BTreeMap::new();
+            for (leaf, depth) in self.tree.leaves() {
+                // The builder merges a leaf up the tree: as many steps as its depth.
+                crate::budget::charge_len(depth.saturating_add(1))?;
+                crate::budget::measure(|m| m.leaves = m.leaves.saturating_add(1));
+                match leaf {
+                    Node::Data {
+                        name,
+                        values: names,
+                    } => {
+                        let bytes = self.data_in(&index, names, &values)?;
+                        crate::budget::charge_len(bytes.len().saturating_mul(2))?;
+                        crate::budget::measure(|m| m.control_bytes = m.control_bytes.saturating_add(bytes.len() as u64));
+                        let h = tapdata_hash(&bytes);
+                        builder = builder.add_hidden(depth, h).map_err(|e| e.to_string())?;
+                        leaves.insert(
+                            name.clone(),
+                            LeafVector {
+                                hash: hex(h.as_ref()),
+                                control_block: None,
+                                script: None,
+                                data: Some(hex(&bytes)),
+                            },
+                        );
+                    }
+                    Node::Simplicity { name, program } => {
+                        let version =
+                            LeafVersion::from_u8(LEAF_VERSION_SIMPLICITY).map_err(|e| e.to_string())?;
+                        let script = Script::from(unhex_exact(&program.cmr, 32)?);
+                        builder = builder
+                            .add_leaf_with_ver(depth, script.clone(), version)
+                            .map_err(|e| e.to_string())?;
+                        scripts.push((name.clone(), script, version));
+                    }
+                    Node::Tapscript { name, items } => {
+                        let version =
+                            LeafVersion::from_u8(LEAF_VERSION_TAPSCRIPT).map_err(|e| e.to_string())?;
+                        let script = Script::from(self.script_in(&index, items, &values)?);
+                        crate::budget::charge_len(script.len())?;
+                        builder = builder
+                            .add_leaf_with_ver(depth, script.clone(), version)
+                            .map_err(|e| e.to_string())?;
+                        scripts.push((name.clone(), script, version));
+                    }
+                    Node::Branch(..) => return Err("a branch is not a leaf".into()),
+                }
+            }
+            // Two leaves of one script at one version: found with a map, once per leaf.
+            let mut first: BTreeMap<(&[u8], u8), &str> = BTreeMap::new();
+            for (a, sa, va) in &scripts {
+                crate::budget::charge_len(sa.len().saturating_add(1))?;
+                if let Some(b) = first.insert((sa.as_bytes(), va.as_u8()), a.as_str()) {
+                    return Err(format!(
+                        "leaves {b} and {a} are one script at one leaf version, so no control block \
+                         tells them apart"
+                    ));
+                }
+            }
+            let secp = Secp256k1::verification_only();
+            let info = builder
+                .finalize(&secp, internal)
+                .map_err(|e| format!("the tree is incomplete: {e}"))?;
+            for (name, script, version) in scripts {
+                let cb = info
+                    .control_block(&(script.clone(), version))
+                    .ok_or("a leaf is missing from its tree")?;
+                // The leaf's path, as the library builds it, and its control
+                // block and script written out.
+                let cb_len = cb.serialize().len();
+                crate::budget::charge_len(script.len().saturating_add(cb_len.saturating_mul(2)))?;
+                crate::budget::measure(|m| {
+                    m.control_bytes = m.control_bytes.saturating_add((script.len().saturating_add(cb_len)) as u64);
+                });
+                let is_tapscript = version.as_u8() == LEAF_VERSION_TAPSCRIPT;
+                leaves.insert(
+                    name,
+                    LeafVector {
+                        hash: hex(TapLeafHash::from_script(&script, version).as_ref()),
+                        control_block: Some(hex(&cb.serialize())),
+                        script: is_tapscript.then(|| hex(script.as_bytes())),
+                        data: None,
+                    },
+                );
+            }
+            let output_key = info.output_key();
+            let script_pubkey = Script::new_v1_p2tr_tweaked(output_key);
+            Ok(TreeDerived {
+                leaves,
+                merkle_root: hex(info.merkle_root().ok_or("no merkle root")?.as_ref()),
+                tweak: hex(info.tap_tweak().as_ref()),
+                output_key: hex(&output_key.into_inner().serialize()),
+                output_key_parity: u8::from(info.output_key_parity() == Parity::Odd),
+                script_pubkey: hex(script_pubkey.as_bytes()),
+            })
         })
     }
 }
@@ -1397,105 +1462,107 @@ impl Model {
 /// When the node is not a branch of exactly two nodes or a leaf of exactly one kind.
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects, clippy::expect_used, clippy::unwrap_used)] // versions 1 and 2 only
 pub fn parse_node(v: &Value, depth: usize, at: &str) -> Result<Node, String> {
-    const KINDS: [&str; 3] = ["simplicity", "tapscript", "data"];
-    if depth > MAX_TREE_DEPTH {
-        return Err(format!("{at}: the tree is deeper than {MAX_TREE_DEPTH}"));
-    }
-    let obj = v
-        .as_object()
-        .ok_or_else(|| format!("{at} is not an object"))?;
-    if let Some(children) = obj.get("branch") {
-        if let Some(k) = obj.keys().find(|k| *k != "branch") {
+    crate::budget::utility(|| {
+        const KINDS: [&str; 3] = ["simplicity", "tapscript", "data"];
+        if depth > MAX_TREE_DEPTH {
+            return Err(format!("{at}: the tree is deeper than {MAX_TREE_DEPTH}"));
+        }
+        let obj = v
+            .as_object()
+            .ok_or_else(|| format!("{at} is not an object"))?;
+        if let Some(children) = obj.get("branch") {
+            if let Some(k) = obj.keys().find(|k| *k != "branch") {
+                return Err(format!("{at}: unknown field {k}"));
+            }
+            let children = children
+                .as_array()
+                .filter(|a| a.len() == 2)
+                .ok_or_else(|| format!("{at}.branch is not an array of two nodes"))?;
+            return Ok(Node::Branch(
+                Box::new(parse_node(
+                    &children[0],
+                    depth + 1,
+                    &format!("{at}.branch[0]"),
+                )?),
+                Box::new(parse_node(
+                    &children[1],
+                    depth + 1,
+                    &format!("{at}.branch[1]"),
+                )?),
+            ));
+        }
+        if let Some(k) = obj
+            .keys()
+            .find(|k| *k != "leaf" && !KINDS.contains(&k.as_str()))
+        {
             return Err(format!("{at}: unknown field {k}"));
         }
-        let children = children
-            .as_array()
-            .filter(|a| a.len() == 2)
-            .ok_or_else(|| format!("{at}.branch is not an array of two nodes"))?;
-        return Ok(Node::Branch(
-            Box::new(parse_node(
-                &children[0],
-                depth + 1,
-                &format!("{at}.branch[0]"),
-            )?),
-            Box::new(parse_node(
-                &children[1],
-                depth + 1,
-                &format!("{at}.branch[1]"),
-            )?),
-        ));
-    }
-    if let Some(k) = obj
-        .keys()
-        .find(|k| *k != "leaf" && !KINDS.contains(&k.as_str()))
-    {
-        return Err(format!("{at}: unknown field {k}"));
-    }
-    let name = obj
-        .get("leaf")
-        .ok_or_else(|| format!("{at}: missing field leaf"))?
-        .as_str()
-        .ok_or_else(|| format!("{at}.leaf is not a string"))?
-        .to_string();
-    let kinds: Vec<&str> = KINDS.into_iter().filter(|k| obj.contains_key(*k)).collect();
-    if kinds.len() != 1 {
-        return Err(format!(
-            "{at}: a leaf has exactly one of simplicity, tapscript and data"
-        ));
-    }
-    match kinds[0] {
-        "simplicity" => {
-            let program: SimplicityLeaf = serde_json::from_value(obj["simplicity"].clone())
-                .map_err(|e| format!("{at}.simplicity: {e}"))?;
-            Ok(Node::Simplicity { name, program })
+        let name = obj
+            .get("leaf")
+            .ok_or_else(|| format!("{at}: missing field leaf"))?
+            .as_str()
+            .ok_or_else(|| format!("{at}.leaf is not a string"))?
+            .to_string();
+        let kinds: Vec<&str> = KINDS.into_iter().filter(|k| obj.contains_key(*k)).collect();
+        if kinds.len() != 1 {
+            return Err(format!(
+                "{at}: a leaf has exactly one of simplicity, tapscript and data"
+            ));
         }
-        "tapscript" => {
-            let items = obj["tapscript"]
-                .as_array()
-                .ok_or_else(|| format!("{at}.tapscript is not an array"))?;
-            let mut out = Vec::new();
-            for (i, item) in items.iter().enumerate() {
-                let iat = format!("{at}.tapscript[{i}]");
-                out.push(match item {
-                    Value::String(s) => {
-                        let b = unhex(s).map_err(|e| format!("{iat}: {e}"))?;
-                        if b.is_empty() {
-                            return Err(format!("{iat}: empty"));
-                        }
-                        ScriptItem::Bytes(b)
-                    }
-                    Value::Object(m) if m.len() == 1 => {
-                        let (k, v) = m.iter().next().expect("one entry");
-                        let p = v
-                            .as_str()
-                            .ok_or_else(|| format!("{iat}.{k} is not a string"))?
-                            .to_string();
-                        match k.as_str() {
-                            "push" => ScriptItem::Push(p),
-                            "num" => ScriptItem::Num(p),
-                            _ => return Err(format!("{iat}: unknown field {k}")),
-                        }
-                    }
-                    _ => {
-                        return Err(format!(
-                            "{iat}: an item is hex, {{\"push\": P}} or {{\"num\": P}}"
-                        ))
-                    }
-                });
+        match kinds[0] {
+            "simplicity" => {
+                let program: SimplicityLeaf = serde_json::from_value(obj["simplicity"].clone())
+                    .map_err(|e| format!("{at}.simplicity: {e}"))?;
+                Ok(Node::Simplicity { name, program })
             }
-            Ok(Node::Tapscript { name, items: out })
+            "tapscript" => {
+                let items = obj["tapscript"]
+                    .as_array()
+                    .ok_or_else(|| format!("{at}.tapscript is not an array"))?;
+                let mut out = Vec::new();
+                for (i, item) in items.iter().enumerate() {
+                    let iat = format!("{at}.tapscript[{i}]");
+                    out.push(match item {
+                        Value::String(s) => {
+                            let b = unhex(s).map_err(|e| format!("{iat}: {e}"))?;
+                            if b.is_empty() {
+                                return Err(format!("{iat}: empty"));
+                            }
+                            ScriptItem::Bytes(b)
+                        }
+                        Value::Object(m) if m.len() == 1 => {
+                            let (k, v) = m.iter().next().expect("one entry");
+                            let p = v
+                                .as_str()
+                                .ok_or_else(|| format!("{iat}.{k} is not a string"))?
+                                .to_string();
+                            match k.as_str() {
+                                "push" => ScriptItem::Push(p),
+                                "num" => ScriptItem::Num(p),
+                                _ => return Err(format!("{iat}: unknown field {k}")),
+                            }
+                        }
+                        _ => {
+                            return Err(format!(
+                                "{iat}: an item is hex, {{\"push\": P}} or {{\"num\": P}}"
+                            ))
+                        }
+                    });
+                }
+                Ok(Node::Tapscript { name, items: out })
+            }
+            _ => {
+                let values = obj["data"]
+                    .as_array()
+                    .ok_or_else(|| format!("{at}.data is not an array"))?
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_string))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| format!("{at}.data holds a value that is not a name"))?;
+                Ok(Node::Data { name, values })
+            }
         }
-        _ => {
-            let values = obj["data"]
-                .as_array()
-                .ok_or_else(|| format!("{at}.data is not an array"))?
-                .iter()
-                .map(|v| v.as_str().map(str::to_string))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| format!("{at}.data holds a value that is not a name"))?;
-            Ok(Node::Data { name, values })
-        }
-    }
+    })
 }
 
 impl Descriptor {
@@ -1504,7 +1571,7 @@ impl Descriptor {
     /// # Errors
     /// When the file cannot be read or is not a descriptor.
     pub fn load(path: &Path) -> Result<Self, String> {
-        Self::from_value(read_json(path)?).map_err(|e| format!("{}: {e}", path.display()))
+        Self::from_value(read_descriptor_file(path)?).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Reads a descriptor from JSON text.
@@ -1558,59 +1625,61 @@ impl Descriptor {
     /// # Errors
     /// When the template does not have its version's shape.
     pub fn model(&self) -> Result<Model, String> {
-        if self.descriptor == 1 {
-            let t = self.typed()?;
-            if t.layout != LAYOUT_FIXED_ROOT {
-                return Err(format!("layout {} is not {LAYOUT_FIXED_ROOT}", t.layout));
+        crate::budget::utility(|| {
+            if self.descriptor == 1 {
+                let t = self.typed()?;
+                if t.layout != LAYOUT_FIXED_ROOT {
+                    return Err(format!("layout {} is not {LAYOUT_FIXED_ROOT}", t.layout));
+                }
+                let program = SimplicityLeaf {
+                    source: t.program.source,
+                    source_sha256: t.program.source_sha256,
+                    compiler: t.program.compiler,
+                    cmr: t.program.cmr,
+                    witness: t.program.witness,
+                    max_cost_wu: 0,
+                };
+                let names = t.params.iter().map(|p| p.name.clone()).collect();
+                let key_path = t.key_path.clone();
+                return Ok(Model {
+                    internal_key: t.internal_key,
+                    paths: t
+                        .paths
+                        .into_iter()
+                        .map(|p| Path2 {
+                            leaf: (key_path.as_deref() != Some(p.name.as_str()))
+                                .then(|| V1_PROGRAM_LEAF.to_string()),
+                            name: p.name,
+                            who: p.who,
+                            effect: p.effect,
+                        })
+                        .collect(),
+                    key_path: t.key_path,
+                    params: t.params,
+                    slots: Vec::new(),
+                    budget: SEQUENTIA_BUDGET,
+                    tree: Node::Branch(
+                        Box::new(Node::Simplicity {
+                            name: V1_PROGRAM_LEAF.into(),
+                            program,
+                        }),
+                        Box::new(Node::Data {
+                            name: V1_DATA_LEAF.into(),
+                            values: names,
+                        }),
+                    ),
+                });
             }
-            let program = SimplicityLeaf {
-                source: t.program.source,
-                source_sha256: t.program.source_sha256,
-                compiler: t.program.compiler,
-                cmr: t.program.cmr,
-                witness: t.program.witness,
-                max_cost_wu: 0,
-            };
-            let names = t.params.iter().map(|p| p.name.clone()).collect();
-            let key_path = t.key_path.clone();
-            return Ok(Model {
+            let t = self.typed_v2()?;
+            Ok(Model {
                 internal_key: t.internal_key,
-                paths: t
-                    .paths
-                    .into_iter()
-                    .map(|p| Path2 {
-                        leaf: (key_path.as_deref() != Some(p.name.as_str()))
-                            .then(|| V1_PROGRAM_LEAF.to_string()),
-                        name: p.name,
-                        who: p.who,
-                        effect: p.effect,
-                    })
-                    .collect(),
                 key_path: t.key_path,
                 params: t.params,
-                slots: Vec::new(),
-                budget: SEQUENTIA_BUDGET,
-                tree: Node::Branch(
-                    Box::new(Node::Simplicity {
-                        name: V1_PROGRAM_LEAF.into(),
-                        program,
-                    }),
-                    Box::new(Node::Data {
-                        name: V1_DATA_LEAF.into(),
-                        values: names,
-                    }),
-                ),
-            });
-        }
-        let t = self.typed_v2()?;
-        Ok(Model {
-            internal_key: t.internal_key,
-            key_path: t.key_path,
-            params: t.params,
-            slots: t.slots,
-            budget: t.budget,
-            tree: parse_node(&t.tree, 0, "template.tree")?,
-            paths: t.paths,
+                slots: t.slots,
+                budget: t.budget,
+                tree: parse_node(&t.tree, 0, "template.tree")?,
+                paths: t.paths,
+            })
         })
     }
 
@@ -1735,32 +1804,34 @@ impl Descriptor {
     /// # Errors
     /// When a parameter is missing or extra, or a value is not hex of its width.
     pub fn param_bytes(&self, params: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
-        let t = self.typed()?;
-        if params.len() != t.params.len() {
-            return Err(format!(
-                "{} parameters given, the template has {}",
-                params.len(),
-                t.params.len()
-            ));
-        }
-        let mut out = Vec::new();
-        for p in &t.params {
-            let value = params
-                .get(&p.name)
-                .ok_or_else(|| format!("parameter {} is missing", p.name))?;
-            let width = type_width(&p.ty).ok_or_else(|| format!("type {}", p.ty))?;
-            let bytes = unhex(value)?;
-            if bytes.len() != width {
+        crate::budget::utility(|| {
+            let t = self.typed()?;
+            if params.len() != t.params.len() {
                 return Err(format!(
-                    "parameter {} is {} bytes, its type {} is {width}",
-                    p.name,
-                    bytes.len(),
-                    p.ty
+                    "{} parameters given, the template has {}",
+                    params.len(),
+                    t.params.len()
                 ));
             }
-            out.extend_from_slice(&bytes);
-        }
-        Ok(out)
+            let mut out = Vec::new();
+            for p in &t.params {
+                let value = params
+                    .get(&p.name)
+                    .ok_or_else(|| format!("parameter {} is missing", p.name))?;
+                let width = type_width(&p.ty).ok_or_else(|| format!("type {}", p.ty))?;
+                let bytes = unhex(value)?;
+                if bytes.len() != width {
+                    return Err(format!(
+                        "parameter {} is {} bytes, its type {} is {width}",
+                        p.name,
+                        bytes.len(),
+                        p.ty
+                    ));
+                }
+                out.extend_from_slice(&bytes);
+            }
+            Ok(out)
+        })
     }
 
     /// The output of a version 1 instance.
@@ -1925,19 +1996,12 @@ fn check_simplicity_leaf(
 /// The unblinded address of an output key on a chain with this bech32 prefix.
 #[must_use]
 pub fn address(output_key_hex: &str, hrp: &str) -> Option<String> {
+    use simplicityhl::elements::bitcoin::bech32;
     let key = XOnlyPublicKey::from_str(output_key_hex).ok()?;
-    let hrp = simplicityhl::elements::bitcoin::bech32::Hrp::parse(hrp).ok()?;
-    // Address parameters are 'static; the bech32 prefix is the only field an
-    // unblinded segwit address reads.
-    let params: &'static AddressParams = Box::leak(Box::new(AddressParams {
-        p2pkh_prefix: 0,
-        p2sh_prefix: 0,
-        blinded_prefix: 0,
-        bech_hrp: hrp,
-        blech_hrp: hrp,
-    }));
-    let tweaked = simplicityhl::elements::schnorr::TapTweak::dangerous_assume_tweaked(key);
-    Some(Address::p2tr_tweaked(tweaked, None, params).to_string())
+    let hrp = bech32::Hrp::parse(hrp).ok()?;
+    // An unblinded taproot address: witness version 1, the output key as its
+    // program, in bech32m.
+    bech32::segwit::encode_v1(hrp, &key.serialize()).ok()
 }
 
 /// A version 1 golden-vector file.
@@ -2099,12 +2163,14 @@ impl VectorsV2 {
 /// # Errors
 /// When the text is not lowercase hex, or not of that width.
 pub fn unhex_exact(s: &str, width: usize) -> Result<Vec<u8>, String> {
-    // The text is checked as hex, then its width, and only then decoded.
-    check_hex(s)?;
-    if s.len() / 2 != width {
-        return Err(format!("{} bytes where {width} are needed", s.len() / 2));
-    }
-    unhex(s)
+    crate::budget::utility(|| {
+        // The text is checked as hex, then its width, and only then decoded.
+        check_hex(s)?;
+        if s.len() / 2 != width {
+            return Err(format!("{} bytes where {width} are needed", s.len() / 2));
+        }
+        unhex(s)
+    })
 }
 
 /// Lowercase hex of any width, charged by its length.
@@ -2112,8 +2178,10 @@ pub fn unhex_exact(s: &str, width: usize) -> Result<Vec<u8>, String> {
 /// # Errors
 /// When the text is not lowercase hex.
 pub fn unhex_any(s: &str) -> Result<Vec<u8>, String> {
-    check_hex(s)?;
-    unhex(s)
+    crate::budget::utility(|| {
+        check_hex(s)?;
+        unhex(s)
+    })
 }
 
 fn check_hex(s: &str) -> Result<(), String> {
@@ -2147,6 +2215,8 @@ fn unhex(s: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(test)]
+// A test may unwrap: a panic is its failure.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
 

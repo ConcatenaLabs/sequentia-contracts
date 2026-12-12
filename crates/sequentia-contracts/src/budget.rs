@@ -56,6 +56,8 @@ pub const TERMS: usize = 6;
 pub struct Measures {
     /// Bytes of the descriptor's text, or values and bytes of a value.
     pub text: u64,
+    /// Bytes of a request to the reader ([`crate::api`]).
+    pub request: u64,
     /// Bytes of the programs decoded.
     pub program_bytes: u64,
     /// Programs decoded.
@@ -88,6 +90,7 @@ impl Measures {
     /// No input at all.
     pub const ZERO: Self = Self {
         text: 0,
+        request: 0,
         program_bytes: 0,
         programs: 0,
         type_vars: 0,
@@ -110,6 +113,9 @@ pub mod k {
     /// Steps per unit of text (a byte of the file, or a value or a byte of a
     /// value): every pass over the text and its values.
     pub const TEXT: u64 = 48;
+    /// Steps per byte of a request: scanned, its values copied out, and its
+    /// hex checked and decoded, once each.
+    pub const REQUEST: u64 = 4;
     /// Steps per byte of program: the scan (4 per node, a node in 4 bits at
     /// least, and every bit read), the inference's per-node work three times
     /// (its own, the library's repeat, the cost program's), the sharing, the
@@ -214,7 +220,7 @@ pub const fn bound_terms(m: &Measures) -> [u64; TERMS] {
     // at most its type variables, the jets' among them.
     let skips = if m.witness_items > 0 { 3 * k::JET_VARS } else { 0 };
     [
-        m.text.saturating_mul(k::TEXT),
+        m.text.saturating_mul(k::TEXT).saturating_add(m.request.saturating_mul(k::REQUEST)),
         program,
         m.witness_bits
             .saturating_mul(k::WITNESS)
@@ -254,6 +260,8 @@ pub const fn limits() -> Measures {
         // The file's bytes, its values and their bytes, and the written types
         // a walk reads again.
         text: file.saturating_mul(3),
+        // A request to the reader, read once.
+        request: crate::api::MAX_REQUEST_BYTES as u64,
         // The descriptor's programs; in a walk, the template's and the pruned.
         program_bytes: (d::MAX_PROGRAMS_BYTES as u64).saturating_add(program.saturating_mul(2)),
         programs: leaves.saturating_add(2),
@@ -312,6 +320,31 @@ struct Started;
 /// A finished reading: its steps by term and its measures.
 pub type Finished = ([u64; TERMS], Measures);
 
+/// Whether finished readings are logged for the tests ([`take_finished`]):
+/// on in a debug build, off in a release build unless [`record_readings`]
+/// turns it on, so a long-running caller keeps nothing between calls.
+static RECORD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(debug_assertions));
+
+/// Turns the log of finished readings on or off, for the tests and examples
+/// that read it.
+#[doc(hidden)]
+pub fn record_readings(on: bool) {
+    RECORD.store(on, Ordering::Relaxed);
+}
+
+thread_local! {
+    /// A smaller allowance for this thread's readings, for the tests of the
+    /// allowance's own refusal.
+    static TEST_ALLOWANCE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes this thread's readings refuse past `n` steps instead of the
+/// allowance (never more than it), or restores the allowance with `None`.
+#[doc(hidden)]
+pub fn set_test_allowance(n: Option<u64>) {
+    TEST_ALLOWANCE.with(|c| c.set(n));
+}
+
 thread_local! {
     static FINISHED: RefCell<Vec<Finished>> = const { RefCell::new(Vec::new()) };
 }
@@ -335,7 +368,9 @@ pub fn take_finished() -> Vec<Finished> {
 impl Drop for Started {
     fn drop(&mut self) {
         let s = READING.with(|r| r.borrow_mut().take()).unwrap_or_default();
-        FINISHED.with(|l| l.borrow_mut().push((s.per_term, s.measures)));
+        if RECORD.load(Ordering::Relaxed) {
+            FINISHED.with(|l| l.borrow_mut().push((s.per_term, s.measures)));
+        }
         MOST_STEPS.fetch_max(s.steps, Ordering::Relaxed);
         DEEPEST_WRITTEN.fetch_max(s.deepest_written as u64, Ordering::Relaxed);
         DEEPEST_PROGRAM.fetch_max(s.deepest_program as u64, Ordering::Relaxed);
@@ -372,6 +407,24 @@ pub(crate) fn reading<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, Str
     f()
 }
 
+/// Runs a utility (a hex or base64 codec, a check of a value) as part of the
+/// reading it is called in, or, called on its own, as a reading of its own
+/// whose text measure is the work it did: a step per unit of what it read.
+///
+/// # Errors
+/// `f`'s, or a refusal by the allowance.
+pub(crate) fn utility<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if READING.with(|r| r.borrow().is_some()) {
+        return f();
+    }
+    READING.with(|r| *r.borrow_mut() = Some(State::default()));
+    let _started = Started;
+    let out = f();
+    let steps = steps_taken();
+    measure(|m| m.text = m.text.saturating_add(steps));
+    out
+}
+
 /// Charges `n` steps to the current reading (none outside one).
 ///
 /// # Errors
@@ -384,9 +437,14 @@ pub(crate) fn charge(n: u64) -> Result<(), String> {
             if let Some(c) = s.per_term.get_mut(t) {
                 *c = c.saturating_add(n);
             }
-            s.steps > ALLOWANCE
+            s.steps > TEST_ALLOWANCE.with(std::cell::Cell::get).unwrap_or(ALLOWANCE).min(ALLOWANCE)
         }
-        None => false,
+        None => {
+            // Every charge belongs to a reading: one outside any is work the
+            // allowance would not see.
+            debug_assert!(false, "a charge of {n} steps outside a reading");
+            false
+        }
     });
     if over {
         Err(format!(

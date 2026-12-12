@@ -47,6 +47,7 @@ fn main() {
         u64::try_from(START.get_or_init(std::time::Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
     sequentia_contracts::budget::set_clock(nanos);
+    sequentia_contracts::budget::record_readings(true);
     let only_kind = args.get(2);
     let only_index = args.get(3).and_then(|i| i.parse::<usize>().ok());
     let (mut cases, mut wrong, mut most) = (0, 0, 0);

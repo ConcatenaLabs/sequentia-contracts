@@ -101,6 +101,7 @@ pub(crate) fn scan(bytes: &[u8], committed: bool) -> Result<Vec<Scanned>, String
         m.programs = m.programs.saturating_add(1);
     });
     let mut bits = BitIter::from(bytes);
+    let mut word_bits = 0usize;
     let len = bits
         .read_natural::<usize>(None)
         .map_err(|e| format!("the program does not decode: {e}"))?;
@@ -134,6 +135,10 @@ pub(crate) fn scan(bytes: &[u8], committed: bool) -> Result<Vec<Scanned>, String
                 if width > bits_left(bytes.len(), bits.n_total_read()) {
                     return Err("the program does not decode: the bits end early".into());
                 }
+                // A word's bits are charged before they are read; the charge
+                // of every other bit read comes after the loop.
+                charge_len(width)?;
+                word_bits = word_bits.saturating_add(width);
                 for _ in 0..width {
                     bits.read_bit().map_err(early)?;
                 }
@@ -190,9 +195,9 @@ pub(crate) fn scan(bytes: &[u8], committed: bool) -> Result<Vec<Scanned>, String
         };
         nodes.push(node);
     }
-    // Every bit the nodes read (naturals, jets' codes, words, hidden roots,
+    // Every other bit the nodes read (naturals, jets' codes, hidden roots,
     // fails' entropy), charged once: at most the program's bits.
-    charge_len(bits.n_total_read())?;
+    charge_len(bits.n_total_read().saturating_sub(word_bits))?;
     bits.close().map_err(|e| format!("the program does not decode: {e}"))?;
     // Hidden nodes: only as one arm of a case, never the root.
     let hidden = |i: usize, nodes: &[Scanned]| matches!(nodes.get(i), Some(Scanned::Hidden));
@@ -576,6 +581,8 @@ pub(crate) fn infer(nodes: &[Scanned]) -> Result<Inferred, String> {
 }
 
 #[cfg(test)]
+// A test may unwrap: a panic is its failure.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::arithmetic_side_effects)]
 mod tests {
     use super::{infer, Scanned, MAX_TYPE_VARS};
 

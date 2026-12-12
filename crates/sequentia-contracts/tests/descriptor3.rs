@@ -2,8 +2,8 @@
 //! `docs/descriptor-vectors`, and the readable forms of
 //! `mirrors/fixtures/refusals.json`. Every derived field is checked with the
 //! reader alone, from each vector's inputs; the generator is checked to write
-//! the files as they are. The Python, JavaScript and Go mirrors check the same
-//! files with readers of their own.
+//! the files as they are. The Python, JavaScript and Go mirrors read versions 1
+//! and 2 only.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
