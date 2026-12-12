@@ -22,10 +22,16 @@ use serde_json::Value;
 fn within<T: Send + 'static>(secs: u64, what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(f());
+        let out = f();
+        // The readings it finished go back with the answer, so that the
+        // steps the test pins count them.
+        let _ = tx.send((out, sequentia_contracts::budget::take_finished()));
     });
-    rx.recv_timeout(std::time::Duration::from_secs(secs))
-        .unwrap_or_else(|_| panic!("{what}: no answer within {secs} s"))
+    let (out, readings) = rx
+        .recv_timeout(std::time::Duration::from_secs(secs))
+        .unwrap_or_else(|_| panic!("{what}: no answer within {secs} s"));
+    sequentia_contracts::budget::extend_finished(readings);
+    out
 }
 
 fn root() -> PathBuf {

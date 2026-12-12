@@ -36,4 +36,9 @@ case = walks["cases"][0]
 descriptor = next(d["descriptor"] for d in walks["descriptors"] if d["descriptor"]["template"]["name"] == case["descriptor"])
 read = call({"op": "walk", "descriptor": json.dumps(descriptor), "params": case["params"], "slots": case["slots"],
              "stack": case["stack"]})
-print("walk:", read["established"], "agrees" if read["established"] == case["reads"] else "DIFFERS")
+# What the spend established, put back under the names the template gives
+# its leaves and witnesses (labels: the claimed part of the answer).
+claimed, established = read["claimed"], read["established"]
+named = {"leaf": claimed["leaf_labels"][established["leaf"]["position"]],
+         "values": {claimed["witness_labels"][v["witness"]]: v["value"] for v in established["values"]}}
+print("walk:", named, "agrees" if named == case["reads"] else "DIFFERS")

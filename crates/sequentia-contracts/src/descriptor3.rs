@@ -541,7 +541,7 @@ pub const MAX_WORD_LOG: u32 = 21;
 
 /// log2 of the word a type is, of any width (the type `1 + 1` doubled), or
 /// `None`. Memoised by type root, so a shared type is never walked as a tree.
-fn word_log(f: &Final, memo: &mut HashMap<[u8; 32], Option<u32>>) -> Result<Option<u32>, String> {
+fn word_log(f: &Final, memo: &mut BTreeMap<[u8; 32], Option<u32>>) -> Result<Option<u32>, String> {
     let key: [u8; 32] = f.tmr().to_byte_array();
     if let Some(n) = memo.get(&key) {
         return Ok(*n);
@@ -575,8 +575,8 @@ fn word_log(f: &Final, memo: &mut HashMap<[u8; 32], Option<u32>>) -> Result<Opti
 pub fn structure_text(f: &Final) -> Result<String, String> {
     fn go(
         f: &Final,
-        memo: &mut HashMap<[u8; 32], String>,
-        words: &mut HashMap<[u8; 32], Option<u32>>,
+        memo: &mut BTreeMap<[u8; 32], String>,
+        words: &mut BTreeMap<[u8; 32], Option<u32>>,
     ) -> Result<String, String> {
         let key: [u8; 32] = f.tmr().to_byte_array();
         if let Some(s) = memo.get(&key) {
@@ -605,7 +605,7 @@ pub fn structure_text(f: &Final) -> Result<String, String> {
         memo.insert(key, s.clone());
         Ok(s)
     }
-    budget::reading(|| go(f, &mut HashMap::new(), &mut HashMap::new()))
+    budget::reading(|| go(f, &mut BTreeMap::new(), &mut BTreeMap::new()))
 }
 
 /// A structure for a message or a vector: its text when that is at most 256
@@ -618,8 +618,8 @@ pub fn structure_brief(f: &Final) -> Result<String, String> {
     const LONG: u64 = 1 << 40;
     fn len(
         f: &Final,
-        memo: &mut HashMap<[u8; 32], u64>,
-        words: &mut HashMap<[u8; 32], Option<u32>>,
+        memo: &mut BTreeMap<[u8; 32], u64>,
+        words: &mut BTreeMap<[u8; 32], Option<u32>>,
     ) -> Result<u64, String> {
         let key: [u8; 32] = f.tmr().to_byte_array();
         if let Some(n) = memo.get(&key) {
@@ -646,7 +646,7 @@ pub fn structure_brief(f: &Final) -> Result<String, String> {
         Ok(n)
     }
     budget::reading(|| {
-        let (mut memo, mut words) = (HashMap::new(), HashMap::new());
+        let (mut memo, mut words) = (BTreeMap::new(), BTreeMap::new());
         let n = len(f, &mut memo, &mut words)?;
         // A type given alone measures by its distinct parts.
         budget::measure(|m| m.text = m.text.saturating_add(memo.len().saturating_add(words.len()) as u64));
@@ -2024,10 +2024,11 @@ fn check_continues(
     let want: BTreeMap<&str, &str> = t.slots.iter().map(|s| (s.name.as_str(), s.ty.as_str())).collect();
     let got: BTreeSet<&str> = c.keys().map(String::as_str).collect();
     if !want.keys().copied().eq(got.iter().copied()) {
-        let want_names: BTreeSet<&str> = want.keys().copied().collect();
         return Err(format!(
-            "path {}: continues lists {got:?}; it lists every slot of the template, {want_names:?}",
-            p.name
+            "path {}: continues lists {}; it lists every slot of the template, {}",
+            crate::descriptor::brief(&p.name, 64),
+            crate::descriptor::names_brief(got.iter().copied()),
+            crate::descriptor::names_brief(want.keys().copied())
         ));
     }
     for (slot, how) in c {
@@ -2375,7 +2376,7 @@ fn read_spend_witness(
     let _term = budget::term(budget::Term::Witness);
     budget::measure(|m| m.witness_bits = m.witness_bits.saturating_add((witness.len() as u64).saturating_mul(8)));
     let mut bits = BitIter::from(witness);
-    let mut memo = HashMap::new();
+    let mut memo = BTreeMap::new();
     let mut values: HashMap<*const CommitNode, Vec<bool>> = HashMap::new();
     for item in pruned.as_ref().post_order_iter::<InternalSharing>() {
         charge(1)?;
@@ -2409,7 +2410,9 @@ fn check_sharing(
 ) -> Result<(), String> {
     let _term = budget::term(if values.is_some() { budget::Term::Witness } else { budget::Term::Program });
     type Class = (&'static str, Vec<usize>, Vec<u8>, [u8; 32], [u8; 32]);
-    let mut classes: HashMap<Class, usize> = HashMap::new();
+    // Ordered, not hashed: the keys hold the spend's bits, and a hash that
+    // is not keyed (as in wasm) lets chosen inputs collide.
+    let mut classes: BTreeMap<Class, usize> = BTreeMap::new();
     let mut ids: Vec<usize> = Vec::new();
     let mut above: Vec<bool> = Vec::new();
     for item in pruned.as_ref().post_order_iter::<InternalSharing>() {
@@ -2654,6 +2657,136 @@ pub fn readable_form(
         }
         _ => None,
     }
+}
+
+/// What a leaf is, as its script or program, and an instance's values, show
+/// it: one of a closed list, never a bare "unknown". A lock is what the
+/// script enforces with the value given (BIP65 for `OP_CHECKLOCKTIMEVERIFY`,
+/// BIP68 and BIP112 for `OP_CHECKSEQUENCEVERIFY`), whatever role the
+/// template gives the value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum LeafKind {
+    /// `<K> OP_CHECKSIG`: a signature by the key `K`.
+    KeyAloneTapscript,
+    /// The one-key Simplicity program, beside a data leaf whose only value
+    /// is its key: a signature by that key.
+    KeyAloneSimplicity,
+    /// `<T> OP_CHECKLOCKTIMEVERIFY OP_DROP <K> OP_CHECKSIG`: a signature by
+    /// `K` once the lock has passed; the lock with an instance's value.
+    LockTimeThenKey { lock: Option<LockTime> },
+    /// `<S> OP_CHECKSEQUENCEVERIFY OP_DROP <K> OP_CHECKSIG`: a signature by
+    /// `K` once the coin is old enough; the lock with an instance's value.
+    RelativeLockThenKey { lock: Option<RelativeLock> },
+    /// One of the two lock forms whose value enforces no lock (a lock time
+    /// of 0; a sequence with the disable flag set or a delay of 0): a
+    /// signature by the key, at any time.
+    KeyWithoutLock,
+    /// A data leaf: it commits to values and no one can spend it.
+    Data,
+    /// A script or program of no form the reader knows: it cannot say who
+    /// may spend it, which may be anyone.
+    Unknown,
+}
+
+/// The absolute lock a lock-time leaf enforces: below 500,000,000 a block
+/// height, else a time in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LockTime {
+    Height(u32),
+    Time(u32),
+}
+
+/// The relative lock a relative-lock leaf enforces: blocks, or seconds in
+/// units of 512 when the type flag (bit 22) is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelativeLock {
+    Blocks(u32),
+    Seconds(u32),
+}
+
+/// The kind of a leaf of `t` ([`LeafKind`]), with an instance's `values`
+/// when there are some. `params` is `t`'s parameters by name, built once for
+/// all its leaves.
+///
+/// # Errors
+/// A refusal by the allowance.
+pub fn leaf_kind(
+    t: &Template3,
+    params: &BTreeMap<&str, &Param>,
+    leaf: &Node3,
+    values: Option<&BTreeMap<String, String>>,
+) -> Result<LeafKind, String> {
+    use ScriptItem::{Bytes, Num, Push};
+    charge(1)?;
+    let is_key = |k: &str| params.get(k).is_some_and(|p| p.ty == "Pubkey");
+    let value_u32 = |n: &str| -> Option<u32> {
+        values.and_then(|m| m.get(n)).and_then(|v| u32::from_str_radix(v, 16).ok())
+    };
+    Ok(match leaf {
+        Node3::Data { .. } => LeafKind::Data,
+        Node3::Branch(..) => LeafKind::Unknown,
+        Node3::Tapscript { items, .. } => match items.as_slice() {
+            [Push(k), Bytes(b)] if b == &[0xac] && is_key(k) => LeafKind::KeyAloneTapscript,
+            [Num(n), Bytes(op), Push(k), Bytes(b)]
+                if b == &[0xac] && is_key(k) && params.get(n.as_str()).is_some_and(|p| p.ty == "u32") =>
+            {
+                let given = values.is_some();
+                match op.as_slice() {
+                    [0xb1, 0x75] => match value_u32(n) {
+                        None if !given => LeafKind::LockTimeThenKey { lock: None },
+                        Some(0) | None => LeafKind::KeyWithoutLock,
+                        Some(x) if x < 500_000_000 => LeafKind::LockTimeThenKey { lock: Some(LockTime::Height(x)) },
+                        Some(x) => LeafKind::LockTimeThenKey { lock: Some(LockTime::Time(x)) },
+                    },
+                    [0xb2, 0x75] => match value_u32(n) {
+                        None if !given => LeafKind::RelativeLockThenKey { lock: None },
+                        None => LeafKind::KeyWithoutLock,
+                        Some(x) if x & (1 << 31) != 0 || x & 0xffff == 0 => LeafKind::KeyWithoutLock,
+                        Some(x) if x & (1 << 22) != 0 => LeafKind::RelativeLockThenKey {
+                            lock: Some(RelativeLock::Seconds((x & 0xffff).saturating_mul(512))),
+                        },
+                        Some(x) => LeafKind::RelativeLockThenKey { lock: Some(RelativeLock::Blocks(x & 0xffff)) },
+                    },
+                    _ => LeafKind::Unknown,
+                }
+            }
+            _ => LeafKind::Unknown,
+        },
+        Node3::Simplicity { name, leaf: l } => {
+            if l.cmr != ONE_KEY_ROOT {
+                return Ok(LeafKind::Unknown);
+            }
+            // In a branch with a data leaf whose only value is a key. The
+            // tree is at most 32 deep, so this recursion is too; each call
+            // is charged.
+            fn sibling<'a>(n: &'a Node3, name: &str) -> Result<Option<&'a Node3>, String> {
+                charge(1)?;
+                if let Node3::Branch(a, b) = n {
+                    if a.name() == Some(name) {
+                        return Ok(Some(b));
+                    }
+                    if b.name() == Some(name) {
+                        return Ok(Some(a));
+                    }
+                    return Ok(match sibling(a, name)? {
+                        Some(x) => Some(x),
+                        None => sibling(b, name)?,
+                    });
+                }
+                Ok(None)
+            }
+            match sibling(&t.tree, name)? {
+                Some(Node3::Data { values: v, .. }) => match v.as_slice() {
+                    [one] if is_key(one) => LeafKind::KeyAloneSimplicity,
+                    _ => LeafKind::Unknown,
+                },
+                _ => LeafKind::Unknown,
+            }
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2944,7 +3077,7 @@ fn walk_(
     }
     // One reader for the walk: its structures are by written type, its
     // skipped parts by type root, each made once.
-    let mut reader = Reader { memo: HashMap::new(), skips: HashMap::new() };
+    let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
     for (k, p) in &reached {
         let name = leaf.witness_nodes.get(*k).map(String::as_str).ok_or("a witness node has no name")?;
         let ty = written.get(name).ok_or("a witness's type was not read")?;
@@ -3035,21 +3168,23 @@ fn inner_name<C, X, W>(i: &Inner<C, X, W>) -> &'static str {
 /// # Errors
 /// When the selecting witness was not reached, or no path matches.
 pub fn spent_path<'a>(t: &'a Template3, leaf: &str, reading: &Reading) -> Result<&'a Path3, String> {
-    let paths: Vec<&Path3> = t.paths.iter().filter(|p| p.leaf.as_deref() == Some(leaf)).collect();
-    if let [one] = paths.as_slice() {
-        return Ok(one);
-    }
-    for p in &paths {
-        charge(1)?;
-        let s = p.select.as_ref().ok_or_else(|| format!("path {} has no select", p.name))?;
-        let v = reading
-            .get(&s.witness)
-            .ok_or_else(|| format!("the selecting witness {} was not reached", s.witness))?;
-        if matches_branch(v, &s.branch)? {
-            return Ok(p);
+    budget::utility(|| {
+        let paths: Vec<&Path3> = t.paths.iter().filter(|p| p.leaf.as_deref() == Some(leaf)).collect();
+        if let [one] = paths.as_slice() {
+            return Ok(*one);
         }
-    }
-    Err("no path's select matches the spend".into())
+        for p in &paths {
+            charge(1)?;
+            let s = p.select.as_ref().ok_or_else(|| format!("path {} has no select", p.name))?;
+            let v = reading
+                .get(&s.witness)
+                .ok_or_else(|| format!("the selecting witness {} was not reached", s.witness))?;
+            if matches_branch(v, &s.branch)? {
+                return Ok(p);
+            }
+        }
+        Err("no path's select matches the spend".into())
+    })
 }
 
 /// Whether a value matches a select's branch. A step into a part that is unit
@@ -3209,7 +3344,7 @@ pub fn narrows(s: &Final, t: &Final) -> Result<bool, String> {
 /// it: `None` for a type of no width, a product with a side of no width read
 /// as its other side, any other type itself. Computed for every part of `f`
 /// without recursion, each once (memo by type root).
-fn type_skip(f: &Arc<Final>, memo: &mut HashMap<[u8; 32], Option<Arc<Final>>>) -> Result<Option<Arc<Final>>, String> {
+fn type_skip(f: &Arc<Final>, memo: &mut BTreeMap<[u8; 32], Option<Arc<Final>>>) -> Result<Option<Arc<Final>>, String> {
     let k = |x: &Final| -> [u8; 32] { x.tmr().to_byte_array() };
     let mut stack: Vec<(Arc<Final>, bool)> = vec![(Arc::clone(f), false)];
     while let Some((x, ready)) = stack.pop() {
@@ -3255,7 +3390,7 @@ fn skip(
     s: &Arc<Final>,
     bits: &[bool],
     at: &mut usize,
-    memo: &mut HashMap<[u8; 32], Option<Arc<Final>>>,
+    memo: &mut BTreeMap<[u8; 32], Option<Arc<Final>>>,
 ) -> Result<(), String> {
     let mut stack = vec![Arc::clone(s)];
     while let Some(x) = stack.pop() {
@@ -3278,7 +3413,7 @@ fn skip(
 fn read_value_bits(
     t: &Arc<Final>,
     bits: &mut impl Iterator<Item = bool>,
-    memo: &mut HashMap<[u8; 32], Option<Arc<Final>>>,
+    memo: &mut BTreeMap<[u8; 32], Option<Arc<Final>>>,
 ) -> Result<Vec<bool>, String> {
     let mut out = Vec::new();
     let mut stack = vec![Arc::clone(t)];
@@ -3307,7 +3442,7 @@ fn read_value_bits(
 pub fn read_under(t: &Ty, s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<Value, String> {
     budget::reading(|| {
         let mut i = *at;
-        let mut reader = Reader { memo: HashMap::new(), skips: HashMap::new() };
+        let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
         reader.structure(t)?;
         let v = reader.read(t, s, bits, &mut i)?;
         Ok((v, i))
@@ -3328,7 +3463,7 @@ static UNIT_TY: Ty = Ty::Tuple(Vec::new());
 struct Reader {
     memo: HashMap<*const Ty, Arc<Final>>,
     /// The parts values are read as (typeSkip), shared by every skip of the walk.
-    skips: HashMap<[u8; 32], Option<Arc<Final>>>,
+    skips: BTreeMap<[u8; 32], Option<Arc<Final>>>,
 }
 
 impl Reader {
@@ -3546,7 +3681,44 @@ pub fn follow_stack(
     stack: &[Vec<u8>],
     outputs: &[String],
 ) -> Next {
-    budget::reading(|| follow_stack_(d, params, slots, stack, outputs)).unwrap_or_else(Next::Unknown)
+    match budget::reading(|| follow_stack_(d, params, slots, stack, outputs)) {
+        Ok(Follow::Found { output, slots }) => Next::Found { output, slots },
+        Ok(Follow::NoOutput) => Next::Unknown("no output carries the derived script".into()),
+        Ok(Follow::ManyOutputs) => Next::Unknown("more than one output carries the derived script".into()),
+        Ok(Follow::Declared(why)) => Next::Unknown(why),
+        Err(e) => Next::Unknown(e),
+    }
+}
+
+/// What following a spend finds, kept apart by where it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Follow {
+    /// The output at this index carries this template derived with these
+    /// slots: checked, by deriving its script.
+    Found { output: usize, slots: BTreeMap<String, String> },
+    /// No output carries the derived script.
+    NoOutput,
+    /// More than one output carries it.
+    ManyOutputs,
+    /// The spent path's declaration gives no next state: it declares none,
+    /// or names a witness the spend did not reach or reached as unit. Why,
+    /// in words that may quote the declaration.
+    Declared(String),
+}
+
+/// Follows a spend as [`follow_stack`] does, with what it finds typed, and
+/// a failure of the walk or of the next state's derivation as a refusal.
+///
+/// # Errors
+/// The walk's refusal, the derivation's, or the allowance's.
+pub fn follow_stack_typed(
+    d: &Descriptor3,
+    params: &BTreeMap<String, String>,
+    slots: &BTreeMap<String, String>,
+    stack: &[Vec<u8>],
+    outputs: &[String],
+) -> Result<Follow, String> {
+    budget::reading(|| follow_stack_(d, params, slots, stack, outputs))
 }
 
 fn follow_stack_(
@@ -3555,7 +3727,7 @@ fn follow_stack_(
     slots: &BTreeMap<String, String>,
     stack: &[Vec<u8>],
     outputs: &[String],
-) -> Result<Next, String> {
+) -> Result<Follow, String> {
     let t = &d.template;
     if outputs.len() > MAX_OUTPUTS {
         return Err(format!(
@@ -3566,7 +3738,7 @@ fn follow_stack_(
     let (leaf_name, reading) = walk_stack_(d, params, slots, stack).map_err(|e| format!("the walk failed: {e}"))?;
     let path = spent_path(t, &leaf_name, &reading)?;
     let Some(c) = &path.continues else {
-        return Ok(Next::Unknown(format!("path {} declares no continues", path.name)));
+        return Ok(Follow::Declared(format!("path {} declares no continues", path.name)));
     };
     let mut next = BTreeMap::new();
     for (slot, how) in c {
@@ -3577,16 +3749,16 @@ fn follow_stack_(
             let w = how.trim_start_matches("witness:");
             match reading.get(w) {
                 None => {
-                    return Ok(Next::Unknown(format!(
+                    return Ok(Follow::Declared(format!(
                         "witness {w}, which continues names, was not reached by the spend"
                     )))
                 }
                 Some(v) if holds_absent(v)? => {
-                    return Ok(Next::Unknown(format!("witness {w}: {UNIT_PART}")))
+                    return Ok(Follow::Declared(format!("witness {w}: {UNIT_PART}")))
                 }
                 Some(Value::String(s)) => s.clone(),
                 Some(_) => {
-                    return Ok(Next::Unknown(format!(
+                    return Ok(Follow::Declared(format!(
                         "witness {w}'s value is not a slot value"
                     )))
                 }
@@ -3609,9 +3781,9 @@ fn follow_stack_(
         }
     }
     Ok(match hits.as_slice() {
-        [i] => Next::Found { output: *i, slots: next },
-        [] => Next::Unknown("no output carries the derived script".into()),
-        _ => Next::Unknown("more than one output carries the derived script".into()),
+        [i] => Follow::Found { output: *i, slots: next },
+        [] => Follow::NoOutput,
+        _ => Follow::ManyOutputs,
     })
 }
 

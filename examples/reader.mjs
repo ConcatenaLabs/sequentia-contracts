@@ -33,6 +33,8 @@ function call(request) {
   return out;
 }
 
+// A request past the limit gets no memory to be written into.
+console.log('alloc past 2 MiB:', alloc(2 * 1024 * 1024 + 1) === 0 ? 'agrees' : 'DIFFERS');
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const text = read('templates/one_key/descriptor.v3.json');
 console.log('read:', JSON.stringify(call({ op: 'read', descriptor: text })));
@@ -44,4 +46,10 @@ const walks = JSON.parse(read('docs/descriptor-vectors/walk.json'));
 const c = walks.cases[0];
 const d = walks.descriptors.find((x) => x.descriptor.template.name === c.descriptor).descriptor;
 const got = call({ op: 'walk', descriptor: JSON.stringify(d), params: c.params, slots: c.slots, stack: c.stack });
-console.log('walk:', JSON.stringify(got.established), isDeepStrictEqual(got.established, c.reads) ? 'agrees' : 'DIFFERS');
+// What the spend established, put back under the names the template gives
+// its leaves and witnesses (labels: the claimed part of the answer).
+const named = {
+  leaf: got.claimed.leaf_labels[got.established.leaf.position],
+  values: Object.fromEntries(got.established.values.map((v) => [got.claimed.witness_labels[v.witness], v.value])),
+};
+console.log('walk:', JSON.stringify(named), isDeepStrictEqual(named, c.reads) ? 'agrees' : 'DIFFERS');
