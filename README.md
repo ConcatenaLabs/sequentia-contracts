@@ -1,12 +1,16 @@
 # sequentia-contracts
 
 The place where Simplicity contracts for [Sequentia](https://github.com/ConcatenaLabs/Sequentia)
-are compiled, linted, tested and recorded.
+are compiled, linted, tested and recorded. Programs are written in
+[SimplicityHL](https://github.com/BlockstreamResearch/SimplicityHL) and run as
+[Simplicity](https://github.com/BlockstreamResearch/simplicity), both from
+Blockstream Research.
 
 Simplicity is active on Sequentia: a taproot leaf of version `0xbe` holds a
-Simplicity program, and the node runs it with the full upstream jet set. A
-program's commitment Merkle root, and so its address, depends on the compiler
-that built it. This repository therefore pins one compiler, checks that its C
+Simplicity program, and the node runs it with every jet of the Simplicity
+library that Elements ships. A program's commitment Merkle root, and so its
+address, depends on the compiler that built it. This repository therefore pins
+one SimplicityHL release (`crates/sequentia-contracts/Cargo.toml`), checks that its C
 library matches the node's, and refuses the jets that are wrong on this chain,
 so that a contract built here behaves on the chain exactly as it did in its
 tests.
