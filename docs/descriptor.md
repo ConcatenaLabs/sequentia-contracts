@@ -684,53 +684,59 @@ mirrors apply the limits of the file's text and of versions 1 and 2.
 | The bits a walk reads | 2^18 in all, a node's bits once for every name that reads it | | |
 | The outputs a follow reads | 10,000 | | |
 | A request to the reader (`api::call`) | 2 MiB | | |
-| A reading's steps | the allowance, twice the work bound at these limits: 154,823,968 | | |
+| A reading's steps | 154,823,968, the allowance (`budget::ALLOWANCE`) | | |
 
 The witness width and the walk's bits are the widest a written type can
 describe within the other limits, 2^18 bits (512 leaves of 512 bits).
 
-#### The work bound
+#### How a reading is kept short
 
-A reading is one call that reads input: a descriptor parsed, a program read, a
-spend walked or followed, or one request to `api::call`, from its first byte to
-its answer's last. A charge outside a reading is a bug, which a debug build
-stops at. Its own passes are the reader's: the lexical scan and
-the JSON it builds, the template's checks and derivation, the program's scan
-(its encoding, node depth and sharing) and type inference, the witness data read
-as the types give it, the walk, the leaves and control blocks compared, and the
-outputs a follow reads. The library's passes that follow are outside the bound:
-its decoding and type inference of each program, its sharing check, and its
-inference of each cost program. Every loop of the reader's own passes charges
-the reading by its trip count, to one of six terms, and each term's charge
-grows with one measure of the input, taken where the input enters:
+A hostile file or request must not hang or crash a program that reads it. The
+reader holds to that in four ways, each enforced in the code:
 
-| Term | Measure | Steps per unit, at most |
-|---|---|---|
-| Text | bytes of the file, of its values, and of every written type; bytes of a request | 48; 4 per request byte |
-| Program | bytes of program; programs; type variables, and the moves of each | 170 per byte, 12,800 per program, 48 per variable, 3 per move |
-| Witness | bits of witness data; nodes whose data is read | 8 per bit, 24 per node |
-| Walk | bits the walk reads; witness nodes reached and leaves of their written types | 16 per bit, 1,100 per item |
-| Leaves | leaves derived and compared; bytes of control block, script, data and value derived | 512 per leaf, 8 per byte |
-| Outputs | bytes of the outputs a follow reads | 2 |
-
-A type variable moves into a class at least twice its old one's size, so at
-most log2 of a program's variables times: 15 at the limit.
-`crates/sequentia-contracts/src/budget.rs` holds the bound as these terms and
-evaluates it at the limits: 29,622,272 steps of text and request, 28,632,064 of
-programs, 3,670,520 of witness data, 6,894,072 of walk, 7,213,056 of leaves and
-1,380,000 of outputs, 77,411,984 in all. The allowance is twice that, and the reader
-refuses a reading that reaches it. `tests/hostile.rs` checks every reading of
-every hostile vector term by term against the bound its own measures give, and
-pins each case's steps; `tests/descriptor3.rs` pins the steps of every other
-version 3 vector.
+- **Every way bytes enter is capped before anything parses them.** A
+  descriptor or vector file is read through one loader
+  (`descriptor::read_file`), which reads at most 512 KiB and one byte more and
+  refuses a larger file; `Descriptor::load`, sealing (`seal3::seal_file`) and
+  the `seqc descriptor` commands all read through it. A request to
+  `api::call` is at most 2 MiB, and the wasm module gives no memory for a
+  longer one. The limits above bound every part of what is read.
+- **A reading stops at its allowance.** A reading is one call that reads
+  input: a descriptor parsed, a program read, a spend walked or followed, or
+  one request to `api::call`, from its first byte to the last byte of its
+  answer or refusal. It counts steps, a step being one counted event (a trip
+  of a loop, a byte read, copied or compared), not a unit of time, and is
+  refused once its steps pass the allowance, a constant
+  (`budget::ALLOWANCE`, 154,823,968 steps). Every loop and recursion whose
+  count the input controls is charged before its work, and every public
+  function that works on input runs as a reading; a charge, or a level of
+  recursion, outside any reading is a bug, which a debug build stops at. A
+  refusal is built inside the reading, and quotes the input only cut short.
+- **No pass grows faster than the input without being charged for it.**
+  The parameters of a template are looked up through an index built once
+  per reading, each value an instance is derived with is decoded once, and
+  every map keyed by what the input chooses (a spend's bits, a type's root)
+  is ordered rather than hashed, so that chosen keys cannot collide.
+- **The passes that are not charged are at most linear in a capped size:**
+  copying or dropping a value the reading has already charged for reading;
+  writing the answer, which is then charged by its length; hashing a
+  template, a script or a leaf; classifying one leaf's readable form
+  (`readable_form`), sizing a spend's stack or spelling an address, each
+  linear in a template or a stack the limits cap; and each lookup in an
+  ordered map, at most the logarithm of a capped count of comparisons, each
+  over a key of capped length. Compiling a template's sources
+  (`Descriptor::validate`) is the compiler's work, outside the allowance as
+  the library's passes are.
 
 The vectors in `docs/descriptor-vectors/hostile.json` hold an input at each
-limit, one past it, and inputs built to make each term large. The most any
-case takes is 4,235,743 steps (a file of 144 KiB holding two programs of
-32 KiB). The reader's own passes take at most 80 ms natively and 119 ms in the
-wasm module under node, on any case. A step of them took at most 24 ns natively
-and 42 ns in wasm, so the bound's 77,411,984 steps are about 1.9 s natively and
-3.3 s in wasm. A request of 2 MiB is answered in 14 ms natively.
+limit, one past it, and inputs built to make each pass largest at the limits.
+On them the most steps any reading takes is 4,235,743 (a file of 144 KiB
+holding two programs of 32 KiB), and the longest reading, the library's passes
+included, takes 224 ms natively and 515 ms in the wasm module under node. `tests/hostile.rs` runs every case in a process of its own and
+pins its steps, as `tests/descriptor3.rs` pins the steps of every other
+version 3 vector. The Simplicity library's passes on a program (its decoding
+and type inference, its sharing check, and its inference of each cost
+program) run after the reader's own checks and are outside the allowance.
 
 A spend may merge witness nodes that its template keeps apart: every witness node
 has one commitment root, so the merged program keeps the template's root, and
@@ -750,15 +756,16 @@ equal roots already make the two programs alike.
 
 The reader returns every refusal as an error and never needs a second thread.
 Its JSON reader and its scan and type inference of a program use no
-recursion; its other passes over a tree, a written type or a value (reading the
-tree, counting a type's leaves, writing a structure, building the model,
-merging values) recurse under a depth gauge, at most as deep as the limits on
-the tree (32), a written type (64) and a program's types (512) allow;
-the library's recursion goes at most as deep as the node-depth and type-depth
-limits allow. A release build reads every hostile vector with 128 KiB of stack
-natively and with 256 KiB in the `wasm32-unknown-unknown` module; a debug build
-needs 512 KiB natively. CI runs every case in a release build on 256 KiB, natively
-and in the wasm module.
+recursion. Its passes over the tree (reading it, building the model, finding a
+leaf's sibling) recurse at most 32 levels, the tree's depth, which is checked
+as the tree is read; its passes over a written type or a value (counting a
+type's leaves, writing a structure, merging values) and over a program's types
+recurse under a depth gauge of 64 and 512 levels. The library's recursion goes
+at most as deep as the node-depth and type-depth limits allow. A release build
+reads every hostile vector with 144 KiB of stack natively and with 256 KiB in
+the `wasm32-unknown-unknown` module; a debug build needs 512 KiB natively, and
+more than 256 KiB in wasm. CI runs every case in a release build on 256 KiB,
+natively and in the wasm module.
 
 A leaf may name one declared witness at many witness nodes, and each is read
 under its written type: the written types of all the witness nodes a leaf names
@@ -828,31 +835,49 @@ A request names an `op` and holds the descriptor's text, and as the op needs, th
 instance's `params` and `slots` (names to hex), `hrp` (the bech32 prefix of the
 caller's network), a spend's `stack` (its items, hex) and a transaction's
 `outputs` (scripts, hex). A request is at most 2 MiB, and the whole call, from
-its first byte to the answer's last, is one reading under one allowance.
+its first byte to the last byte of its answer or refusal, is one reading under
+one allowance ([How a reading is kept short](#how-a-reading-is-kept-short)); the
+Simplicity library's passes are outside it.
 
-Every answer keeps two parts apart. `established` holds what the committed
-bytes establish: values derived from the template's scripts and programs, the
-instance's values and the spend, or checked against them. `claimed` holds the
-author's words, which nothing a person signs checks. A wallet shows the second
-part as the author's, never as the first. A refusal is
-`{"refused": "<why>"}`.
+Every answer is two typed parts. `established` holds only values the reader
+derived from the committed bytes (the template's scripts and programs, the
+instance's values, the spend) or checked against them; each is of a type whose
+constructors take what derived or checked it (`api::established`), and no text
+read from the file has a constructor into it. `claimed` holds the author's
+words, which nothing a person signs checks, and a wallet shows them as the
+author's. A refusal is `{"refused": "<why>"}`.
 
-| `op` | Field | Where it comes from | |
-|---|---|---|---|
-| all | `claimed.name`, `version`, `summary` | the template as written | claim |
-| all | `claimed.params`, `claimed.slots` | names, types, roles and labels as written; the types and roles are checked against every value an instance is derived with, the labels are not | claim |
-| all | `claimed.paths` | who takes each path, what it does, its leaf, its `select`, its `signer`, its `continues` | claim |
-| all | `claimed.chains` | the chains the author names | claim |
-| `read` | `established.template_hash` | SHA-256 of the template's canonical JSON | derived |
-| `read` | `established.leaves.<leaf>.form` | the leaf's script or program root, matched against the readable forms: the form an instance's leaf has when its values are in their roles' ranges | derived |
-| `derive` | `established.script_pubkey`, `output_key` | the taproot tree with the instance's values | derived |
-| `derive` | `established.leaves.<leaf>.form` | as for `read`, with the instance's values checked: a `lock-time-then-key` leaf whose lock is 0 or outside its role's range has no form | derived |
-| `derive` | `established.address` | the output key, in the prefix the request's `hrp` names: never one the file gives. A file that lists chains, none of that prefix, is refused | derived |
-| `walk` | `established.leaf` | the leaf whose root and control block the spend reveals, compared with the instance's | checked |
-| `walk` | `established.values` | each reached witness's value, read from the spend's bits under its type; named as the template names the witnesses | derived |
-| `follow` | `established.instance_at` | the output whose script is this template's derived with those slots, and the slots | checked |
-| `follow` | `established.unknown` | why no output, or more than one, carries such a script | derived |
-| `follow` | `claimed.next_state` | that this output carries the spent coin's next state: the path's `continues`, which the reader does not check against the program | claim |
+| `op` | Field | Where it comes from |
+|---|---|---|
+| `read` | `established.template_hash` | the template's hash, checked against the template as the file is read |
+| `read`, `derive` | `established.key_path` | `"none"` when the internal key is the NUMS point, which no one holds; otherwise `{"internal_key": "<hex>"}`: whoever holds that key can spend the output without any leaf |
+| `read` | `established.leaves[]` | each leaf by its place in the tree (`position`, left to right from 0), its `kind` (below), and for a Simplicity leaf its `program_root`, checked by decoding the program |
+| `derive` | `established.script_pubkey`, `output_key` | the taproot tree, derived with the instance's values |
+| `derive` | `established.address` | the output key in the prefix the request's `hrp` names, never one the file gives; a file that lists chains, none of that prefix, is refused; no `hrp`, no address |
+| `derive` | `established.leaves[]` | each leaf's `position`, its derived `leaf_hash`, and its `kind` with the instance's values |
+| `walk` | `established.leaf` | the spent leaf's `position` and `leaf_hash`, the leaf whose root and control block the spend reveals |
+| `walk` | `established.values[]` | each reached witness's `value`, read from the spend's bits under its type, by the witness's index among the leaf's declared witnesses (`witness`) |
+| `follow` | `established.instance_at` | the `output` whose script is this template's derived with the `slots` given, each by its index among the template's slots: checked, by deriving that script |
+| `follow` | `established.unknown` | `"no-output"` when no output carries the derived script, `"many-outputs"` when more than one does |
+| all | `claimed.name`, `version`, `summary`, `params`, `slots`, `paths`, `chains` | the template and chains as written: names, labels, the roles of values (a pubkey's and a sequence's value are checked against their role when an instance is derived), who takes each path and what it does |
+| all | `claimed.leaf_labels` | each leaf's name, by its place: a label |
+| `walk` | `claimed.witness_labels` | the spent leaf's declared witnesses' names, by index: labels |
+| `follow` | `claimed.next_state` | what the path's `continues` declares: that the found output carries the spent coin's next state, which the reader does not check against the program; or that the path declares none, or names a witness the spend did not reach |
+
+A follow whose spend does not walk, or whose next state does not derive, is
+refused. A leaf's `kind` is one of a closed list, what its script or program,
+and an instance's values, show it to be, whatever role the template gives a
+value:
+
+| `kind` | The leaf |
+|---|---|
+| `key-alone-tapscript` | `<K> OP_CHECKSIG`: a signature by the key |
+| `key-alone-simplicity` | the one-key program beside a data leaf whose only value is its key |
+| `lock-time-then-key` | `<T> OP_CHECKLOCKTIMEVERIFY OP_DROP <K> OP_CHECKSIG`; with an instance, `lock` is `{"height": T}` below 500,000,000 and `{"time": T}` at or above (BIP65) |
+| `relative-lock-then-key` | `<S> OP_CHECKSEQUENCEVERIFY OP_DROP <K> OP_CHECKSIG`; with an instance, `lock` is `{"blocks": n}` or, with the type flag (bit 22) set, `{"seconds": 512 n}`, `n` the low 16 bits (BIP68, BIP112) |
+| `key-without-lock` | one of the two lock forms whose value enforces no lock: a lock time of 0, or a sequence with the disable flag (bit 31) set or a delay of 0. The key alone spends it, at any time |
+| `data` | a data leaf: it commits to values and no one can spend it |
+| `unknown` | a script or program of no form the reader knows: it cannot say who may spend it, which may be anyone |
 
 A program in another language reaches the reader in one of two ways:
 

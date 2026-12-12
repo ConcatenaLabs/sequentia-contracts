@@ -109,8 +109,9 @@ checks its root, its witness nodes' names and types and its cost bound, and read
 which value selects each way to spend, which witness is the wallet's signature,
 each tapscript leaf's stack, and where a next state is. The Rust crate reads it:
 it derives its addresses as version 2's, classifies each leaf's readable form,
-computes a spend's annex, and reads and follows spent states; programs in other
-languages reach it through `seqc descriptor call` or its wasm module. The templates the wallets
+computes a spend's annex, and reads and follows spent states. Programs in other
+languages reach its reading, derivation, walk and follow through
+`seqc descriptor call` or its wasm module. The templates the wallets
 carry are re-sealed as version 3 at their version 2 addresses
 (`templates/<t>/descriptor.v3.json`), and
 [`docs/outside-builders.md`](docs/outside-builders.md) is how a builder outside

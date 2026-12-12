@@ -63,13 +63,19 @@ obvious from the code. Node and consensus conventions live in the
   `mirrors/fixtures/lexical.json` or `mirrors/fixtures/refusals.json` that names
   the reason; every reader's tests run every case. A rule in one reader alone
   lets two readers take one file for two templates.
-- **The work bound is derived from the code.** `src/budget.rs` holds one term
-  per charge site's kind, each constant taken from what its sites charge, and
-  the allowance is twice the bound at the stated limits. It covers the reader's
-  own passes; the library's passes (`budget::library`) are outside it. A new loop charges its
-  trip count to a term whose constant covers it, a new limit goes into
-  `limits()`, and `tests/hostile.rs` checks every reading against its own
-  measures' bound.
+- **A reading stops at its allowance.** Every loop and recursion whose count
+  the input controls charges before its work; every public function that works
+  on input runs as a reading (a debug build stops at a charge or a level of
+  recursion outside one); a refusal is built inside the reading and quotes the
+  input only through `brief`; every file enters through `descriptor::read_file`.
+  A map keyed by what the input chooses is ordered, not hashed. The estimate of
+  each pass's steps in `src/budget.rs` chose the allowance and is not a claim
+  of the specification; the library's passes (`budget::library`) are outside
+  the allowance.
+- **What an answer establishes is typed.** A value under `established` in
+  `api::call` has a type from `api::established`, built from what derived or
+  checked it; file text goes under `claimed`. A new field gets a type there and
+  a line in the schema tests of `tests/api.rs`.
 
 ## Working in this repository
 

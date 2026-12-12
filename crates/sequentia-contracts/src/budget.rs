@@ -7,11 +7,11 @@
 //! a bit read, a byte hexed, hashed, copied or compared, a type node visited,
 //! a value node read or skipped, a JSON element checked. A charge that passes
 //! the allowance is a refusal, returned as a value like every other refusal.
-//! [`bound_terms`] is the work bound of a reading's own passes, by term, for
-//! its measures, and the allowance is twice that bound at the stated limits
-//! (`docs/descriptor.md`, Limits). The library's passes on a program (its
-//! decoding and inference, its sharing check, and its inference of the cost
-//! program) run in [`library`] and are outside the bound.
+//! [`bound_terms`] is an estimate of a reading's own steps, by term, for its
+//! measures, which chose the allowance: twice the estimate at the stated
+//! limits (`docs/descriptor.md`, Limits). The library's passes on a program
+//! (its decoding and inference, its sharing check, and its inference of the
+//! cost program) run in [`library`] and are outside the allowance.
 //!
 //! A depth gauge rides with it: each recursive call of a walk over a written
 //! type or a program's type enters it, and a walk nested deeper than the
@@ -203,8 +203,9 @@ pub const fn vars_per_program() -> u64 {
     }
 }
 
-/// The work bound of a reading, by term: what each term may take for the
-/// given measures. A union moves a variable only into a class at least twice
+/// An estimate of a reading's steps, by term, for the given measures: what
+/// chose the allowance's size. It is not a claim the specification makes;
+/// the tests check it on every vector. A union moves a variable only into a class at least twice
 /// its old one's size, so at most log2 of a program's variables times.
 #[must_use]
 pub const fn bound_terms(m: &Measures) -> [u64; TERMS] {
@@ -282,7 +283,7 @@ pub const fn limits() -> Measures {
     }
 }
 
-/// The steps one reading may take: twice the work bound at the stated limits.
+/// The steps one reading may take: twice the estimate at the stated limits.
 pub const ALLOWANCE: u64 = bound(&limits()).saturating_mul(2);
 
 /// The most levels of a recursive walk over a written type.
