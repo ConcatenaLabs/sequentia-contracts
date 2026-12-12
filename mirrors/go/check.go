@@ -972,9 +972,6 @@ func ParseDescriptor(raw []byte) (Descriptor, error) {
 	if err != nil {
 		return d, err
 	}
-	if err := checkNumbers(v, "descriptor"); err != nil {
-		return d, err
-	}
 	top, ok := v.(map[string]any)
 	if !ok {
 		return d, errors.New("descriptor is not an object")
@@ -990,6 +987,10 @@ func ParseDescriptor(raw []byte) (Descriptor, error) {
 		return d, errors.New("descriptor version 3 is read by the Rust reader alone (seqc, or its wasm module), not by this reader")
 	default:
 		return d, fmt.Errorf("descriptor version %s is not 1 or 2", brief(fmt.Sprint(top["descriptor"]), 64))
+	}
+	// The version first, then every number.
+	if err := checkNumbers(v, "descriptor"); err != nil {
+		return d, err
 	}
 	if err := checkShape(v, descriptorShape(shape), "descriptor"); err != nil {
 		return d, err

@@ -188,6 +188,7 @@ function leavesOf(node, depth = 0) {
 // order the data leaf "params", and every path but the key path a spend of
 // the program.
 export function model(d) {
+  versionOf(d);
   const t = d.template;
   const keyPath = own(t, 'key_path') ? t.key_path : null;
   if (d.descriptor === 1) {
@@ -336,11 +337,17 @@ export function checkModel(m) {
 // other than an integer in [0, 2^53), text that is not printable ASCII in its
 // template, a template hash that does not match, or a tree, parameter, slot or
 // path that breaks a rule of the specification.
-export function checkDescriptor(d) {
-  checkNumbers(d, 'descriptor');
+// A descriptor's version, 1 or 2: first, before anything else is read.
+function versionOf(d) {
   const version = isObject(d) ? d.descriptor : undefined;
   if (version === 3) throw new Error('descriptor version 3 is read by the Rust reader alone (seqc, or its wasm module), not by this reader');
   if (version !== 1 && version !== 2) throw new Error(`descriptor version ${brief(String(version))} is not 1 or 2`);
+  return version;
+}
+
+export function checkDescriptor(d) {
+  const version = versionOf(d);
+  checkNumbers(d, 'descriptor');
   checkShape(d, descriptorShape(version === 1 ? TEMPLATE_V1 : TEMPLATE_V2), 'descriptor');
   const t = d.template;
   checkAscii(t, 'template');

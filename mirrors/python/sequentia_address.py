@@ -190,11 +190,23 @@ def _leaves(node, depth=0):
     return [(node, depth)]
 
 
+def _version(d):
+    """A descriptor's version, 1 or 2; first, before anything else is read."""
+    version = d.get("descriptor") if isinstance(d, dict) else None
+    if type(version) is not int or version not in (1, 2):
+        if version == 3:
+            raise ValueError("descriptor version 3 is read by the Rust reader alone (seqc, or its wasm module), "
+                             "not by this reader")
+        raise ValueError("descriptor version %s is not 1 or 2" % brief(repr(version)))
+    return version
+
+
 def model(d):
     """The tree a descriptor of either version describes. A version 1 template
     is branch(program, params): its program the leaf "program", its parameters
     in order the data leaf "params", and every path but the key path a spend
     of the program."""
+    _version(d)
     t = d["template"]
     if d["descriptor"] == 1:
         prog = dict(t["program"], max_cost_wu=0)
@@ -358,13 +370,9 @@ def check_descriptor(descriptor):
     other than an integer in [0, 2^53), text that is not printable ASCII in its
     template, a template hash that does not match, or a tree, parameter, slot or
     path that breaks a rule of the specification."""
+    _version(descriptor)
     _integers(descriptor, "descriptor")
-    version = descriptor.get("descriptor") if isinstance(descriptor, dict) else None
-    if type(version) is not int or version not in (1, 2):
-        if version == 3:
-            raise ValueError("descriptor version 3 is read by the Rust reader alone (seqc, or its wasm module), "
-                             "not by this reader")
-        raise ValueError("descriptor version %s is not 1 or 2" % brief(repr(version)))
+    version = descriptor["descriptor"]
     _check(descriptor, _descriptor_shape(_TEMPLATE_V1 if version == 1 else _TEMPLATE_V2), "descriptor")
     t = descriptor["template"]
     _ascii(t, "template")

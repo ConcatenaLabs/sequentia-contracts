@@ -184,6 +184,14 @@ class Lexical(unittest.TestCase):
             sa.loads(text)
         self.assertIn(RUST_READER, str(e.exception))
 
+    def test_model_takes_versions_1_and_2_only(self):
+        # A version 3 object handed to model() directly, not through loads().
+        d = {"descriptor": 3, "template": {"internal_key": "00" * 32, "params": [], "slots": [], "budget": {},
+                                           "tree": {"leaf": "d", "data": []}, "paths": []}}
+        with self.assertRaises(ValueError) as e:
+            sa.model(d)
+        self.assertIn(RUST_READER, str(e.exception))
+
 
 def one_key():
     return json.loads(read(os.path.join(ROOT, "templates", "one_key", "descriptor.json")))

@@ -175,6 +175,12 @@ test('a version 3 file names the Rust reader', () => {
   assert.throws(() => parseDescriptor(read(join(root, 'templates', 'one_key', 'descriptor.v3.json'))), new RegExp(RUST_READER));
 });
 
+test('model takes versions 1 and 2 only', () => {
+  // A version 3 object handed to model() directly, not through parseDescriptor().
+  const d = { descriptor: 3, template: { internal_key: '00'.repeat(32), params: [], slots: [], budget: {}, tree: { leaf: 'd', data: [] }, paths: [] } };
+  assert.throws(() => model(d), new RegExp(RUST_READER));
+});
+
 const X_OF_G = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
 const oneKey = () => JSON.parse(read(join(root, 'templates', 'one_key', 'descriptor.json')));
 const resealed = (edit) => {
