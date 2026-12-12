@@ -401,6 +401,20 @@ pub const MAX_FILE_BYTES_ANY: usize = 512 * 1024;
 /// The most levels of arrays and objects a descriptor or vector file nests.
 pub const MAX_JSON_DEPTH: usize = 300;
 
+/// At most eight names, each cut to 32 characters, and how many more, for a
+/// message.
+#[must_use]
+pub fn names_brief<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let mut all = names.into_iter();
+    let shown: Vec<String> = all.by_ref().take(8).map(|n| brief(n, 32)).collect();
+    let more = all.count();
+    if more == 0 {
+        format!("{shown:?}")
+    } else {
+        format!("{shown:?} and {more} more")
+    }
+}
+
 /// At most `n` characters of `s`, for a message.
 #[must_use]
 pub fn brief(s: &str, n: usize) -> String {
@@ -463,7 +477,7 @@ pub fn parse_json_bytes(data: &[u8]) -> Result<Value, String> {
 /// # Errors
 /// The first rule the bytes break.
 pub(crate) fn parse_request_json(data: &[u8]) -> Result<Value, String> {
-    crate::budget::measure(|m| m.request = m.request.saturating_add(data.len() as u64));
+    // Measured by the caller, `api::call`, as the reading begins.
     json_bytes(data)
 }
 
@@ -714,22 +728,45 @@ impl JsonReader<'_> {
     }
 }
 
-/// A descriptor file read from disk as its bytes, under the one size rule
-/// and lexical rule every way in shares ([`parse_descriptor_json`]): at most
-/// one byte past the limit is read.
-fn read_descriptor_file(path: &Path) -> Result<Value, String> {
+/// Reads a descriptor or vector file from disk: the one way such a file
+/// enters the reader. At most [`MAX_FILE_BYTES_ANY`] bytes and one more are
+/// read, and a file past the limit is refused before anything parses it.
+///
+/// # Errors
+/// When the file cannot be read, or holds more than the limit.
+pub fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take((MAX_FILE_BYTES_ANY as u64).saturating_add(1)).read_to_end(&mut bytes))
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() > MAX_FILE_BYTES_ANY {
+        return Err(format!(
+            "{}: the file holds more than the limit of {MAX_FILE_BYTES_ANY} bytes",
+            path.display()
+        ));
+    }
+    Ok(bytes)
+}
+
+/// [`read_file`], as text.
+///
+/// # Errors
+/// [`read_file`]'s, or when the file is not UTF-8.
+pub fn read_file_text(path: &Path) -> Result<String, String> {
+    String::from_utf8(read_file(path)?).map_err(|_| format!("{}: the file is not UTF-8", path.display()))
+}
+
+/// A descriptor file read from disk ([`read_file`]) under the lexical rule.
+fn read_descriptor_file(path: &Path) -> Result<Value, String> {
+    let bytes = read_file(path)?;
     let value = parse_descriptor_json(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     check_integers(&value, &path.display().to_string())?;
     Ok(value)
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = read_file_text(path)?;
     let value = parse_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     check_integers(&value, &path.display().to_string())?;
     Ok(value)
@@ -829,6 +866,9 @@ pub struct Derived {
 
 /// A model's parameters and slots by name.
 type Index<'a> = BTreeMap<&'a str, &'a Param>;
+
+/// Each given value of a parameter or slot, decoded and checked once.
+type Decoded = BTreeMap<String, Vec<u8>>;
 
 /// What a descriptor of either version says about its output: the version 2
 /// model, into which a version 1 template is read as `branch(program, params)`.
@@ -1229,16 +1269,31 @@ impl Model {
         Ok(index)
     }
 
-    fn bytes_of(&self, index: &Index<'_>, name: &str, values: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+    /// Each given value of a parameter or slot, decoded once and checked
+    /// against its width and role: a reference to it is then a lookup.
+    fn decode(&self, index: &Index<'_>, values: &BTreeMap<String, String>) -> Result<Decoded, String> {
+        let mut out = BTreeMap::new();
+        for (name, value) in values {
+            crate::budget::charge(1)?;
+            let Some(p) = index.get(name.as_str()).copied() else { continue };
+            let width = type_width(&p.ty).ok_or_else(|| format!("type {}", brief(&p.ty, 32)))?;
+            let bytes = unhex_exact(value, width).map_err(|e| format!("{}: {e}", brief(name, 64)))?;
+            check_role_value(&p.role, &bytes).map_err(|e| format!("{}: {e}", brief(name, 64)))?;
+            out.insert(name.clone(), bytes);
+        }
+        Ok(out)
+    }
+
+    fn bytes_of(&self, index: &Index<'_>, decoded: &Decoded, name: &str) -> Result<Vec<u8>, String> {
         crate::budget::charge(1)?;
-        let p = index.get(name).copied().ok_or_else(|| format!("{name} is unknown"))?;
-        let width = type_width(&p.ty).ok_or_else(|| format!("type {}", p.ty))?;
-        let value = values
-            .get(name)
-            .ok_or_else(|| format!("{name} is missing"))?;
-        let bytes = unhex_exact(value, width).map_err(|e| format!("{name}: {e}"))?;
-        check_role_value(&p.role, &bytes).map_err(|e| format!("{name}: {e}"))?;
-        Ok(bytes)
+        match decoded.get(name) {
+            Some(b) => {
+                crate::budget::charge_len(b.len())?;
+                Ok(b.clone())
+            }
+            None if index.contains_key(name) => Err(format!("{} is missing", brief(name, 64))),
+            None => Err(format!("{} is unknown", brief(name, 64))),
+        }
     }
 
     /// The script of a tapscript leaf with its parameters in place.
@@ -1251,16 +1306,13 @@ impl Model {
         values: &BTreeMap<String, String>,
     ) -> Result<Vec<u8>, String> {
         crate::budget::utility(|| {
-            self.script_in(&self.index()?, items, values)
+            let index = self.index()?;
+            let decoded = self.decode(&index, values)?;
+            self.script_in(&index, &decoded, items)
         })
     }
 
-    fn script_in(
-        &self,
-        index: &Index<'_>,
-        items: &[ScriptItem],
-        values: &BTreeMap<String, String>,
-    ) -> Result<Vec<u8>, String> {
+    fn script_in(&self, index: &Index<'_>, decoded: &Decoded, items: &[ScriptItem]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
         for item in items {
             crate::budget::charge(1)?;
@@ -1270,12 +1322,12 @@ impl Model {
                     out.extend_from_slice(b);
                 }
                 ScriptItem::Push(p) => {
-                    let b = self.bytes_of(index, p, values)?;
+                    let b = self.bytes_of(index, decoded, p)?;
                     out.push(u8::try_from(b.len()).map_err(|e| e.to_string())?);
                     out.extend(b);
                 }
                 ScriptItem::Num(p) => {
-                    let b = self.bytes_of(index, p, values)?;
+                    let b = self.bytes_of(index, decoded, p)?;
                     let v = b.iter().fold(0u64, |acc, x| (acc << 8) | u64::from(*x));
                     out.extend(script_num(v));
                 }
@@ -1294,19 +1346,16 @@ impl Model {
         values: &BTreeMap<String, String>,
     ) -> Result<Vec<u8>, String> {
         crate::budget::utility(|| {
-            self.data_in(&self.index()?, names, values)
+            let index = self.index()?;
+            let decoded = self.decode(&index, values)?;
+            self.data_in(&index, &decoded, names)
         })
     }
 
-    fn data_in(
-        &self,
-        index: &Index<'_>,
-        names: &[String],
-        values: &BTreeMap<String, String>,
-    ) -> Result<Vec<u8>, String> {
+    fn data_in(&self, index: &Index<'_>, decoded: &Decoded, names: &[String]) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
         for n in names {
-            out.extend(self.bytes_of(index, n, values)?);
+            out.extend(self.bytes_of(index, decoded, n)?);
         }
         Ok(out)
     }
@@ -1340,19 +1389,26 @@ impl Model {
             let got: BTreeSet<&str> = params.keys().map(String::as_str).collect();
             if want != got {
                 return Err(format!(
-                    "parameters given {got:?}, the template has {want:?}"
+                    "parameters given {}, the template has {}",
+                    names_brief(got.iter().copied()),
+                    names_brief(want.iter().copied())
                 ));
             }
             let want: BTreeSet<&str> = self.slots.iter().map(|p| p.name.as_str()).collect();
             let got: BTreeSet<&str> = slots.keys().map(String::as_str).collect();
             if want != got {
-                return Err(format!("slots given {got:?}, the template has {want:?}"));
+                return Err(format!(
+                    "slots given {}, the template has {}",
+                    names_brief(got.iter().copied()),
+                    names_brief(want.iter().copied())
+                ));
             }
             // The values are copied once: charged by their bytes.
             crate::budget::charge_len(given)?;
             let mut values = params.clone();
             values.extend(slots.iter().map(|(k, v)| (k.clone(), v.clone())));
             let index = self.index()?;
+            let decoded = self.decode(&index, &values)?;
 
             let internal = XOnlyPublicKey::from_slice(&unhex_exact(&self.internal_key, 32)?)
                 .map_err(|e| format!("internal_key: {e}"))?;
@@ -1368,7 +1424,7 @@ impl Model {
                         name,
                         values: names,
                     } => {
-                        let bytes = self.data_in(&index, names, &values)?;
+                        let bytes = self.data_in(&index, &decoded, names)?;
                         crate::budget::charge_len(bytes.len().saturating_mul(2))?;
                         crate::budget::measure(|m| m.control_bytes = m.control_bytes.saturating_add(bytes.len() as u64));
                         let h = tapdata_hash(&bytes);
@@ -1395,7 +1451,7 @@ impl Model {
                     Node::Tapscript { name, items } => {
                         let version =
                             LeafVersion::from_u8(LEAF_VERSION_TAPSCRIPT).map_err(|e| e.to_string())?;
-                        let script = Script::from(self.script_in(&index, items, &values)?);
+                        let script = Script::from(self.script_in(&index, &decoded, items)?);
                         crate::budget::charge_len(script.len())?;
                         builder = builder
                             .add_leaf_with_ver(depth, script.clone(), version)

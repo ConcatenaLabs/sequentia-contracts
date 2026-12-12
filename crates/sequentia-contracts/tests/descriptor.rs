@@ -560,3 +560,72 @@ fn loading_a_file_takes_the_same_size_rule_as_parsing_it() {
         assert!(r.as_ref().unwrap_err().contains("more than the limit of 524288"), "{r:?}");
     }
 }
+
+/// Every way a file enters goes through one capped loader: an endless file
+/// is refused after the limit's bytes, by `Descriptor::load`, by sealing and
+/// by the loader itself, rather than read to its end.
+#[test]
+fn an_endless_file_is_refused_at_the_limit_by_every_loader() {
+    let zero = Path::new("/dev/zero");
+    if !zero.exists() {
+        return;
+    }
+    let limit = "more than the limit of 524288";
+    assert!(Descriptor::load(zero).map(|_| ()).unwrap_err().contains(limit));
+    assert!(sequentia_contracts::seal3::seal_file(zero).unwrap_err().contains(limit));
+    assert!(sequentia_contracts::descriptor::read_file(zero).unwrap_err().contains(limit));
+}
+
+/// Sealing reads a descriptor file under the same size rule as reading it.
+#[test]
+fn sealing_a_file_past_the_limit_is_refused() {
+    let dir = std::env::temp_dir().join(format!("seal-limit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("descriptor.v3.json");
+    std::fs::write(&path, format!("{{\"pad\":\"{}\"}}", "a".repeat(600 * 1024))).unwrap();
+    let r = sequentia_contracts::seal3::seal_file(&path);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    assert!(r.unwrap_err().contains("more than the limit of 524288"));
+}
+
+/// A model's script and data, asked for outside any reading, run as
+/// readings of their own (a debug build stops at a charge outside one).
+#[test]
+fn a_models_script_and_data_are_readings_of_their_own() {
+    let d = Descriptor::load(&root().join("templates/one_key_exit/descriptor.json")).unwrap();
+    let m = d.model().unwrap();
+    let v = read_fixture(&std::fs::read_to_string(root().join("templates/one_key_exit/vectors.json")).unwrap());
+    let a = &v["addresses"][0];
+    let values: BTreeMap<String, String> = a["params"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+        .collect();
+    let mut found = (false, false);
+    fn visit(n: &Node, out: &mut Vec<Node>) {
+        if let Node::Branch(a, b) = n {
+            visit(a, out);
+            visit(b, out);
+        } else {
+            out.push(n.clone());
+        }
+    }
+    let mut leaves = Vec::new();
+    visit(&m.tree, &mut leaves);
+    for n in &leaves {
+        match n {
+            Node::Tapscript { items, .. } => {
+                assert!(!m.script(items, &values).unwrap().is_empty());
+                found.0 = true;
+            }
+            Node::Data { values: names, .. } => {
+                assert!(!m.data(names, &values).unwrap().is_empty());
+                found.1 = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(found.0 || found.1, "the template has a script or a data leaf");
+}

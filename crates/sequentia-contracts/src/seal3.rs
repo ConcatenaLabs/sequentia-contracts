@@ -17,7 +17,7 @@ use simplicityhl::simplicity::node::Inner;
 use simplicityhl::simplicity::{BitIter, BitWriter, CommitNode};
 use simplicityhl::{Arguments, UnstableFeatures};
 
-use crate::descriptor::{parse_json, template_hash};
+use crate::descriptor::template_hash;
 use crate::descriptor3::{base64_encode, milli_to_wu, read_program};
 use crate::{hex, COMPILER_VERSION};
 
@@ -228,8 +228,8 @@ pub fn seal_value(
 /// When the file or a source cannot be read, or a source does not compile.
 pub fn seal_file(path: &Path) -> Result<String, String> {
     let dir = path.parent().unwrap_or(Path::new("."));
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut d = parse_json(&text)?;
+    let text = crate::descriptor::read_file_text(path)?;
+    let mut d = crate::descriptor::parse_descriptor_json(text.as_bytes())?;
     seal_value(&mut d, &mut |source| {
         let p = dir.join(source);
         let raw = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;

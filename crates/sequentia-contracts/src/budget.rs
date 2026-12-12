@@ -349,6 +349,13 @@ thread_local! {
     static FINISHED: RefCell<Vec<Finished>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Adds readings finished on another thread to this thread's log, for a
+/// test that runs a reading on a thread of its own.
+#[doc(hidden)]
+pub fn extend_finished(readings: Vec<Finished>) {
+    FINISHED.with(|l| l.borrow_mut().extend(readings));
+}
+
 /// The readings this thread has finished since the log was last emptied,
 /// without emptying it, for the tests.
 #[doc(hidden)]
@@ -543,7 +550,12 @@ impl Deeper {
                     None
                 }
             }
-            None => None,
+            None => {
+                // A level outside any reading is recursion the gauge would
+                // not see.
+                debug_assert!(false, "a level entered outside a reading");
+                None
+            }
         });
         match past {
             Some(limit) => Err(format!(
@@ -596,4 +608,34 @@ pub(crate) fn library<T>(f: impl FnOnce() -> T) -> T {
     let took = clock().saturating_sub(started);
     measure(|m| m.library_nanos = m.library_nanos.saturating_add(took));
     out
+}
+
+#[cfg(test)]
+// A test may unwrap: a panic is its failure.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::arithmetic_side_effects)]
+mod tests {
+    use super::{bound, charge, limits, reading, Deeper, ALLOWANCE};
+
+    #[test]
+    #[should_panic(expected = "outside a reading")]
+    fn a_charge_outside_a_reading_stops_a_debug_build() {
+        let _ = charge(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "outside a reading")]
+    fn a_level_outside_a_reading_stops_a_debug_build() {
+        let _ = Deeper::written();
+    }
+
+    #[test]
+    fn the_allowance_is_twice_the_bound_at_the_limits() {
+        assert_eq!(ALLOWANCE, bound(&limits()) * 2);
+        // And a reading refuses past it.
+        let r = reading(|| {
+            charge(ALLOWANCE)?;
+            charge(1)
+        });
+        assert!(r.unwrap_err().contains("over the limit of"));
+    }
 }

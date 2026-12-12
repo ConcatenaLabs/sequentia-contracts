@@ -448,7 +448,7 @@ fn seal_tree(node: &mut Value, dir: &std::path::Path) -> Result<(), String> {
 }
 
 fn vectors_version(path: &std::path::Path) -> Result<u64, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = sequentia_contracts::descriptor::read_file_text(path)?;
     let v = sequentia_contracts::descriptor::parse_json(&text)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     v["vectors"]
@@ -569,7 +569,7 @@ fn descriptor_v3(cmd: &str, dpath: &std::path::Path) -> Result<String, String> {
     use sequentia_contracts::seal3;
     let dir = dpath.parent().unwrap_or(std::path::Path::new("."));
     let vpath = dir.join("vectors.v3.json");
-    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    let read = |p: &std::path::Path| sequentia_contracts::descriptor::read_file_text(p);
     match cmd {
         "seal" => {
             let sealed = seal3::seal_file(dpath)?;

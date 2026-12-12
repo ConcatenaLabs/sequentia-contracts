@@ -16,7 +16,7 @@
 // A refusal is a value on every path: nothing here may panic on an input.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unreachable, clippy::todo, clippy::unimplemented, clippy::arithmetic_side_effects)]
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use simplicityhl::simplicity::jet::{Elements, Jet};
@@ -363,7 +363,7 @@ impl Types {
         self.new_var(Bound::Free)
     }
     /// A final type (a jet's), as variables, each distinct part once.
-    fn of_final(&mut self, f: &Arc<Final>, memo: &mut HashMap<[u8; 32], usize>) -> Result<usize, String> {
+    fn of_final(&mut self, f: &Arc<Final>, memo: &mut BTreeMap<[u8; 32], usize>) -> Result<usize, String> {
         let key = |x: &Final| -> [u8; 32] { x.tmr().to_byte_array() };
         let mut stack: Vec<(Arc<Final>, bool)> = vec![(Arc::clone(f), false)];
         while let Some((x, ready)) = stack.pop() {
@@ -416,7 +416,7 @@ pub(crate) fn infer(nodes: &[Scanned]) -> Result<Inferred, String> {
     let before = crate::budget::steps_taken();
     let mut ty = Types { rep: Vec::new(), members: Vec::new(), bound: Vec::new() };
     let mut arrows: Vec<(usize, usize)> = Vec::with_capacity(nodes.len());
-    let mut jets: HashMap<[u8; 32], usize> = HashMap::new();
+    let mut jets: BTreeMap<[u8; 32], usize> = BTreeMap::new();
     let at = |arrows: &Vec<(usize, usize)>, i: usize| -> Result<(usize, usize), String> {
         arrows.get(i).copied().ok_or_else(|| "the program does not decode: a node refers past the start".to_string())
     };
@@ -618,5 +618,19 @@ mod tests {
         })
         .unwrap();
         assert!(steps.0.is_err() && steps.1 < 4 * MAX_TYPE_VARS, "{steps:?}");
+    }
+
+    /// The limit is the reading's, over all its programs: two programs each
+    /// under it, together over it, are refused at the second.
+    #[test]
+    fn the_type_variable_limit_counts_every_program_of_a_reading() {
+        let half = usize::try_from(MAX_TYPE_VARS / 2).unwrap();
+        let one = nodes(1, half / 2 + 1);
+        let r = crate::budget::reading(|| {
+            infer(&one)?;
+            infer(&one).map(|_| ())
+        });
+        assert!(r.unwrap_err().contains("type variables, over the limit"));
+        assert!(vars(&one).is_ok(), "each program alone is under the limit");
     }
 }
