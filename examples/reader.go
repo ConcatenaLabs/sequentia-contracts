@@ -66,8 +66,10 @@ func main() {
 	}
 	load("templates/one_key/vectors.v3.json", &vectors)
 	v := vectors.Addresses[0]
-	derived := call(map[string]any{"op": "derive", "descriptor": string(text), "params": v["params"], "slots": v["slots"]})
-	fmt.Println("derive:", derived["addresses"], verdict(derived["script_pubkey"] == v["script_pubkey"]))
+	// The address takes the prefix of the caller's network, here the testnet's.
+	derived := call(map[string]any{"op": "derive", "descriptor": string(text), "params": v["params"], "slots": v["slots"], "hrp": "tb"})
+	established := derived["established"].(map[string]any)
+	fmt.Println("derive:", established["address"], verdict(established["script_pubkey"] == v["script_pubkey"]))
 
 	var walks struct {
 		Descriptors []struct {
@@ -85,5 +87,5 @@ func main() {
 	}
 	read := call(map[string]any{"op": "walk", "descriptor": string(descriptor), "params": c["params"],
 		"slots": c["slots"], "stack": c["stack"]})
-	fmt.Println("walk:", read, verdict(reflect.DeepEqual(read, c["reads"])))
+	fmt.Println("walk:", read["established"], verdict(reflect.DeepEqual(read["established"], c["reads"])))
 }

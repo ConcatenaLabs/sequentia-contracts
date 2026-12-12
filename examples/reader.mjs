@@ -24,6 +24,7 @@ const { memory, alloc, call: answer, release } = new WebAssembly.Instance(module
 function call(request) {
   const text = Buffer.from(JSON.stringify(request));
   const ptr = alloc(text.length);
+  if (ptr === 0) throw new Error('the request is longer than the reader takes');
   new Uint8Array(memory.buffer, ptr, text.length).set(text);
   const at = answer(ptr, text.length);
   const len = new DataView(memory.buffer).getUint32(at, true);
@@ -36,10 +37,11 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const text = read('templates/one_key/descriptor.v3.json');
 console.log('read:', JSON.stringify(call({ op: 'read', descriptor: text })));
 const v = JSON.parse(read('templates/one_key/vectors.v3.json')).addresses[0];
-const derived = call({ op: 'derive', descriptor: text, params: v.params, slots: v.slots });
-console.log('derive:', JSON.stringify(derived.addresses), derived.script_pubkey === v.script_pubkey ? 'agrees' : 'DIFFERS');
+// The address takes the prefix of the caller's network, here the testnet's.
+const derived = call({ op: 'derive', descriptor: text, params: v.params, slots: v.slots, hrp: 'tb' }).established;
+console.log('derive:', derived.address, derived.script_pubkey === v.script_pubkey ? 'agrees' : 'DIFFERS');
 const walks = JSON.parse(read('docs/descriptor-vectors/walk.json'));
 const c = walks.cases[0];
 const d = walks.descriptors.find((x) => x.descriptor.template.name === c.descriptor).descriptor;
 const got = call({ op: 'walk', descriptor: JSON.stringify(d), params: c.params, slots: c.slots, stack: c.stack });
-console.log('walk:', JSON.stringify(got), isDeepStrictEqual(got, c.reads) ? 'agrees' : 'DIFFERS');
+console.log('walk:', JSON.stringify(got.established), isDeepStrictEqual(got.established, c.reads) ? 'agrees' : 'DIFFERS');

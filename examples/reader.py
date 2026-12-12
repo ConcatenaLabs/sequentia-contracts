@@ -26,12 +26,14 @@ def call(request):
 text = open(os.path.join(ROOT, "templates", "one_key", "descriptor.v3.json")).read()
 print("read:", call({"op": "read", "descriptor": text}))
 vector = json.load(open(os.path.join(ROOT, "templates", "one_key", "vectors.v3.json")))["addresses"][0]
-derived = call({"op": "derive", "descriptor": text, "params": vector["params"], "slots": vector["slots"]})
-print("derive:", derived["addresses"], "agrees" if derived["script_pubkey"] == vector["script_pubkey"] else "DIFFERS")
+# The address takes the prefix of the caller's network, here the testnet's.
+derived = call({"op": "derive", "descriptor": text, "params": vector["params"], "slots": vector["slots"], "hrp": "tb"})
+established = derived["established"]
+print("derive:", established["address"], "agrees" if established["script_pubkey"] == vector["script_pubkey"] else "DIFFERS")
 
 walks = json.load(open(os.path.join(ROOT, "docs", "descriptor-vectors", "walk.json")))
 case = walks["cases"][0]
 descriptor = next(d["descriptor"] for d in walks["descriptors"] if d["descriptor"]["template"]["name"] == case["descriptor"])
 read = call({"op": "walk", "descriptor": json.dumps(descriptor), "params": case["params"], "slots": case["slots"],
              "stack": case["stack"]})
-print("walk:", read, "agrees" if read == case["reads"] else "DIFFERS")
+print("walk:", read["established"], "agrees" if read["established"] == case["reads"] else "DIFFERS")
