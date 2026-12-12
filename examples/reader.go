@@ -90,16 +90,16 @@ func main() {
 	// What the spend established, put back under the names the template
 	// gives its leaves and witnesses (labels: the claimed part of the answer).
 	claimed := read["claimed"].(map[string]any)
-	established := read["established"].(map[string]any)
+	walked := read["established"].(map[string]any)
 	leafLabels := claimed["leaf_labels"].([]any)
 	witnessLabels := claimed["witness_labels"].([]any)
 	values := map[string]any{}
-	for _, v := range established["values"].([]any) {
+	for _, v := range walked["values"].([]any) {
 		w := v.(map[string]any)
 		values[witnessLabels[int(w["witness"].(float64))].(string)] = w["value"]
 	}
 	named := map[string]any{
-		"leaf":   leafLabels[int(established["leaf"].(map[string]any)["position"].(float64))],
+		"leaf":   leafLabels[int(walked["leaf"].(map[string]any)["position"].(float64))],
 		"values": values,
 	}
 	fmt.Println("walk:", named, verdict(reflect.DeepEqual(named, c["reads"])))
