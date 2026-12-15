@@ -159,11 +159,26 @@ sources it names, and `vectors.json`. A template that is also written as version
 | `descriptor` | `2`, `1` for the layout below, or `3` ([Version 3](#version-3)) |
 | `template` | The template. Immutable: any change is a new template |
 | `template_hash` | SHA-256 of the template's canonical JSON, hex. The template's identity |
-| `chains` | The chains an instance is addressed on: a name, the genesis hash (`null` for a local chain), the bech32 prefix |
+| `chains` | The chains an instance is addressed on: each a `name`, a `genesis` and a `bech32_hrp`, and no other field (below) |
 | `measured` | Sizes and costs measured by the regtest harness, with the record they came from. Optional and free-form |
 
 `chains` and `measured` are outside the hash: adding a chain or a measurement
 does not change what the template is.
+
+Every reader, in every language, refuses a file whose `chains` break these rules:
+
+- `genesis` is required: `null` for a local chain whose genesis depends on how it
+  was started, or else the genesis block hash as 64 characters of lowercase hex.
+- `bech32_hrp` is 1 to 83 characters, each US-ASCII 33 to 126 and none an
+  upper-case letter: BIP173's prefix characters, in the lower case BIP173 writes.
+  The address it spells, the prefix and the 60 characters a version 1 address of
+  a 32-byte key adds, is at most BIP173's 90, so a prefix is at most 30
+  characters.
+
+A field the specification marks optional is either absent or of its type: an
+explicit `null` is refused, by every reader, in place of `key_path`, a path's
+`leaf`, and in a vector file a leaf's `control_block`, `script` or `data`.
+`genesis` is the one field a `null` fills, and `measured` holds any value.
 
 **Canonical JSON** is the value with every object's keys sorted bytewise and no
 whitespace, as `json.dumps(v, sort_keys=True, separators=(",", ":"))` writes it.
@@ -260,13 +275,16 @@ so that two readers never take one file for two different templates:
 - a key path that is not declared (above), a path naming no leaf or one that is
   not Simplicity or tapscript, a Simplicity or tapscript leaf no path describes,
   and a template hash that does not match;
+- a version 2 `budget` other than Sequentia's;
+- `chains` that break their rules, and an explicit `null` in an optional field
+  ([The descriptor file](#the-descriptor-file));
 - when an instance is derived: values that are not exactly the template's
   parameters and slots, a value its role rules out (above), and two leaves that
   are one script at one leaf version, which no control block tells apart.
 
 `mirrors/fixtures/refusals.json` lists a case for each, and every reader's tests
 require each case refused for its reason. The Rust crate (`Descriptor::load`,
-`parse`, `validate`, `model`), the Python mirror (`loads`, `derive`), the
+`parse`, `check`, `model`; `seqc descriptor parse` makes the same checks), the Python mirror (`loads`, `derive`), the
 JavaScript mirror (`parseDescriptor`, `derive`) and the Go mirror
 (`ParseDescriptor`, `DeriveTree`, `Derive`) apply these rules.
 
@@ -309,10 +327,13 @@ holds the rule as cases, each token class at its edges, with the value every
 reader reads or the refusal every reader makes; `mirrors/fixtures/lexical.py`
 writes it.
 
-The Rust crate's `validate` also compiles each Simplicity leaf's source with the
-pinned compiler, and refuses a source hash, compiler, root, witness list or cost
-bound that the source does not give, a source that fails the lints, and a budget
-other than Sequentia's. `validate_sources` makes the same checks with no file
+The Rust crate's `validate` makes those checks, then compiles each Simplicity
+leaf's source with the pinned compiler, and refuses a compiler other than the
+pinned one, and a source hash, root, witness list or cost bound that the source
+does not give, or a source that fails the lints. A reader without the compiler
+takes `compiler` as given. A source file is read through one loader
+(`descriptor::read_source`), at most 64 KiB, three times the largest source the
+repository carries; a larger one is refused. `validate_sources` makes the same checks with no file
 system: it takes each leaf's source text with its includes already resolved
 (what `seqc expand` prints, and what `source_sha256` hashes), which is how a
 wallet in a browser checks a template it was handed.
@@ -533,10 +554,15 @@ signature's parameter is pushed right before a signature opcode (`OP_CHECKSIG`,
 `OP_CHECKSIGVERIFY` or `OP_CHECKSIGADD`). The script and the control block follow
 the items.
 
-### The forms a wallet reads
+### The forms a template declares
 
-A leaf is readable only in one of these four forms, with `K` a `Pubkey` parameter
-of role `pubkey`, and nothing before or after:
+`readable_form` reads a leaf of a template, with no instance or with its values,
+in one of these four forms, with `K` a `Pubkey` parameter of role `pubkey`, and
+nothing before or after. These forms are the template's: a lock's role says what
+the author means it to be. What a wallet is told is established about a leaf is
+its `kind` ([Reading version 3 from other languages](#reading-version-3-from-other-languages)),
+a closed list read from the script and the instance's values alone, which adds a
+key without a lock, a data leaf and an unknown leaf to these:
 
 | Form | The leaf |
 |---|---|
@@ -625,9 +651,11 @@ differs; when at some position the pruned node is neither of the two above; when
 reached witness's type does not narrow its declared type, or its value is not of
 the spend's type's width; or when one name labels several reached nodes that
 disagree on a part both carry. A failed walk is never partial. A reading that needs
-a value from a part that is absent fails too: a slot a `continues` declaration
-takes, or a selector's constructor that decides the path. A follower then reports
-the next state as unknown. An absent part says only that this spend did not need
+a value from a part that is absent fails too. When it is a slot a `continues`
+declaration takes, a follow establishes nothing and gives the declaration only as
+the author's claim, that it names a witness the spend did not reach; when it is a
+selector's constructor that decides the path, the follow is refused, since which
+path the spend took is not known. An absent part says only that this spend did not need
 it: never that the value was zero, `none`, a left case or anything else.
 
 Why a spend's type can be narrower or wider: pruning hides a case's unused arm, and
@@ -642,7 +670,9 @@ for the selecting witness (a leaf with one path needs none), builds the next slo
 from the declaration and the same parameters, derives the next script, and looks
 at the transaction's outputs. The next state is that output only when exactly one
 output carries the derived script and every witness the declaration names was
-reached; otherwise it is unknown. Following shows that the output carries the
+reached. No output, or more than one, is the one reason established; a witness
+not reached leaves the next state only claimed; a path that cannot be told is
+refused ([Reading version 3 from other languages](#reading-version-3-from-other-languages)). Following shows that the output carries the
 script the author's declaration yields from the spend. It does not show that the
 program forces every spender to make that output: the declaration is the author's
 word, and nothing checks it against the program.
@@ -694,13 +724,23 @@ describe within the other limits, 2^18 bits (512 leaves of 512 bits).
 A hostile file or request must not hang or crash a program that reads it. The
 reader holds to that in four ways, each enforced in the code:
 
-- **Every way bytes enter is capped before anything parses them.** A
-  descriptor or vector file is read through one loader
+- **Every way bytes enter from a file or a stream is capped before anything
+  parses them.** A descriptor or vector file is read through one loader
   (`descriptor::read_file`), which reads at most 512 KiB and one byte more and
-  refuses a larger file; `Descriptor::load`, sealing (`seal3::seal_file`) and
-  the `seqc descriptor` commands all read through it. A request to
-  `api::call` is at most 2 MiB, and the wasm module gives no memory for a
-  longer one. The limits above bound every part of what is read.
+  refuses a larger file; `Descriptor::load`, the vector loaders, sealing
+  (`seal3::seal_file`) and the `seqc descriptor` commands read through it;
+  `seqc descriptor vectors3 --check`, whose `hostile.json` is larger than a
+  descriptor file may be, reads each vector file only up to the length of the
+  text it compares the file with, and one byte more. A Simplicity source, a leaf's or a helper's, is
+  read through `descriptor::read_source`, at most 64 KiB, by `validate`,
+  sealing, `seqc expand`, `lint` and `check`. A request to `api::call` is at
+  most 2 MiB, and the wasm module gives no memory for a longer one; `seqc
+  descriptor call` and `seqc run` read at most that from standard input,
+  `seqc descriptor parse` at most 512 KiB, and `seqc descriptor costs` at most
+  that per line. Text handed to a function in memory (`parse_json`) is read
+  under the allowance, which charges each byte, and `Descriptor::parse` and
+  `Descriptor3::parse` refuse text past their file's limit first. The limits
+  above bound every part of what is read.
 - **A reading stops at its allowance.** A reading is one call that reads
   input: a descriptor parsed, a program read, a spend walked or followed, or
   one request to `api::call`, from its first byte to the last byte of its
@@ -709,20 +749,26 @@ reader holds to that in four ways, each enforced in the code:
   refused once its steps pass the allowance, a constant
   (`budget::ALLOWANCE`, 154,823,968 steps). Every loop and recursion whose
   count the input controls is charged before its work, and every public
-  function that works on input runs as a reading; a charge, or a level of
-  recursion, outside any reading is a bug, which a debug build stops at. A
-  refusal is built inside the reading, and quotes the input only cut short.
+  function that works on input runs as a reading (`leaf_kind` and
+  `readable_form` among them: called on their own, each is a reading of its
+  own); a charge, or a level of recursion, outside any reading is a bug, which
+  a debug build stops at. A refusal is built inside the reading, and the
+  refusal `api::call` returns, and every refusal of `Descriptor::load`,
+  `Descriptor::parse`, `Descriptor3::parse`, `Descriptor::check` and `validate`,
+  longer than 512 characters (`descriptor::MAX_REFUSAL_CHARS`) keeps its first and
+  last 256, joined by ` ... `, so none quotes the input whole.
 - **No pass grows faster than the input without being charged for it.**
   The parameters of a template are looked up through an index built once
-  per reading, each value an instance is derived with is decoded once, and
-  every map keyed by what the input chooses (a spend's bits, a type's root)
-  is ordered rather than hashed, so that chosen keys cannot collide.
+  per reading, as are a walk's declared witnesses, a follow's slots and the
+  witness sources a version 1 or 2 template checks; each value an instance is
+  derived with is decoded once; and every set or map keyed by what the input
+  chooses (a spend's bits, a type's root, a pair of roots) is ordered rather
+  than hashed, so that chosen keys cannot collide.
 - **The passes that are not charged are at most linear in a capped size:**
   copying or dropping a value the reading has already charged for reading;
   writing the answer, which is then charged by its length; hashing a
-  template, a script or a leaf; classifying one leaf's readable form
-  (`readable_form`), sizing a spend's stack or spelling an address, each
-  linear in a template or a stack the limits cap; and each lookup in an
+  template, a script or a leaf; sizing a spend's stack or spelling an
+  address, each linear in a template or a stack the limits cap; and each lookup in an
   ordered map, at most the logarithm of a capped count of comparisons, each
   over a key of capped length. Compiling a template's sources
   (`Descriptor::validate`) is the compiler's work, outside the allowance as
@@ -864,10 +910,18 @@ author's. A refusal is `{"refused": "<why>"}`.
 | `walk` | `claimed.witness_labels` | the spent leaf's declared witnesses' names, by index: labels |
 | `follow` | `claimed.next_state` | what the path's `continues` declares: that the found output carries the spent coin's next state, which the reader does not check against the program; or that the path declares none, or names a witness the spend did not reach |
 
-A follow whose spend does not walk, or whose next state does not derive, is
-refused. A leaf's `kind` is one of a closed list, what its script or program,
-and an instance's values, show it to be, whatever role the template gives a
-value:
+A follow whose spend does not walk, whose path cannot be told (a selector's
+constructor the spend did not reach), or whose next state does not derive, is
+refused. `outputs` are lowercase hex, as the script the reader derives is, and a
+request field the op does not read is refused. A refusal longer than 512
+characters (`descriptor::MAX_REFUSAL_CHARS`) keeps its first and last 256, joined by
+` ... `, so both the place and the rule stay. A leaf's `kind` is one of a closed list, what its script or program,
+and an instance's values, show it to be: `K` is a `Pubkey` parameter of role
+`pubkey`, and a lock is read from its value whatever role the template gives it.
+A kind is made only by `descriptor3::leaf_kind`: every variant of `LeafKind`,
+`LockTime` and `RelativeLock` is non-exhaustive, so no code outside the crate
+constructs one. Given values that lack a lock's value, or hold one that is not
+eight characters of lowercase hex, the leaf is `unknown`:
 
 | `kind` | The leaf |
 |---|---|

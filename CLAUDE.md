@@ -66,9 +66,12 @@ obvious from the code. Node and consensus conventions live in the
 - **A reading stops at its allowance.** Every loop and recursion whose count
   the input controls charges before its work; every public function that works
   on input runs as a reading (a debug build stops at a charge or a level of
-  recursion outside one); a refusal is built inside the reading and quotes the
-  input only through `brief`; every file enters through `descriptor::read_file`.
-  A map keyed by what the input chooses is ordered, not hashed. The estimate of
+  recursion outside one); a refusal is built inside the reading, and every
+  refusal an entry returns is cut by `descriptor::cut_refusal`; every
+  descriptor or vector file enters through `descriptor::read_file`, every
+  Simplicity source through `descriptor::read_source`, and every stream a
+  command reads is read under a limit. A set or map keyed by what the input
+  chooses is ordered, not hashed. The estimate of
   each pass's steps in `src/budget.rs` chose the allowance and is not a claim
   of the specification; the library's passes (`budget::library`) are outside
   the allowance.
