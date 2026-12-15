@@ -228,7 +228,7 @@ pub fn lint_expanded(source: &str) -> Report {
 /// so the scanned program is the one that will be deployed.
 pub fn lint_with_deps(entry: &Path, deps: &DependencyMap) -> Report {
     let mut report = Report::default();
-    let text = match std::fs::read_to_string(entry) {
+    let text = match crate::descriptor::read_source(entry) {
         Ok(t) => t,
         Err(e) => {
             report.compile_error = Some(format!("{}: {e}", entry.display()));

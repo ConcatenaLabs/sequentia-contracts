@@ -1,7 +1,7 @@
 {
   "a_shared_type_is_compared_and_skipped_in_time": 88,
   "continues": 539432,
-  "every_form": 1336556,
+  "every_form": 1337170,
   "every_re_seal_is_read_and_keeps_its_version_2_outputs": 2096339,
   "programs": 51281,
   "sealing_writes_unit_for_every_part_the_program_never_reads": 2910,

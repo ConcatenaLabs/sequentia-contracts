@@ -103,10 +103,77 @@ pub struct Chain {
     /// The name used in vectors and instances, such as `sequentia-testnet`.
     pub name: String,
     /// The chain's genesis block hash, display hex; `null` for a local chain
-    /// whose genesis depends on how it was started.
+    /// whose genesis depends on how it was started. The field is required:
+    /// absent, the file is refused, as every reader refuses it.
+    #[serde(deserialize_with = "genesis_field")]
     pub genesis: Option<String>,
-    /// The bech32 prefix of an unblinded segwit address.
+    /// The bech32 prefix of an unblinded segwit address: see [`check_hrp`].
     pub bech32_hrp: String,
+}
+
+/// The most characters BIP173 allows a prefix.
+pub const MAX_HRP_CHARS: usize = 83;
+/// The most characters BIP173 allows a whole bech32 string.
+pub const MAX_ADDRESS_CHARS: usize = 90;
+/// What follows the prefix in a segwit version 1 address of a 32-byte program:
+/// the separator `1`, the version, 52 characters of program and 6 of checksum.
+pub const V1_ADDRESS_REST: usize = 60;
+
+/// A chain's prefix, as every reader takes it from BIP173: 1 to
+/// [`MAX_HRP_CHARS`] characters, each US-ASCII 33 to 126 and none of them an
+/// upper-case letter (BIP173 refuses mixed case and writes lower case), and
+/// the version 1 address it spells at most [`MAX_ADDRESS_CHARS`] characters,
+/// so at most 30.
+///
+/// # Errors
+/// When the prefix is not one.
+pub fn check_hrp(hrp: &str) -> Result<(), String> {
+    let n = hrp.chars().count();
+    if n == 0
+        || n > MAX_HRP_CHARS
+        || !hrp.chars().all(|c| ('!'..='~').contains(&c) && !c.is_ascii_uppercase())
+    {
+        return Err(format!(
+            "bech32_hrp {:?} is not 1 to {MAX_HRP_CHARS} characters of US-ASCII 33 to 126 in lower case (BIP173)",
+            brief(hrp, 32)
+        ));
+    }
+    let spelled = n.saturating_add(V1_ADDRESS_REST);
+    if spelled > MAX_ADDRESS_CHARS {
+        return Err(format!(
+            "bech32_hrp {:?} spells an address of {spelled} characters, past BIP173's {MAX_ADDRESS_CHARS}",
+            brief(hrp, 32)
+        ));
+    }
+    Ok(())
+}
+
+/// A chain entry's rules beyond its shape: a genesis of 32 bytes of lowercase
+/// hex when not null, and a prefix [`check_hrp`] takes.
+///
+/// # Errors
+/// The first rule the entry breaks.
+pub fn check_chain(c: &Chain) -> Result<(), String> {
+    let name = brief(&c.name, 32);
+    if let Some(g) = &c.genesis {
+        unhex_exact(g, 32).map_err(|e| format!("chain {name}: genesis: {e}"))?;
+    }
+    check_hrp(&c.bech32_hrp).map_err(|e| format!("chain {name}: {e}"))
+}
+
+/// `genesis`: required, a string or null.
+fn genesis_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)
+}
+
+/// An optional field the specification gives as a string: absent is `None`;
+/// present, it is a string, and an explicit null is refused, as every reader
+/// refuses it.
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    match Option::<String>::deserialize(d)? {
+        Some(s) => Ok(Some(s)),
+        None => Err(serde::de::Error::custom("an optional field given as null is not a string")),
+    }
 }
 
 /// The typed view of a version 1 template.
@@ -120,7 +187,7 @@ pub struct Template {
     pub internal_key: String,
     /// The name of the path in `paths` that the internal key spends by. Present
     /// exactly when `internal_key` is not [`NUMS_KEY`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present_string", skip_serializing_if = "Option::is_none")]
     pub key_path: Option<String>,
     pub program: Program,
     pub params: Vec<Param>,
@@ -189,7 +256,7 @@ pub struct TemplateV2 {
     pub version: u64,
     pub summary: String,
     pub internal_key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present_string", skip_serializing_if = "Option::is_none")]
     pub key_path: Option<String>,
     pub params: Vec<Param>,
     pub slots: Vec<Param>,
@@ -227,7 +294,7 @@ pub struct Path2 {
     pub who: String,
     pub effect: String,
     /// The Simplicity or tapscript leaf this path spends; absent for the key path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present_string", skip_serializing_if = "Option::is_none")]
     pub leaf: Option<String>,
 }
 
@@ -413,6 +480,26 @@ pub fn names_brief<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     } else {
         format!("{shown:?} and {more} more")
     }
+}
+
+/// The most characters of a refusal any reader entry returns, not counting
+/// the ` ... ` where it is cut ([`cut_refusal`]), so no refusal quotes a file
+/// or request whole.
+pub const MAX_REFUSAL_CHARS: usize = 512;
+
+/// A refusal of at most [`MAX_REFUSAL_CHARS`] characters: a longer one keeps
+/// its first and last halves, joined by ` ... `, so that both where the fault
+/// is (a refusal starts with the place) and why (it ends with the rule) stay.
+#[must_use]
+pub fn cut_refusal(s: &str) -> String {
+    let n = s.chars().count();
+    if n <= MAX_REFUSAL_CHARS {
+        return s.to_string();
+    }
+    let half = MAX_REFUSAL_CHARS / 2;
+    let head: String = s.chars().take(half).collect();
+    let tail: String = s.chars().skip(n.saturating_sub(half)).collect();
+    format!("{head} ... {tail}")
 }
 
 /// At most `n` characters of `s`, for a message.
@@ -735,16 +822,33 @@ impl JsonReader<'_> {
 /// # Errors
 /// When the file cannot be read, or holds more than the limit.
 pub fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    read_capped(path, MAX_FILE_BYTES_ANY)
+}
+
+/// The most bytes a Simplicity source file (`.simf`), a leaf's or a helper's,
+/// may hold: three times the largest the repository carries (21,097 bytes).
+pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
+
+/// Reads a Simplicity source file, a leaf's or a helper's: the one way such a
+/// file enters. At most [`MAX_SOURCE_BYTES`] bytes and one more are read, and
+/// a file past the limit, or not UTF-8, is refused before anything parses it.
+///
+/// # Errors
+/// When the file cannot be read, holds more than the limit, or is not UTF-8.
+pub fn read_source(path: &Path) -> Result<String, String> {
+    String::from_utf8(read_capped(path, MAX_SOURCE_BYTES)?)
+        .map_err(|_| format!("{}: the file is not UTF-8", path.display()))
+}
+
+/// At most `limit` bytes of a file and one more, refused when it holds more.
+fn read_capped(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
-        .and_then(|f| f.take((MAX_FILE_BYTES_ANY as u64).saturating_add(1)).read_to_end(&mut bytes))
+        .and_then(|f| f.take((limit as u64).saturating_add(1)).read_to_end(&mut bytes))
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    if bytes.len() > MAX_FILE_BYTES_ANY {
-        return Err(format!(
-            "{}: the file holds more than the limit of {MAX_FILE_BYTES_ANY} bytes",
-            path.display()
-        ));
+    if bytes.len() > limit {
+        return Err(format!("{}: the file holds more than the limit of {limit} bytes", path.display()));
     }
     Ok(bytes)
 }
@@ -890,13 +994,13 @@ pub struct LeafVector {
     /// The leaf hash: a tapleaf hash, or a data leaf's `TapData` hash.
     pub hash: String,
     /// For a Simplicity or tapscript leaf: the control block that reveals it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present_string", skip_serializing_if = "Option::is_none")]
     pub control_block: Option<String>,
     /// For a tapscript leaf: the script, its parameters in place.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present_string", skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
     /// For a data leaf: the bytes it commits to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present_string", skip_serializing_if = "Option::is_none")]
     pub data: Option<String>,
 }
 
@@ -1160,7 +1264,7 @@ impl Model {
                                     w.name
                                 ));
                             }
-                            self.check_witness_source(name, w)?;
+                            Self::check_witness_source(&fields, name, w)?;
                         }
                         if !source_name_ok(&program.source) {
                             return Err(format!(
@@ -1223,27 +1327,33 @@ impl Model {
         })
     }
 
-    fn check_witness_source(&self, leaf: &str, w: &WitnessValue) -> Result<(), String> {
+
+    /// A Simplicity leaf's witness, checked against its source: the parameter
+    /// or slot it names looked up in `fields`, the template's parameters and
+    /// slots by name (`true` for a slot), built once for all leaves.
+    fn check_witness_source(fields: &BTreeMap<&str, (&Param, bool)>, leaf: &str, w: &WitnessValue) -> Result<(), String> {
+        let param = |n: &str| fields.get(n).filter(|(_, slot)| !*slot).map(|(p, _)| *p);
+        let slot = |n: &str| fields.get(n).filter(|(_, slot)| *slot).map(|(p, _)| *p);
         let bad = |why: &str| Err(format!("leaf {leaf}: witness {}: {why}", w.name));
         if w.source == "spender" {
             return Ok(());
         }
         if let Some(name) = w.source.strip_prefix("param:") {
-            return match self.params.iter().find(|p| p.name == name) {
+            return match param(name) {
                 Some(p) if p.ty == w.ty => Ok(()),
                 Some(p) => bad(&format!("type {} is not the parameter's {}", w.ty, p.ty)),
                 None => bad(&format!("{name} is no parameter")),
             };
         }
         if let Some(name) = w.source.strip_prefix("slot:") {
-            return match self.slots.iter().find(|p| p.name == name) {
+            return match slot(name) {
                 Some(p) if p.ty == w.ty => Ok(()),
                 Some(p) => bad(&format!("type {} is not the slot's {}", w.ty, p.ty)),
                 None => bad(&format!("{name} is no slot")),
             };
         }
         if let Some(name) = w.source.strip_prefix("signature:sig_all_hash:") {
-            return match self.params.iter().find(|p| p.name == name) {
+            return match param(name) {
                 Some(p) if p.ty == "Pubkey" && w.ty == "Signature" => Ok(()),
                 Some(_) => bad("a signature is of type Signature, by a Pubkey parameter"),
                 None => bad(&format!("{name} is no parameter")),
@@ -1627,7 +1737,8 @@ impl Descriptor {
     /// # Errors
     /// When the file cannot be read or is not a descriptor.
     pub fn load(path: &Path) -> Result<Self, String> {
-        Self::from_value(read_descriptor_file(path)?).map_err(|e| format!("{}: {e}", path.display()))
+        Self::from_value(read_descriptor_file(path)?)
+            .map_err(|e| cut_refusal(&format!("{}: {e}", path.display())))
     }
 
     /// Reads a descriptor from JSON text.
@@ -1635,9 +1746,12 @@ impl Descriptor {
     /// # Errors
     /// When the text is not a descriptor.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let value = parse_descriptor_json(text.as_bytes())?;
-        check_integers(&value, "descriptor")?;
-        Self::from_value(value)
+        let read = || {
+            let value = parse_descriptor_json(text.as_bytes())?;
+            check_integers(&value, "descriptor")?;
+            Self::from_value(value)
+        };
+        read().map_err(|e| cut_refusal(&e))
     }
 
     fn from_value(value: Value) -> Result<Self, String> {
@@ -1647,6 +1761,9 @@ impl Descriptor {
                 "descriptor version {} is not 1 or 2 (version 3 is read by descriptor3)",
                 d.descriptor
             ));
+        }
+        for c in &d.chains {
+            check_chain(c)?;
         }
         Ok(d)
     }
@@ -1785,8 +1902,7 @@ impl Descriptor {
     pub fn validate(&self, dir: &Path) -> Result<(), String> {
         self.validate_with(&mut |source| {
             let path = dir.join(source);
-            let raw =
-                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let raw = read_source(&path)?;
             crate::expand(&raw)
         })
     }
@@ -1813,6 +1929,29 @@ impl Descriptor {
         &self,
         read: &mut dyn FnMut(&str) -> Result<String, String>,
     ) -> Result<(), String> {
+        let model = self.check()?;
+        for (leaf, _) in model.tree.leaves() {
+            if let Node::Simplicity { name, program } = leaf {
+                check_simplicity_leaf(read, program, self.descriptor == 2)
+                    .map_err(|e| cut_refusal(&format!("leaf {name}: {e}")))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every check a reader makes without a compiler, the ones the Python,
+    /// JavaScript and Go mirrors make: the version, the numbers, the
+    /// template's text, its hash, the chains, the tree and its paths, and a
+    /// version 2 budget that is Sequentia's. [`Descriptor::validate`] makes
+    /// these and then compiles each source.
+    ///
+    /// # Errors
+    /// The first check that fails.
+    pub fn check(&self) -> Result<Model, String> {
+        self.check_().map_err(|e| cut_refusal(&e))
+    }
+
+    fn check_(&self) -> Result<Model, String> {
         if !DESCRIPTOR_VERSIONS.contains(&self.descriptor) {
             return Err(format!(
                 "descriptor version {} is not 1 or 2 (version 3 is read by descriptor3)",
@@ -1832,9 +1971,7 @@ impl Descriptor {
             ));
         }
         for c in &self.chains {
-            if let Some(g) = &c.genesis {
-                unhex_exact(g, 32).map_err(|e| format!("chain {}: genesis: {e}", c.name))?;
-            }
+            check_chain(c)?;
         }
         let model = self.model()?;
         model.check()?;
@@ -1844,13 +1981,7 @@ impl Descriptor {
                 model.budget
             ));
         }
-        for (leaf, _) in model.tree.leaves() {
-            if let Node::Simplicity { name, program } = leaf {
-                check_simplicity_leaf(read, program, self.descriptor == 2)
-                    .map_err(|e| format!("leaf {name}: {e}"))?;
-            }
-        }
-        Ok(())
+        Ok(model)
     }
 
     /// The data leaf's bytes for these parameter values, for a version 1
@@ -1934,7 +2065,7 @@ pub fn compile_leaf_source(
     source: &str,
 ) -> Result<simplicityhl::CompiledProgram, String> {
     let path = dir.join(source);
-    let raw = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let raw = read_source(&path)?;
     let text = crate::expand(&raw)?;
     compile(&text, simplicityhl::Arguments::default())
         .map_err(|e| format!("the source does not compile without parameters: {e}"))
@@ -2053,6 +2184,7 @@ fn check_simplicity_leaf(
 #[must_use]
 pub fn address(output_key_hex: &str, hrp: &str) -> Option<String> {
     use simplicityhl::elements::bitcoin::bech32;
+    check_hrp(hrp).ok()?;
     let key = XOnlyPublicKey::from_str(output_key_hex).ok()?;
     let hrp = bech32::Hrp::parse(hrp).ok()?;
     // An unblinded taproot address: witness version 1, the output key as its
@@ -2240,7 +2372,7 @@ pub fn unhex_any(s: &str) -> Result<Vec<u8>, String> {
     })
 }
 
-fn check_hex(s: &str) -> Result<(), String> {
+pub(crate) fn check_hex(s: &str) -> Result<(), String> {
     crate::budget::charge_len(s.len())?;
     if !s.len().is_multiple_of(2)
         || !s

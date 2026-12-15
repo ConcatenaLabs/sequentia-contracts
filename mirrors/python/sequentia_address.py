@@ -383,7 +383,14 @@ def check_descriptor(descriptor):
     for c in descriptor["chains"]:
         if c["genesis"] is not None:
             unhex(c["genesis"], 32)
+        try:
+            check_hrp(c["bech32_hrp"])
+        except ValueError as e:
+            raise ValueError("chain %s: %s" % (brief(c["name"], 32), e))
     check_model(model(descriptor))
+    if version == 2 and t["budget"] != SEQUENTIA_BUDGET:
+        raise ValueError("budget %s is not the rule a Sequentia node applies, %s"
+                         % (json.dumps(t["budget"], sort_keys=True), json.dumps(SEQUENTIA_BUDGET, sort_keys=True)))
 
 
 MAX_FILE_BYTES = 512 * 1024
@@ -687,6 +694,22 @@ def _lift_x(x):
 _CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 
 
+MAX_HRP_CHARS, MAX_ADDRESS_CHARS, V1_ADDRESS_REST = 83, 90, 60
+
+
+def check_hrp(hrp):
+    """A chain's prefix, as BIP173 gives it: 1 to 83 characters, each US-ASCII
+    33 to 126 and none an upper-case letter, and the version 1 address it
+    spells (the prefix and 60 more characters) at most 90 characters."""
+    if (not 1 <= len(hrp) <= MAX_HRP_CHARS
+            or any(not 33 <= ord(c) <= 126 or "A" <= c <= "Z" for c in hrp)):
+        raise ValueError("bech32_hrp %r is not 1 to %d characters of US-ASCII 33 to 126 in lower case (BIP173)"
+                         % (brief(hrp, 32), MAX_HRP_CHARS))
+    if len(hrp) + V1_ADDRESS_REST > MAX_ADDRESS_CHARS:
+        raise ValueError("bech32_hrp %r spells an address of %d characters, past BIP173's %d"
+                         % (brief(hrp, 32), len(hrp) + V1_ADDRESS_REST, MAX_ADDRESS_CHARS))
+
+
 def _polymod(values):
     gen = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3]
     chk = 1
@@ -700,6 +723,7 @@ def _polymod(values):
 
 def segwit_v1_address(hrp, program):
     """bech32m (BIP350), witness version 1."""
+    check_hrp(hrp)
     data, acc, bits = [1], 0, 0
     for b in program:
         acc = (acc << 8) | b

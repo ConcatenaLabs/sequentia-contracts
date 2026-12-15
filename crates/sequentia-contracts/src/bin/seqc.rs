@@ -220,13 +220,13 @@ fn cmd_lint(args: &[String]) -> ExitCode {
         }
     } else {
         for path in &paths {
-            match std::fs::read_to_string(path) {
+            match sequentia_contracts::descriptor::read_source(std::path::Path::new(path)) {
                 Ok(source) => {
                     let report = lint::lint_source(&source);
                     failed |= !print_report(path, &report, source_only);
                 }
                 Err(e) => {
-                    eprintln!("{path}: {e}");
+                    eprintln!("{e}");
                     failed = true;
                 }
             }
@@ -401,11 +401,21 @@ fn run(req: &Value) -> Result<Value, String> {
 }
 
 fn cmd_run() -> ExitCode {
-    let mut text = String::new();
-    if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+    // At most a request's limit and one byte more is read; past it, refused.
+    let limit = sequentia_contracts::api::MAX_REQUEST_BYTES;
+    let mut bytes = Vec::new();
+    if let Err(e) = std::io::stdin().take(limit as u64 + 1).read_to_end(&mut bytes) {
         eprintln!("stdin: {e}");
         return ExitCode::from(2);
     }
+    if bytes.len() > limit {
+        eprintln!("stdin: the request holds more than the limit of {limit} bytes");
+        return ExitCode::from(2);
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        eprintln!("stdin: the request is not UTF-8");
+        return ExitCode::from(2);
+    };
     let reply = match serde_json::from_str::<Value>(&text) {
         Ok(req) => run(&req).unwrap_or_else(|e| json!({ "error": e })),
         Err(e) => json!({ "error": format!("bad request: {e}") }),
@@ -435,8 +445,7 @@ fn seal_tree(node: &mut Value, dir: &std::path::Path) -> Result<(), String> {
             .as_str()
             .ok_or("a Simplicity leaf has no source")?;
         let spath = dir.join(source);
-        let raw =
-            std::fs::read_to_string(&spath).map_err(|e| format!("{}: {e}", spath.display()))?;
+        let raw = sequentia_contracts::descriptor::read_source(&spath)?;
         let text = sequentia_contracts::expand(&raw)?;
         let program = sequentia_contracts::compile(&text, Default::default())?;
         leaf["source_sha256"] = hex(sha256::Hash::hash(text.as_bytes()).as_ref()).into();
@@ -488,8 +497,7 @@ fn descriptor_one(cmd: &str, dir: &std::path::Path) -> Result<String, String> {
             if d.descriptor == 1 {
                 let t = d.typed()?;
                 let spath = dir.join(&t.program.source);
-                let raw = std::fs::read_to_string(&spath)
-                    .map_err(|e| format!("{}: {e}", spath.display()))?;
+                let raw = sequentia_contracts::descriptor::read_source(&spath)?;
                 let text = sequentia_contracts::expand(&raw)?;
                 let program = sequentia_contracts::compile(&text, Default::default())?;
                 let program_v = d
@@ -672,8 +680,9 @@ fn main() -> ExitCode {
         Some("lint") => cmd_lint(&args[1..]),
         Some("run") => cmd_run(),
         // A descriptor file of any version on stdin, its bytes as they are,
-        // read with every check but the compiler's (what the mirrors check):
-        // `{"read":true}`, or `{"refused":why}`.
+        // read with every check a reader makes without a compiler: for
+        // versions 1 and 2 `Descriptor::check`, what the mirrors check; for
+        // version 3 the one reader's. `{"read":true}`, or `{"refused":why}`.
         Some("descriptor") if args.get(1).map(String::as_str) == Some("parse") => {
             use sequentia_contracts::descriptor::{parse_descriptor_json, Descriptor, MAX_FILE_BYTES_ANY};
             use std::io::Read;
@@ -686,11 +695,7 @@ fn main() -> ExitCode {
                 if v["descriptor"] == 3 {
                     sequentia_contracts::descriptor3::Descriptor3::parse(text).map(|_| ())
                 } else {
-                    // Every check up to the first source the compiler would read.
-                    Descriptor::parse(text).and_then(|d| match d.validate_sources(&Default::default()) {
-                        Err(e) if e.contains("no text given for the source") => Ok(()),
-                        other => other,
-                    })
+                    Descriptor::parse(text).and_then(|d| d.check().map(|_| ()))
                 }
             });
             println!("{}", match read {
@@ -703,20 +708,43 @@ fn main() -> ExitCode {
         // JSON answer on stdout (sequentia_contracts::api).
         Some("descriptor") if args.get(1).map(String::as_str) == Some("call") => {
             use std::io::Read;
-            let mut request = String::new();
-            if std::io::stdin().take(sequentia_contracts::api::MAX_REQUEST_BYTES as u64 + 1).read_to_string(&mut request).is_err() {
-                println!("{}", serde_json::json!({"refused": "the request is not UTF-8"}));
+            let limit = sequentia_contracts::api::MAX_REQUEST_BYTES;
+            let mut bytes = Vec::new();
+            if std::io::stdin().take(limit as u64 + 1).read_to_end(&mut bytes).is_err() {
+                println!("{}", serde_json::json!({"refused": "the request could not be read"}));
                 return ExitCode::FAILURE;
             }
+            if bytes.len() > limit {
+                println!("{}", serde_json::json!({"refused": format!("the request is more than the limit of {limit} bytes")}));
+                return ExitCode::SUCCESS;
+            }
+            let Ok(request) = String::from_utf8(bytes) else {
+                println!("{}", serde_json::json!({"refused": "the request is not UTF-8"}));
+                return ExitCode::FAILURE;
+            };
             println!("{}", sequentia_contracts::api::call(&request));
             ExitCode::SUCCESS
         }
         // For parity/check_costs.py: each stdin line a program's hex, and
         // its witness data's after a space for a spend's pruned program.
+        // Each line is read up to a request's limit and one byte more; a
+        // longer line ends the command.
         Some("descriptor") if args.get(1).map(String::as_str) == Some("costs") => {
             use std::io::BufRead;
-            for line in std::io::stdin().lock().lines() {
-                let Ok(line) = line else { return ExitCode::FAILURE };
+            let limit = sequentia_contracts::api::MAX_REQUEST_BYTES;
+            let mut stdin = std::io::stdin().lock();
+            loop {
+                let mut raw = Vec::new();
+                match stdin.by_ref().take(limit as u64 + 1).read_until(b'\n', &mut raw) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(_) => return ExitCode::FAILURE,
+                }
+                if raw.len() > limit {
+                    println!("refused the line holds more than the limit of {limit} bytes");
+                    return ExitCode::FAILURE;
+                }
+                let Ok(line) = String::from_utf8(raw) else { return ExitCode::FAILURE };
                 let mut parts = line.split_whitespace();
                 let bytes = |h: Option<&str>| h.map(sequentia_contracts::descriptor::unhex_any).transpose();
                 let answer = match (bytes(parts.next()), bytes(parts.next())) {
@@ -750,8 +778,7 @@ fn main() -> ExitCode {
             }
         }
         Some("descriptor") => cmd_descriptor(&args[1..]),
-        Some("expand") if args.len() == 2 => match std::fs::read_to_string(&args[1])
-            .map_err(|e| e.to_string())
+        Some("expand") if args.len() == 2 => match sequentia_contracts::descriptor::read_source(std::path::Path::new(&args[1]))
             .and_then(|s| sequentia_contracts::expand(&s))
         {
             Ok(text) => {

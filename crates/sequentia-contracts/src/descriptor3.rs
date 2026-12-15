@@ -23,7 +23,7 @@
 // A refusal is a value on every path: nothing here may panic on an input.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unreachable, clippy::todo, clippy::unimplemented, clippy::arithmetic_side_effects)]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -1434,6 +1434,7 @@ impl Descriptor3 {
             let value = parse_json(text)?;
             Self::from_value_(&value)
         })
+        .map_err(|e| crate::descriptor::cut_refusal(&e))
     }
 
     /// [`Descriptor3::parse`] of a value already read as JSON, held to the
@@ -1443,6 +1444,7 @@ impl Descriptor3 {
     /// The first rule the file breaks.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         budget::reading(|| Self::from_value_(value))
+            .map_err(|e| crate::descriptor::cut_refusal(&e))
     }
 
     fn from_value_(value: &Value) -> Result<Self, String> {
@@ -1469,9 +1471,7 @@ impl Descriptor3 {
             serde_json::from_value(chains_value.clone()).map_err(|e| format!("chains: {e}"))?;
         for c in &chains {
             charge(1)?;
-            if let Some(g) = &c.genesis {
-                unhex_exact(g, 32).map_err(|e| format!("chain {}: genesis: {e}", c.name))?;
-            }
+            crate::descriptor::check_chain(c)?;
         }
         let tat = At::root("template");
         let t = fields(
@@ -2586,15 +2586,32 @@ pub const FORMS: [&str; 4] = [
 /// The form a leaf is read in, or `None` when it is unreadable. `values`
 /// are the instance's parameter values, when known: a lock time's form
 /// depends on its value (a `height` below 500,000,000, a `time` at or above,
-/// never 0).
-#[must_use]
+/// never 0). Called on its own, it is a reading of its own, charged by the
+/// leaves and parameters it looks through.
+///
+/// # Errors
+/// A refusal by the allowance.
 pub fn readable_form(
     t: &Template3,
     leaf_name: &str,
     values: Option<&BTreeMap<String, String>>,
+) -> Result<Option<&'static str>, String> {
+    budget::utility(|| {
+        let leaves = t.tree.leaves();
+        // Each leaf looked at, and each parameter once per key or number it
+        // looks up (at most three), the tree once more for a sibling.
+        charge_len(leaves.len().saturating_mul(2).saturating_add(t.params.len().saturating_mul(3)))?;
+        Ok(readable_form_(t, &leaves, leaf_name, values))
+    })
+}
+
+fn readable_form_(
+    t: &Template3,
+    leaves: &[(&Node3, usize)],
+    leaf_name: &str,
+    values: Option<&BTreeMap<String, String>>,
 ) -> Option<&'static str> {
     let [form_tap, form_simplicity, form_time, form_sequence] = FORMS;
-    let leaves = t.tree.leaves();
     let is_key = |k: &str| {
         t.params
             .iter()
@@ -2634,7 +2651,7 @@ pub fn readable_form(
                 return None;
             }
             // In a branch with a data leaf whose only value is a key. The
-            // tree is at most 128 deep, so this recursion is too.
+            // tree is at most 32 deep, so this recursion is too.
             fn sibling<'a>(n: &'a Node3, name: &str) -> Option<&'a Node3> {
                 if let Node3::Branch(a, b) = n {
                     if a.name() == Some(name) {
@@ -2663,30 +2680,56 @@ pub fn readable_form(
 /// it: one of a closed list, never a bare "unknown". A lock is what the
 /// script enforces with the value given (BIP65 for `OP_CHECKLOCKTIMEVERIFY`,
 /// BIP68 and BIP112 for `OP_CHECKSEQUENCEVERIFY`), whatever role the
-/// template gives the value.
+/// template gives the value; a key is a `Pubkey` parameter of role `pubkey`.
+///
+/// Every variant is non-exhaustive, so code outside this crate matches a
+/// kind (`LeafKind::Unknown { .. }`) but cannot make one: a kind is made only
+/// by [`leaf_kind`].
+///
+/// ```compile_fail
+/// let _ = sequentia_contracts::descriptor3::LeafKind::KeyAloneTapscript {};
+/// ```
+///
+/// ```compile_fail
+/// let _ = sequentia_contracts::descriptor3::LockTime::Height(1);
+/// ```
+///
+/// ```
+/// use sequentia_contracts::descriptor3::LeafKind;
+/// fn is_unknown(k: &LeafKind) -> bool {
+///     matches!(k, LeafKind::Unknown { .. })
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum LeafKind {
     /// `<K> OP_CHECKSIG`: a signature by the key `K`.
-    KeyAloneTapscript,
+    #[non_exhaustive]
+    KeyAloneTapscript {},
     /// The one-key Simplicity program, beside a data leaf whose only value
     /// is its key: a signature by that key.
-    KeyAloneSimplicity,
+    #[non_exhaustive]
+    KeyAloneSimplicity {},
     /// `<T> OP_CHECKLOCKTIMEVERIFY OP_DROP <K> OP_CHECKSIG`: a signature by
     /// `K` once the lock has passed; the lock with an instance's value.
+    #[non_exhaustive]
     LockTimeThenKey { lock: Option<LockTime> },
     /// `<S> OP_CHECKSEQUENCEVERIFY OP_DROP <K> OP_CHECKSIG`: a signature by
     /// `K` once the coin is old enough; the lock with an instance's value.
+    #[non_exhaustive]
     RelativeLockThenKey { lock: Option<RelativeLock> },
     /// One of the two lock forms whose value enforces no lock (a lock time
     /// of 0; a sequence with the disable flag set or a delay of 0): a
     /// signature by the key, at any time.
-    KeyWithoutLock,
+    #[non_exhaustive]
+    KeyWithoutLock {},
     /// A data leaf: it commits to values and no one can spend it.
-    Data,
+    #[non_exhaustive]
+    Data {},
     /// A script or program of no form the reader knows: it cannot say who
     /// may spend it, which may be anyone.
-    Unknown,
+    #[non_exhaustive]
+    Unknown {},
 }
 
 /// The absolute lock a lock-time leaf enforces: below 500,000,000 a block
@@ -2694,7 +2737,9 @@ pub enum LeafKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LockTime {
+    #[non_exhaustive]
     Height(u32),
+    #[non_exhaustive]
     Time(u32),
 }
 
@@ -2703,13 +2748,18 @@ pub enum LockTime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelativeLock {
+    #[non_exhaustive]
     Blocks(u32),
+    #[non_exhaustive]
     Seconds(u32),
 }
 
 /// The kind of a leaf of `t` ([`LeafKind`]), with an instance's `values`
 /// when there are some. `params` is `t`'s parameters by name, built once for
-/// all its leaves.
+/// all its leaves. A key is a parameter of type `Pubkey` and role `pubkey`;
+/// given values that lack a lock's value, or hold one that is not a 32-bit
+/// number, the leaf is [`LeafKind::Unknown`]. Called on its own, it is a
+/// reading of its own; within one, a part of it.
 ///
 /// # Errors
 /// A refusal by the allowance.
@@ -2719,17 +2769,29 @@ pub fn leaf_kind(
     leaf: &Node3,
     values: Option<&BTreeMap<String, String>>,
 ) -> Result<LeafKind, String> {
+    budget::utility(|| leaf_kind_(t, params, leaf, values))
+}
+
+fn leaf_kind_(
+    t: &Template3,
+    params: &BTreeMap<&str, &Param>,
+    leaf: &Node3,
+    values: Option<&BTreeMap<String, String>>,
+) -> Result<LeafKind, String> {
     use ScriptItem::{Bytes, Num, Push};
     charge(1)?;
-    let is_key = |k: &str| params.get(k).is_some_and(|p| p.ty == "Pubkey");
+    let is_key = |k: &str| params.get(k).is_some_and(|p| p.ty == "Pubkey" && p.role == "pubkey");
     let value_u32 = |n: &str| -> Option<u32> {
-        values.and_then(|m| m.get(n)).and_then(|v| u32::from_str_radix(v, 16).ok())
+        values
+            .and_then(|m| m.get(n))
+            .filter(|v| v.len() == 8 && v.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+            .and_then(|v| u32::from_str_radix(v, 16).ok())
     };
     Ok(match leaf {
-        Node3::Data { .. } => LeafKind::Data,
-        Node3::Branch(..) => LeafKind::Unknown,
+        Node3::Data { .. } => LeafKind::Data {},
+        Node3::Branch(..) => LeafKind::Unknown {},
         Node3::Tapscript { items, .. } => match items.as_slice() {
-            [Push(k), Bytes(b)] if b == &[0xac] && is_key(k) => LeafKind::KeyAloneTapscript,
+            [Push(k), Bytes(b)] if b == &[0xac] && is_key(k) => LeafKind::KeyAloneTapscript {},
             [Num(n), Bytes(op), Push(k), Bytes(b)]
                 if b == &[0xac] && is_key(k) && params.get(n.as_str()).is_some_and(|p| p.ty == "u32") =>
             {
@@ -2737,27 +2799,28 @@ pub fn leaf_kind(
                 match op.as_slice() {
                     [0xb1, 0x75] => match value_u32(n) {
                         None if !given => LeafKind::LockTimeThenKey { lock: None },
-                        Some(0) | None => LeafKind::KeyWithoutLock,
+                        None => LeafKind::Unknown {},
+                        Some(0) => LeafKind::KeyWithoutLock {},
                         Some(x) if x < 500_000_000 => LeafKind::LockTimeThenKey { lock: Some(LockTime::Height(x)) },
                         Some(x) => LeafKind::LockTimeThenKey { lock: Some(LockTime::Time(x)) },
                     },
                     [0xb2, 0x75] => match value_u32(n) {
                         None if !given => LeafKind::RelativeLockThenKey { lock: None },
-                        None => LeafKind::KeyWithoutLock,
-                        Some(x) if x & (1 << 31) != 0 || x & 0xffff == 0 => LeafKind::KeyWithoutLock,
+                        None => LeafKind::Unknown {},
+                        Some(x) if x & (1 << 31) != 0 || x & 0xffff == 0 => LeafKind::KeyWithoutLock {},
                         Some(x) if x & (1 << 22) != 0 => LeafKind::RelativeLockThenKey {
                             lock: Some(RelativeLock::Seconds((x & 0xffff).saturating_mul(512))),
                         },
                         Some(x) => LeafKind::RelativeLockThenKey { lock: Some(RelativeLock::Blocks(x & 0xffff)) },
                     },
-                    _ => LeafKind::Unknown,
+                    _ => LeafKind::Unknown {},
                 }
             }
-            _ => LeafKind::Unknown,
+            _ => LeafKind::Unknown {},
         },
         Node3::Simplicity { name, leaf: l } => {
             if l.cmr != ONE_KEY_ROOT {
-                return Ok(LeafKind::Unknown);
+                return Ok(LeafKind::Unknown {});
             }
             // In a branch with a data leaf whose only value is a key. The
             // tree is at most 32 deep, so this recursion is too; each call
@@ -2780,10 +2843,10 @@ pub fn leaf_kind(
             }
             match sibling(&t.tree, name)? {
                 Some(Node3::Data { values: v, .. }) => match v.as_slice() {
-                    [one] if is_key(one) => LeafKind::KeyAloneSimplicity,
-                    _ => LeafKind::Unknown,
+                    [one] if is_key(one) => LeafKind::KeyAloneSimplicity {},
+                    _ => LeafKind::Unknown {},
                 },
-                _ => LeafKind::Unknown,
+                _ => LeafKind::Unknown {},
             }
         }
     })
@@ -2985,7 +3048,7 @@ fn walk_(
     // position and one node of the spend, and the pairs are at most the
     // template's nodes. Below no witness there is nothing to read, and the
     // equal roots already make the two alike.
-    let mut above: HashSet<usize> = HashSet::new();
+    let mut above: BTreeSet<usize> = BTreeSet::new();
     let mut seen_above: Vec<bool> = Vec::new();
     for item in template.as_ref().post_order_iter::<InternalSharing>() {
         charge(1)?;
@@ -3321,7 +3384,9 @@ pub fn narrows(s: &Final, t: &Final) -> Result<bool, String> {
     crate::budget::utility(|| {
         // Each pair of parts is looked at once: the types are shared, and walking
         // them as trees could take time exponential in their size.
-        let mut seen = std::collections::HashSet::new();
+        // Ordered, as every set keyed by a type's root is: an unkeyed hash
+        // could be made to collide.
+        let mut seen = BTreeSet::new();
         let mut stack = vec![(s, t)];
         while let Some((a, b)) = stack.pop() {
             charge(1)?;

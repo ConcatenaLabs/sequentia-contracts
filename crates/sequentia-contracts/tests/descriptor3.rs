@@ -378,7 +378,7 @@ fn every_form() {
         doc["template_hash"] = template_hash(&doc["template"]).into();
         let d = Descriptor3::from_value(&doc).unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
         let values = case.get("values").map(strings);
-        let got = readable_form(&d.template, case["leaf"].as_str().unwrap(), values.as_ref());
+        let got = readable_form(&d.template, case["leaf"].as_str().unwrap(), values.as_ref()).unwrap();
         assert_eq!(got, case["expect"].as_str(), "{}", case["name"]);
     }
     pin_steps("every_form");
@@ -502,4 +502,95 @@ fn the_type_variable_limit_is_eight_times_the_carried_templates() {
     }
     println!("the carried templates' readings make at most {} type variables ({})", most.0, most.1);
     assert!(most.0 > 0 && most.0 * 8 <= MAX_TYPE_VARS);
+}
+
+/// `leaf_kind` and `readable_form` are public and work on input: called on
+/// their own they are readings of their own, so a debug build's check that
+/// no step is taken outside a reading holds. Given values that lack a lock's
+/// value, a lock leaf is `unknown`, never a key's at any time.
+#[test]
+fn a_leaf_kind_called_on_its_own_is_a_reading_and_a_missing_lock_is_unknown() {
+    use sequentia_contracts::descriptor3::{leaf_kind, LeafKind};
+    let text = std::fs::read_to_string(root().join("templates/one_key_exit/descriptor.v3.json")).unwrap();
+    let d = Descriptor3::parse(&text).unwrap();
+    let _ = sequentia_contracts::budget::take_finished();
+    let index: BTreeMap<&str, _> = d.template.params.iter().map(|p| (p.name.as_str(), p)).collect();
+    let leaves = d.template.tree.leaves();
+    let kinds: Vec<LeafKind> = leaves.iter().map(|(n, _)| leaf_kind(&d.template, &index, n, None).unwrap()).collect();
+    assert!(kinds.iter().any(|k| matches!(k, LeafKind::RelativeLockThenKey { .. })), "{kinds:?}");
+    // Each call was a reading of its own.
+    assert_eq!(sequentia_contracts::budget::take_finished().len(), leaves.len());
+    let lock = leaves.iter().find(|(n, _)| matches!(leaf_kind(&d.template, &index, n, None), Ok(LeafKind::RelativeLockThenKey { .. }))).unwrap().0;
+    let mut values: BTreeMap<String, String> = BTreeMap::new();
+    values.insert("PK".into(), "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".into());
+    assert!(matches!(leaf_kind(&d.template, &index, lock, Some(&values)).unwrap(), LeafKind::Unknown { .. }));
+    for bad in ["5", "+0000005", "0000000G", "00000005ff"] {
+        values.insert("EXIT_DELAY".into(), bad.into());
+        assert!(matches!(leaf_kind(&d.template, &index, lock, Some(&values)).unwrap(), LeafKind::Unknown { .. }), "{bad}");
+    }
+    values.insert("EXIT_DELAY".into(), "00000005".into());
+    assert!(matches!(leaf_kind(&d.template, &index, lock, Some(&values)).unwrap(), LeafKind::RelativeLockThenKey { .. }));
+    // readable_form too.
+    let name = lock.name().unwrap();
+    let _ = sequentia_contracts::budget::take_finished();
+    assert_eq!(readable_form(&d.template, name, None).unwrap(), Some("relative-lock-then-key"));
+    assert_eq!(sequentia_contracts::budget::take_finished().len(), 1);
+}
+
+/// No set or map of the reader is keyed by a hash of what the input chooses:
+/// wasm's hasher is not keyed, so such a key could be made to collide. Each
+/// is ordered; a `HashMap` here is keyed by a node's address only.
+#[test]
+fn no_set_or_map_of_the_reader_hashes_what_the_input_chooses() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for file in ["api.rs", "budget.rs", "descriptor.rs", "descriptor3.rs", "scan3.rs"] {
+        let text = std::fs::read_to_string(src.join(file)).unwrap();
+        assert!(!text.contains("HashSet"), "{file} holds a HashSet");
+        for (i, _) in text.match_indices("HashMap<") {
+            let after = &text[i + "HashMap<".len()..];
+            assert!(after.starts_with("*const") || after.starts_with("WitnessName"), "{file}: a HashMap keyed by {}", &after[..after.find(',').unwrap_or(20).min(40)]);
+        }
+    }
+}
+
+/// Every optional field in a version 3 descriptor refuses an explicit `null`;
+/// `chains[i].genesis` and `measured` alone accept `null`.
+#[test]
+fn every_optional_v3_field_refuses_explicit_null() {
+    let base: Value = serde_json::from_str(
+        &std::fs::read_to_string(root().join("templates/one_key_exit/descriptor.v3.json")).unwrap(),
+    )
+    .unwrap();
+    let mut ok = base.clone();
+    ok["measured"] = Value::Null;
+    ok["chains"][0]["genesis"] = Value::Null;
+    Descriptor3::from_value(&ok).unwrap();
+
+    let paths: &[(&str, &[&str])] = &[
+        ("key_path", &["key_path"]),
+        ("path.leaf", &["paths", "0", "leaf"]),
+        ("path.select", &["paths", "0", "select"]),
+        ("path.signer", &["paths", "0", "signer"]),
+        ("path.continues", &["paths", "0", "continues"]),
+        ("simplicity.source", &["tree", "branch", "0", "branch", "0", "simplicity", "source"]),
+        ("simplicity.source_sha256", &["tree", "branch", "0", "branch", "0", "simplicity", "source_sha256"]),
+        ("simplicity.compiler", &["tree", "branch", "0", "branch", "0", "simplicity", "compiler"]),
+        ("simplicity.witness.role", &["tree", "branch", "0", "branch", "0", "simplicity", "witness", "0", "role"]),
+        ("simplicity.witness.label", &["tree", "branch", "0", "branch", "0", "simplicity", "witness", "0", "label"]),
+        ("tapscript.witness.type", &["tree", "branch", "1", "witness", "0", "type"]),
+        ("tapscript.witness.role", &["tree", "branch", "1", "witness", "0", "role"]),
+        ("tapscript.witness.label", &["tree", "branch", "1", "witness", "0", "label"]),
+    ];
+    for (label, segs) in paths {
+        let mut d = base.clone();
+        let mut cur = &mut d["template"];
+        for seg in &segs[..segs.len() - 1] {
+            cur = if let Ok(i) = seg.parse::<usize>() { &mut cur[i] } else { &mut cur[*seg] };
+        }
+        let last = segs[segs.len() - 1];
+        cur[last] = Value::Null;
+        d["template_hash"] = template_hash(&d["template"]).into();
+        let err = Descriptor3::from_value(&d).unwrap_err();
+        assert!(!err.is_empty(), "{label} was accepted as null");
+    }
 }

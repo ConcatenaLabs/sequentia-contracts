@@ -220,6 +220,34 @@ func checkASCII(v any, at string) error {
 // MaxFileBytes is the most bytes a descriptor file may hold.
 const MaxFileBytes = 512 * 1024
 
+// The most characters BIP173 allows a prefix and a whole string, and what
+// follows the prefix in a segwit version 1 address of a 32-byte program.
+const (
+	MaxHRPChars     = 83
+	MaxAddressChars = 90
+	V1AddressRest   = 60
+)
+
+// CheckHRP checks a chain's prefix as BIP173 gives it: 1 to 83 characters,
+// each US-ASCII 33 to 126 and none an upper-case letter, and the version 1
+// address it spells (the prefix and 60 more characters) at most 90 characters.
+func CheckHRP(hrp string) error {
+	n := utf8.RuneCountInString(hrp)
+	ok := n >= 1 && n <= MaxHRPChars
+	for _, c := range hrp {
+		if c < 33 || c > 126 || (c >= 'A' && c <= 'Z') {
+			ok = false
+		}
+	}
+	if !ok {
+		return fmt.Errorf("bech32_hrp %q is not 1 to %d characters of US-ASCII 33 to 126 in lower case (BIP173)", brief(hrp, 32), MaxHRPChars)
+	}
+	if n+V1AddressRest > MaxAddressChars {
+		return fmt.Errorf("bech32_hrp %q spells an address of %d characters, past BIP173's %d", brief(hrp, 32), n+V1AddressRest, MaxAddressChars)
+	}
+	return nil
+}
+
 // brief is at most n characters of s, for a message.
 func brief(s string, n int) string {
 	if len(s) <= n {
@@ -1022,6 +1050,9 @@ func ParseDescriptor(raw []byte) (Descriptor, error) {
 				return d, fmt.Errorf("chain %s: genesis: %v", str(cm, "name"), err)
 			}
 		}
+		if err := CheckHRP(str(cm, "bech32_hrp")); err != nil {
+			return d, fmt.Errorf("chain %s: %v", brief(str(cm, "name"), 32), err)
+		}
 		d.Chains = append(d.Chains, Chain{Name: str(cm, "name"), Bech32HRP: str(cm, "bech32_hrp")})
 	}
 	m, err := readModel(d.Version, t)
@@ -1030,6 +1061,13 @@ func ParseDescriptor(raw []byte) (Descriptor, error) {
 	}
 	if err := m.check(); err != nil {
 		return d, err
+	}
+	if d.Version == 2 {
+		b, _ := t["budget"].(map[string]any)
+		got := fmt.Sprintf(`{"max": %v, "offset": %v, "per_witness_byte": %v}`, b["max"], b["offset"], b["per_witness_byte"])
+		if want := `{"max": 4000050, "offset": 50, "per_witness_byte": 4}`; got != want {
+			return d, fmt.Errorf("budget %s is not the rule a Sequentia node applies, %s", got, want)
+		}
 	}
 	d.Template, d.TemplateHash, d.model, d.template = parts.Template, h, m, t
 	return d, nil

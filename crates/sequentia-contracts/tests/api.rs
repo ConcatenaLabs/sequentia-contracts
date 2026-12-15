@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 
 use sequentia_contracts::api::{call, MAX_REQUEST_BYTES};
 use sequentia_contracts::budget::{bound_terms, set_test_allowance, take_finished};
-use sequentia_contracts::descriptor::template_hash;
+use sequentia_contracts::descriptor::{template_hash, MAX_REFUSAL_CHARS};
+use sequentia_contracts::descriptor3::Descriptor3;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -363,16 +364,107 @@ fn a_refusal_holds_the_requests_text_only_cut_short() {
 #[test]
 fn a_request_at_the_limit_is_read_and_one_past_it_refused() {
     let text = read("templates/one_key/descriptor.v3.json");
-    let base = json!({"op": "read", "descriptor": text, "pad": ""}).to_string();
+    // Filled to the limit with whitespace after the object, which the
+    // lexical rule allows and no op reads.
+    let base = json!({"op": "read", "descriptor": text}).to_string();
     let fill = MAX_REQUEST_BYTES - base.len();
-    let at = base.replace("\"pad\":\"\"", &format!("\"pad\":\"{}\"", "a".repeat(fill)));
+    let at = format!("{base}{}", " ".repeat(fill));
     assert_eq!(at.len(), MAX_REQUEST_BYTES);
     let started = std::time::Instant::now();
     let r: Value = serde_json::from_str(&call(&at)).unwrap();
     println!("a request of {} bytes answered in {:?}", at.len(), started.elapsed());
     assert!(r.get("established").is_some(), "{r}");
-    let past = base.replace("\"pad\":\"\"", &format!("\"pad\":\"{}\"", "a".repeat(fill + 1)));
+    let past = format!("{base}{}", " ".repeat(fill + 1));
     let r: Value = serde_json::from_str(&call(&past)).unwrap();
     assert!(r["refused"].as_str().unwrap().contains("more than the limit of"), "{r}");
+    within_bounds();
+}
+
+/// Every refusal the call returns, and every refusal of the version 3
+/// reader, is cut to `MAX_REFUSAL_CHARS`, however much of the file a check
+/// quotes: here a field name of 100,000 characters.
+#[test]
+fn a_refusal_quotes_the_file_only_cut_short() {
+    let d = load("templates/one_key/descriptor.v3.json");
+    let long = "M".repeat(100_000);
+    let text = resealed(d.clone(), |t| {
+        t[long.as_str()] = json!(1);
+    });
+    let r = call(&json!({"op": "read", "descriptor": text}).to_string());
+    assert!(r.contains("unknown field") && r.len() <= MAX_REFUSAL_CHARS + 32, "{} bytes", r.len());
+    // Cut in the middle: the place and the rule both stay.
+    assert!(r.contains("template: unknown field MMM") && r.contains(" ... "), "{r}");
+    let e = Descriptor3::parse(&text).map(|_| ()).unwrap_err();
+    assert!(e.chars().count() <= MAX_REFUSAL_CHARS + 5, "{} characters", e.len());
+    // The version 1 and 2 reader too.
+    let v2 = resealed(load("templates/one_key_exit/descriptor.json"), |t| {
+        t[long.as_str()] = json!(1);
+    });
+    let e = sequentia_contracts::descriptor::Descriptor::parse(&v2).and_then(|d| d.check()).map(|_| ()).unwrap_err();
+    assert!(e.contains("unknown field") && e.chars().count() <= MAX_REFUSAL_CHARS + 5, "{} characters", e.len());
+    within_bounds();
+}
+
+/// The caller's prefix is held to the rule a file's is (BIP173 in lower case,
+/// the address at most 90 characters), even when the file lists no chain.
+#[test]
+fn the_callers_prefix_is_held_to_the_files_rule() {
+    let mut d: Value = load("templates/one_key/descriptor.v3.json");
+    d["chains"] = json!([]);
+    let text = d.to_string();
+    let v = &load("templates/one_key/vectors.v3.json")["addresses"][0];
+    let derive = |hrp: &str| ask(&json!({"op": "derive", "descriptor": text, "params": v["params"], "slots": v["slots"], "hrp": hrp}));
+    for bad in ["TB", "tB", "", "t b", &"a".repeat(84)] {
+        let r = derive(bad);
+        assert!(r["refused"].as_str().is_some_and(|w| w.contains("in lower case (BIP173)")), "{bad:?}: {r}");
+    }
+    let r = derive(&"a".repeat(31));
+    assert!(r["refused"].as_str().is_some_and(|w| w.contains("past BIP173's 90")), "{r}");
+    let r = derive(&"a".repeat(30));
+    assert_eq!(r["established"]["address"].as_str().map(str::len), Some(90), "{r}");
+    within_bounds();
+}
+
+/// `follow` takes each output as lowercase hex, as the script it derives is,
+/// so a copy in another case is refused rather than set beside it; and every
+/// op refuses a field it does not read.
+#[test]
+fn a_follow_reads_its_outputs_as_lowercase_hex_and_every_op_only_its_fields() {
+    let (c, text) = counter_with(|_| {});
+    let script = c["outputs"][c["next"]["output"].as_u64().unwrap() as usize].as_str().unwrap().to_string();
+    let f = follow(&c, &text, json!([script, script.to_uppercase()]));
+    assert!(f["refused"].as_str().is_some_and(|w| w.contains("outputs[1]") && w.contains("not lowercase hex")), "{f}");
+    let f = follow(&c, &text, json!(["MKR"]));
+    assert!(f["refused"].as_str().is_some_and(|w| w.contains("outputs[0]")), "{f}");
+    let one = read("templates/one_key/descriptor.v3.json");
+    for (op, extra) in [("read", "params"), ("read", "MKR"), ("derive", "stack"), ("walk", "outputs"), ("follow", "hrp")] {
+        let mut r = json!({"op": op, "descriptor": one});
+        r[extra] = json!([]);
+        let a = ask(&r);
+        assert!(a["refused"].as_str().is_some_and(|w| w.contains("has a field it does not read")), "{op} {extra}: {a}");
+    }
+    within_bounds();
+}
+
+/// A key is a parameter of type `Pubkey` whose role is `pubkey`: the same
+/// bytes under another role make the leaf `unknown`, never a key's.
+#[test]
+fn a_key_of_another_role_is_no_key() {
+    let d = load("templates/one_key_exit/descriptor.v3.json");
+    let kinds = |text: &str| -> Vec<String> {
+        let r = ask(&json!({"op": "read", "descriptor": text}));
+        r["established"]["leaves"].as_array().unwrap_or_else(|| panic!("{r}")).iter().map(|l| l["kind"].as_str().unwrap().to_string()).collect()
+    };
+    let before = kinds(&d.to_string());
+    assert!(before.iter().any(|k| k == "relative-lock-then-key"), "{before:?}");
+    let text = resealed(d, |t| {
+        for p in t["params"].as_array_mut().unwrap() {
+            if p["name"] == "EXIT_KEY" {
+                p["role"] = json!("hash");
+            }
+        }
+    });
+    let after = kinds(&text);
+    assert!(!after.iter().any(|k| k == "relative-lock-then-key") && after.iter().any(|k| k == "unknown"), "{after:?}");
     within_bounds();
 }

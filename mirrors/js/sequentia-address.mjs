@@ -353,8 +353,20 @@ export function checkDescriptor(d) {
   checkAscii(t, 'template');
   if (version === 1 && t.layout !== 'fixed-root') throw new Error(`layout ${t.layout} is not fixed-root`);
   if (templateHash(t) !== d.template_hash) throw new Error('template_hash does not match the template');
-  for (const c of d.chains) if (c.genesis !== null) unhex(c.genesis, 32);
+  for (const c of d.chains) {
+    if (c.genesis !== null) unhex(c.genesis, 32);
+    try {
+      checkHrp(c.bech32_hrp);
+    } catch (e) {
+      throw new Error(`chain ${brief(c.name, 32)}: ${e.message}`);
+    }
+  }
   checkModel(model(d));
+  const b = t.budget;
+  if (version === 2 && (b.per_witness_byte !== SEQUENTIA_BUDGET.per_witness_byte
+      || b.offset !== SEQUENTIA_BUDGET.offset || b.max !== SEQUENTIA_BUDGET.max)) {
+    throw new Error(`budget ${JSON.stringify(b)} is not the rule a Sequentia node applies, ${JSON.stringify(SEQUENTIA_BUDGET)}`);
+  }
 }
 
 export const MAX_FILE_BYTES = 512 * 1024;
@@ -658,7 +670,26 @@ function polymod(values) {
 }
 
 // bech32m (BIP350), witness version 1.
+export const MAX_HRP_CHARS = 83;
+export const MAX_ADDRESS_CHARS = 90;
+export const V1_ADDRESS_REST = 60;
+
+// A chain's prefix, as BIP173 gives it: 1 to 83 characters, each US-ASCII 33
+// to 126 and none an upper-case letter, and the version 1 address it spells
+// (the prefix and 60 more characters) at most 90 characters.
+export function checkHrp(hrp) {
+  const chars = [...hrp];
+  if (chars.length < 1 || chars.length > MAX_HRP_CHARS
+      || chars.some((c) => c.codePointAt(0) < 33 || c.codePointAt(0) > 126 || (c >= 'A' && c <= 'Z'))) {
+    throw new Error(`bech32_hrp ${JSON.stringify(brief(hrp, 32))} is not 1 to ${MAX_HRP_CHARS} characters of US-ASCII 33 to 126 in lower case (BIP173)`);
+  }
+  if (chars.length + V1_ADDRESS_REST > MAX_ADDRESS_CHARS) {
+    throw new Error(`bech32_hrp ${JSON.stringify(brief(hrp, 32))} spells an address of ${chars.length + V1_ADDRESS_REST} characters, past BIP173's ${MAX_ADDRESS_CHARS}`);
+  }
+}
+
 export function segwitV1Address(hrp, program) {
+  checkHrp(hrp);
   const data = [1];
   let acc = 0;
   let bits = 0;

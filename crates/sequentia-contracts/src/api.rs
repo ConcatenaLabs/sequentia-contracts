@@ -7,7 +7,8 @@
 //! `follow`; `descriptor`, the file's text; and as the op needs, `params` and
 //! `slots` (each a name to lowercase hex), `hrp` (the bech32 prefix of the
 //! caller's network, for an address), `stack` (a spend's witness stack, each
-//! item hex) and `outputs` (each of a transaction's output scripts, hex).
+//! item hex) and `outputs` (each of a transaction's output scripts, lowercase
+//! hex). A field the op does not read is refused.
 //!
 //! Every answer is a pair of typed parts. `established` holds only values of
 //! the types in [`established`], each built by a constructor here from what
@@ -32,7 +33,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::budget::{self, charge_len};
-use crate::descriptor::{brief, Param};
+use crate::descriptor::{brief, cut_refusal, Param};
 use crate::descriptor3::{follow_stack_typed, leaf_kind, walk_stack, Descriptor3, Follow, LeafKind, Node3};
 
 /// The most bytes a request may hold: a file of the most bytes, a spend's
@@ -126,6 +127,8 @@ pub mod established {
     pub struct SpendValue(Value);
 
     impl SpendValue {
+        /// Built only from values returned by [`crate::descriptor3::walk_stack`],
+        /// read from the spend's bits under the program's declared type.
         pub(super) fn read(v: &Value) -> Self {
             Self(v.clone())
         }
@@ -267,16 +270,21 @@ pub fn call(request: &str) -> String {
         budget::measure(|m| m.request = m.request.saturating_add(request.len() as u64));
         let text = match answer(request) {
             Ok(text) => text,
-            // The refusal is built here, inside the reading, and holds the
-            // request's or the file's text only through `brief`.
-            Err(why) => serde_json::to_string(&Refused { refused: &why }).map_err(|e| e.to_string())?,
+            // The refusal is built here, inside the reading, and cut to
+            // MAX_REFUSAL_CHARS (`cut_refusal`): it never quotes the request or
+            // the file whole.
+            Err(why) => {
+                charge_len(why.len())?;
+                serde_json::to_string(&Refused { refused: &cut_refusal(&why) })
+                    .map_err(|e| e.to_string())?
+            }
         };
         charge_len(text.len())?;
         Ok(text)
     });
     // Only the allowance's own refusal, or a failure to write JSON, ends here.
     answered.unwrap_or_else(|why| {
-        serde_json::to_string(&Refused { refused: &brief(&why, 256) })
+        serde_json::to_string(&Refused { refused: &cut_refusal(&why) })
             .unwrap_or_else(|_| String::from(r#"{"refused":"the answer could not be written"}"#))
     })
 }
@@ -362,6 +370,20 @@ fn answer(request: &str) -> Result<String, String> {
     }
     let r = crate::descriptor::parse_request_json(request.as_bytes())?;
     let op = r.get("op").and_then(Value::as_str).ok_or("the request names no op")?;
+    // Each op reads its own fields; a field it does not read is refused, not
+    // passed over.
+    let fields: &[&str] = match op {
+        "read" => &["op", "descriptor"],
+        "derive" => &["op", "descriptor", "params", "slots", "hrp"],
+        "walk" => &["op", "descriptor", "params", "slots", "stack"],
+        "follow" => &["op", "descriptor", "params", "slots", "stack", "outputs"],
+        other => return Err(format!("op {} is not read, derive, walk or follow", brief(other, 32))),
+    };
+    let object = r.as_object().ok_or("the request is not an object")?;
+    charge_len(object.len())?;
+    if let Some(k) = object.keys().find(|k| !fields.contains(&k.as_str())) {
+        return Err(format!("the {op} request has a field it does not read: {}", brief(k, 32)));
+    }
     let text = r.get("descriptor").and_then(Value::as_str).ok_or("the request holds no descriptor text")?;
     let d = Descriptor3::parse(text)?;
     let (params, slots) = (strings(&r, "params")?, strings(&r, "slots")?);
@@ -407,6 +429,8 @@ fn answer(request: &str) -> Result<String, String> {
                 None => None,
                 Some(hrp) => {
                     let hrp = hrp.as_str().ok_or("hrp is not text")?;
+                    // The caller's prefix is held to the rule a file's is.
+                    crate::descriptor::check_hrp(hrp)?;
                     if !d.chains.is_empty() && !d.chains.iter().any(|c| c.bech32_hrp == hrp) {
                         return Err(format!("the descriptor lists no chain whose prefix is {}", brief(hrp, 32)));
                     }
@@ -434,10 +458,13 @@ fn answer(request: &str) -> Result<String, String> {
                 Some(Node3::Tapscript { witness, .. }) => witness.iter().map(|w| w.name.clone()).collect(),
                 _ => Vec::new(),
             };
+            // Each declared witness's place, looked up once per value read.
+            charge_len(declared.len())?;
+            let place_of: BTreeMap<&str, usize> = declared.iter().enumerate().map(|(i, w)| (w.as_str(), i)).collect();
             let mut values = Vec::with_capacity(reading.len());
             for (name, v) in &reading {
                 budget::charge(1)?;
-                let witness = declared.iter().position(|w| w == name).ok_or("the walk read a witness the leaf does not declare")?;
+                let witness = *place_of.get(name.as_str()).ok_or("the walk read a witness the leaf does not declare")?;
                 values.push(WitnessRead { witness, value: SpendValue::read(v) });
             }
             json(&Answer {
@@ -446,13 +473,25 @@ fn answer(request: &str) -> Result<String, String> {
             })
         }
         "follow" => {
-            let found = follow_stack_typed(&d, &params, &slots, &stack()?, &list(&r, "outputs")?)?;
+            // Each output is a scriptPubKey in lowercase hex, as the one the
+            // reader derives is: a copy in another case is no match, and is
+            // refused rather than set beside it.
+            let outputs = list(&r, "outputs")?;
+            for (i, o) in outputs.iter().enumerate() {
+                budget::charge(1)?;
+                crate::descriptor::check_hex(o).map_err(|e| format!("outputs[{i}]: {e}"))?;
+            }
+            let found = follow_stack_typed(&d, &params, &slots, &stack()?, &outputs)?;
             let (established, next_state) = match found {
                 Follow::Found { output, slots: next } => {
+                    // Each slot's place, looked up once per slot matched.
+                    charge_len(d.template.slots.len())?;
+                    let place_of: BTreeMap<&str, usize> =
+                        d.template.slots.iter().enumerate().map(|(i, p)| (p.name.as_str(), i)).collect();
                     let mut out = Vec::with_capacity(next.len());
                     for (name, v) in &next {
                         budget::charge(1)?;
-                        let slot = d.template.slots.iter().position(|p| &p.name == name).ok_or("a slot the template does not have")?;
+                        let slot = *place_of.get(name.as_str()).ok_or("a slot the template does not have")?;
                         out.push(SlotValue { slot, value: Hex::matched_slot(v) });
                     }
                     (
@@ -489,7 +528,8 @@ mod tests {
 
     /// The answer's text, or the refusal's, is charged inside the call's
     /// one reading: the call takes the steps of the work before it and as
-    /// many more as the text has bytes.
+    /// many more as the text has bytes (a refusal's reason too, before it is
+    /// cut).
     #[test]
     fn the_answer_and_the_refusal_are_charged_inside_the_reading() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/one_key/descriptor.v3.json");
@@ -500,10 +540,12 @@ mod tests {
         ] {
             let request = request.to_string();
             let _ = budget::take_finished();
-            let _ = budget::reading(|| Ok(answer(&request)));
+            let answered = budget::reading(|| Ok(answer(&request))).unwrap();
             let work = steps();
+            // A refusal is charged by its length before it is cut.
+            let why = answered.err().map_or(0, |w| w.len() as u64);
             let out = call(&request);
-            assert_eq!(steps(), work + out.len() as u64, "{out}");
+            assert_eq!(steps(), work + why + out.len() as u64, "{out}");
         }
     }
 }

@@ -232,7 +232,7 @@ pub fn seal_file(path: &Path) -> Result<String, String> {
     let mut d = crate::descriptor::parse_descriptor_json(text.as_bytes())?;
     seal_value(&mut d, &mut |source| {
         let p = dir.join(source);
-        let raw = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let raw = crate::descriptor::read_source(&p)?;
         crate::expand(&raw)
     })?;
     Ok(pretty(&d))
@@ -249,7 +249,7 @@ pub fn check_sources(d: &Value, dir: &Path) -> Result<(), String> {
         let mut sealed = d.clone();
         seal_value(&mut sealed, &mut |source| {
             let p = dir.join(source);
-            let raw = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let raw = crate::descriptor::read_source(&p)?;
             crate::expand(&raw)
         })?;
         if &sealed != d {

@@ -52,7 +52,7 @@ struct Config {
 
 fn read_config(project: &Path) -> Result<Config, String> {
     let path = project.join(CONFIG_FILENAME);
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = crate::descriptor::read_file_text(&path)?;
     let table: toml::Table = text
         .parse()
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -203,8 +203,7 @@ pub fn project(dir: &Path) -> Result<Project, String> {
     let main = FunctionName::main();
     let mut entries = Vec::new();
     for path in files {
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = crate::descriptor::read_source(&path)?;
         if let Ok(program) = parse::Program::parse_from_str(&text) {
             if declares_main(program.items(), &main) {
                 entries.push(path);

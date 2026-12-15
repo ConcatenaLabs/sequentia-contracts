@@ -1019,7 +1019,7 @@ fn next_json(n: &Next) -> Value {
 /// script holding one atom more.
 fn vault_top_up() -> Result<(Value, Strings, Strings, Vec<Vec<u8>>, Vec<String>), String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/pignus_vault");
-    let read = |f: &str| std::fs::read_to_string(root.join(f)).map_err(|e| e.to_string());
+    let read = |f: &str| crate::descriptor::read_file_text(&root.join(f));
     let d = crate::descriptor::parse_json(&read("descriptor.v3.json")?)?;
     let v = crate::descriptor::parse_json(&read("vectors.v3.json")?)?;
     let inst = &v["addresses"][0];
@@ -1367,6 +1367,14 @@ fn selectors() -> Result<Value, String> {
 ///
 /// # Errors
 /// When a file differs (with `check`) or cannot be written.
+/// At most `n` bytes of a file and one more; `None` when it cannot be read.
+fn read_at_most(path: &std::path::Path, n: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take((n as u64).saturating_add(1)).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
 pub fn write(dir: &std::path::Path, check: bool) -> Result<String, String> {
     let all = generate()?;
     let mut differ = Vec::new();
@@ -1374,7 +1382,11 @@ pub fn write(dir: &std::path::Path, check: bool) -> Result<String, String> {
         let path = dir.join(name);
         let text = pretty(v);
         if check {
-            if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            // At most the generated text's length and one byte more is read:
+            // a longer file is one that differs, and is never read whole.
+            // (`hostile.json` is larger than a descriptor file may be, so the
+            // limit is the text compared, not `read_file`'s.)
+            if read_at_most(&path, text.len()).as_deref() != Some(text.as_bytes()) {
                 differ.push(name.to_string());
             }
         } else {

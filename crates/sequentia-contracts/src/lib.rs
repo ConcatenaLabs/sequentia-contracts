@@ -69,7 +69,7 @@ pub fn expand(source: &str) -> Result<String, String> {
     let dir = helpers_dir();
     expand_with(source, &mut |name| {
         let path = dir.join(format!("{name}.simf"));
-        std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+        crate::descriptor::read_source(&path)
     })
 }
 

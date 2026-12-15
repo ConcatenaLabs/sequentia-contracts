@@ -629,3 +629,133 @@ fn a_models_script_and_data_are_readings_of_their_own() {
     }
     assert!(found.0 || found.1, "the template has a script or a data leaf");
 }
+
+/// A Simplicity source, a leaf's or a helper's, enters through one loader
+/// capped at `MAX_SOURCE_BYTES`; and the commands that read a stream or a
+/// directory of vectors read each under its limit: `seqc expand`, `lint`,
+/// `run`, `descriptor costs` and `descriptor vectors3 --check`.
+#[test]
+fn every_source_and_stream_is_read_under_its_limit() {
+    use sequentia_contracts::descriptor::{read_source, MAX_SOURCE_BYTES};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let zero = Path::new("/dev/zero");
+    if !zero.exists() {
+        return;
+    }
+    let limit = format!("more than the limit of {MAX_SOURCE_BYTES}");
+    assert!(read_source(zero).unwrap_err().contains(&limit));
+    let seqc = env!("CARGO_BIN_EXE_seqc");
+    for args in [&["expand", "/dev/zero"][..], &["lint", "/dev/zero"][..]] {
+        let out = Command::new(seqc).args(args).output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success() && text.contains(&limit), "{args:?}: {text}");
+    }
+    // A stream past a request's limit, on one line.
+    let long = vec![b'a'; sequentia_contracts::api::MAX_REQUEST_BYTES + 2];
+    for args in [&["run"][..], &["descriptor", "costs"][..]] {
+        let mut child = Command::new(seqc).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let bytes = long.clone();
+        let writer = std::thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+        });
+        let out = child.wait_with_output().unwrap();
+        let _ = writer.join();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success() && text.contains("more than the limit of"), "{args:?}: {}", &text[..text.len().min(300)]);
+    }
+    // A vector file past the limit is one that differs, not one read whole.
+    let dir = std::env::temp_dir().join(format!("vectors3-limit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = dir.join("hostile.json");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(zero, &link).unwrap();
+    let out = Command::new(seqc).args(["descriptor", "vectors3"]).arg(&dir).arg("--check").output().unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success() && text.contains("hostile.json"), "{text}");
+}
+
+/// `seqc descriptor parse` reads a version 1 or 2 file with exactly the
+/// checks the mirrors make (`Descriptor::check`): a budget other than
+/// Sequentia's is refused by every reader; the compiler's name and version,
+/// which only `validate` holds to the pinned compiler, are read as given.
+#[test]
+fn the_parse_command_checks_what_the_mirrors_check() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let parse = |text: String| -> Value {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_seqc"))
+            .args(["descriptor", "parse"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let base: Value = serde_json::from_str(&std::fs::read_to_string(root().join("templates/one_key_exit/descriptor.json")).unwrap()).unwrap();
+    let resealed = |edit: &dyn Fn(&mut Value)| -> String {
+        let mut d = base.clone();
+        edit(&mut d["template"]);
+        d["template_hash"] = json!(sequentia_contracts::descriptor::template_hash(&d["template"]));
+        d.to_string()
+    };
+    assert_eq!(parse(base.to_string()), json!({"read": true}));
+    let compiler = resealed(&|t| {
+        for x in ["/tree/branch/0/simplicity/compiler/version", "/tree/branch/0/branch/0/simplicity/compiler/version"] {
+            if let Some(v) = t.pointer_mut(x) {
+                *v = json!("0.0.1");
+            }
+        }
+    });
+    assert!(compiler.contains("0.0.1"));
+    assert_eq!(parse(compiler.clone()), json!({"read": true}));
+    let d = Descriptor::parse(&compiler).unwrap();
+    assert!(d.check().is_ok());
+    assert!(d.validate(&root().join("templates/one_key_exit")).unwrap_err().contains("this repository pins"));
+    let budget = resealed(&|t| t["budget"]["offset"] = json!(51));
+    assert!(parse(budget)["refused"].as_str().unwrap().contains("is not the rule a Sequentia node applies"));
+}
+
+/// Optional fields in vector leaves refuse an explicit `null`, `address`
+/// enforces the prefix rule directly, and an oversized multi-byte UTF-8
+/// request on `seqc descriptor call` reports the size limit rather than
+/// invalid UTF-8.
+#[test]
+fn optional_nulls_address_hrp_and_oversized_utf8_call_are_refused() {
+    use sequentia_contracts::descriptor::{address, LeafVector};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    for field in ["control_block", "script", "data"] {
+        let mut v = json!({"hash": "00".repeat(32)});
+        v[field] = Value::Null;
+        let err = serde_json::from_value::<LeafVector>(v).unwrap_err().to_string();
+        assert!(err.contains("is not a string"), "{field}: {err}");
+    }
+    let key = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    assert!(address(key, "TB").is_none());
+    assert!(address(key, &"a".repeat(31)).is_none());
+    assert_eq!(address(key, &"a".repeat(30)).map(|s| s.len()), Some(90));
+    // Multi-byte UTF-8 ("é", 2 bytes) straddling MAX_REQUEST_BYTES + 1.
+    let limit = sequentia_contracts::api::MAX_REQUEST_BYTES;
+    let mut bytes = vec![b' '; limit - 1];
+    bytes.extend_from_slice("é".as_bytes());
+    bytes.extend_from_slice("é".as_bytes());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_seqc"))
+        .args(["descriptor", "call"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&bytes);
+    });
+    let out = child.wait_with_output().unwrap();
+    let _ = writer.join();
+    let ans: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(ans["refused"].as_str().unwrap().contains("more than the limit of"), "{ans}");
+}
