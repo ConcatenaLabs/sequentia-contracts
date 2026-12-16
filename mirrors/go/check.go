@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // NUMSKey is BIP341's point with no known discrete logarithm: an output whose
@@ -216,59 +217,280 @@ func checkASCII(v any, at string) error {
 	return nil
 }
 
-// checkNoRepeats refuses JSON text in which an object names a field twice,
-// since readers differ on which of the two they keep, that nests arrays and
-// objects deeper than maxJSONDepth, or that has text after the value.
-func checkNoRepeats(raw []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var walk func(depth int) error
-	walk = func(depth int) error {
-		tok, err := dec.Token()
+// MaxFileBytes is the most bytes a descriptor file may hold.
+const MaxFileBytes = 512 * 1024
+
+// The most characters BIP173 allows a prefix and a whole string, and what
+// follows the prefix in a segwit version 1 address of a 32-byte program.
+const (
+	MaxHRPChars     = 83
+	MaxAddressChars = 90
+	V1AddressRest   = 60
+)
+
+// CheckHRP checks a chain's prefix as BIP173 gives it: 1 to 83 characters,
+// each US-ASCII 33 to 126 and none an upper-case letter, and the version 1
+// address it spells (the prefix and 60 more characters) at most 90 characters.
+func CheckHRP(hrp string) error {
+	n := utf8.RuneCountInString(hrp)
+	ok := n >= 1 && n <= MaxHRPChars
+	for _, c := range hrp {
+		if c < 33 || c > 126 || (c >= 'A' && c <= 'Z') {
+			ok = false
+		}
+	}
+	if !ok {
+		return fmt.Errorf("bech32_hrp %q is not 1 to %d characters of US-ASCII 33 to 126 in lower case (BIP173)", brief(hrp, 32), MaxHRPChars)
+	}
+	if n+V1AddressRest > MaxAddressChars {
+		return fmt.Errorf("bech32_hrp %q spells an address of %d characters, past BIP173's %d", brief(hrp, 32), n+V1AddressRest, MaxAddressChars)
+	}
+	return nil
+}
+
+// brief is at most n characters of s, for a message.
+func brief(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
+
+// checkJSONText is the lexical rule for a descriptor file (docs/descriptor.md,
+// The file's text), checked on its bytes before encoding/json reads them: at
+// most 512 KiB of UTF-8 with no byte order mark; numbers of digits only, no
+// leading zero, below 2^53; string escapes valid, a surrogate escape only as a
+// pair; no raw control character in a string; spaces, tabs, line feeds and
+// carriage returns only between tokens; an object names a field once; at most
+// 300 levels of arrays and objects; nothing after the value.
+func checkJSONText(data []byte) error {
+	if len(data) > MaxFileBytes {
+		return fmt.Errorf("the file is %d bytes, more than the limit of %d", len(data), MaxFileBytes)
+	}
+	if !utf8.Valid(data) {
+		return errors.New("the file is not UTF-8")
+	}
+	if bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}) {
+		return errors.New("the file starts with a byte order mark")
+	}
+	n, i := len(data), 0
+	malformed := func() error { return fmt.Errorf("the JSON is malformed at byte %d", i) }
+	ws := func() {
+		for i < n && (data[i] == ' ' || data[i] == '\t' || data[i] == '\n' || data[i] == '\r') {
+			i++
+		}
+	}
+	invalid := errors.New("a string holds an invalid escape")
+	unpaired := errors.New("a string holds an unpaired surrogate escape")
+	hex4 := func(at int) (int, error) {
+		if at+4 > n {
+			return 0, invalid
+		}
+		v := 0
+		for _, c := range data[at : at+4] {
+			switch {
+			case c >= '0' && c <= '9':
+				v = v<<4 | int(c-'0')
+			case c >= 'a' && c <= 'f':
+				v = v<<4 | int(c-'a'+10)
+			case c >= 'A' && c <= 'F':
+				v = v<<4 | int(c-'A'+10)
+			default:
+				return 0, invalid
+			}
+		}
+		return v, nil
+	}
+	// The string at i, decoded; i after its closing quote.
+	str := func() (string, error) {
+		start := i
+		i++
+		for {
+			if i >= n {
+				return "", malformed()
+			}
+			c := data[i]
+			switch {
+			case c == '"':
+				i++
+				var s string
+				if err := json.Unmarshal(data[start:i], &s); err != nil {
+					return "", malformed()
+				}
+				return s, nil
+			case c < 0x20:
+				return "", errors.New("a string holds a raw control character")
+			case c == '\\':
+				if i+1 >= n {
+					return "", invalid
+				}
+				e := data[i+1]
+				if e == 'u' {
+					u, err := hex4(i + 2)
+					if err != nil {
+						return "", err
+					}
+					switch {
+					case u >= 0xdc00 && u <= 0xdfff:
+						return "", unpaired
+					case u >= 0xd800 && u <= 0xdbff:
+						if i+8 > n || data[i+6] != '\\' || data[i+7] != 'u' {
+							return "", unpaired
+						}
+						w, err := hex4(i + 8)
+						if err != nil {
+							return "", err
+						}
+						if w < 0xdc00 || w > 0xdfff {
+							return "", unpaired
+						}
+						i += 12
+					default:
+						i += 6
+					}
+					continue
+				}
+				if !strings.ContainsRune(`"\\/bfnrt`, rune(e)) {
+					return "", invalid
+				}
+				i += 2
+			default:
+				i++
+			}
+		}
+	}
+	isNumberByte := func(c byte) bool { return c >= '0' && c <= '9' || strings.IndexByte("+-.eE", c) >= 0 }
+	number := func() error {
+		start := i
+		for i < n && isNumberByte(data[i]) {
+			i++
+		}
+		token := string(data[start:i])
+		ok := len(token) > 0 && len(token) <= 16 && !(len(token) > 1 && token[0] == '0')
+		for _, c := range token {
+			ok = ok && c >= '0' && c <= '9'
+		}
+		if ok {
+			v, err := strconv.ParseUint(token, 10, 64)
+			ok = err == nil && v < 1<<53
+		}
+		if !ok {
+			return fmt.Errorf("%s is not an integer in [0, 2^53)", brief(token, 32))
+		}
+		return nil
+	}
+	// Iterative: a stack of the open containers, each object with its field
+	// names (nil for an array).
+	var stack []map[string]bool
+	field := func(names map[string]bool) error {
+		if i >= n || data[i] != '"' {
+			return malformed()
+		}
+		k, err := str()
 		if err != nil {
 			return err
 		}
-		delim, ok := tok.(json.Delim)
-		if !ok {
-			return nil
+		if names[k] {
+			return fmt.Errorf("field %s appears twice", brief(k, 64))
 		}
-		if depth+1 > maxJSONDepth {
-			return fmt.Errorf("the JSON nests deeper than %d levels", maxJSONDepth)
+		names[k] = true
+		ws()
+		if i >= n || data[i] != ':' {
+			return malformed()
 		}
-		switch delim {
-		case '{':
-			seen := map[string]bool{}
-			for dec.More() {
-				kt, err := dec.Token()
-				if err != nil {
-					return err
+		i++
+		ws()
+		return nil
+	}
+	ws()
+	for {
+		// A value at i.
+		if i >= n {
+			return malformed()
+		}
+		c := data[i]
+		switch {
+		case c == '{' || c == '[':
+			if len(stack) >= maxJSONDepth {
+				return fmt.Errorf("the JSON nests deeper than %d levels", maxJSONDepth)
+			}
+			i++
+			ws()
+			if c == '{' {
+				stack = append(stack, map[string]bool{})
+				if i < n && data[i] == '}' {
+					i++
+					stack = stack[:len(stack)-1]
+				} else {
+					if err := field(stack[len(stack)-1]); err != nil {
+						return err
+					}
+					continue
 				}
-				k, _ := kt.(string)
-				if seen[k] {
-					return fmt.Errorf("field %s appears twice", k)
-				}
-				seen[k] = true
-				if err := walk(depth + 1); err != nil {
-					return err
+			} else {
+				stack = append(stack, nil)
+				if i < n && data[i] == ']' {
+					i++
+					stack = stack[:len(stack)-1]
+				} else {
+					continue
 				}
 			}
-		case '[':
-			for dec.More() {
-				if err := walk(depth + 1); err != nil {
-					return err
+		case c == '"':
+			if _, err := str(); err != nil {
+				return err
+			}
+		case c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.':
+			if err := number(); err != nil {
+				return err
+			}
+		case bytes.HasPrefix(data[i:], []byte("true")):
+			i += 4
+		case bytes.HasPrefix(data[i:], []byte("false")):
+			i += 5
+		case bytes.HasPrefix(data[i:], []byte("null")):
+			i += 4
+		default:
+			return malformed()
+		}
+		// After a value: close containers or go on to the next element.
+		next := false
+		for !next {
+			ws()
+			if len(stack) == 0 {
+				if i != n {
+					return errors.New("the JSON has text after its value")
 				}
+				return nil
+			}
+			top := stack[len(stack)-1]
+			switch {
+			case i < n && data[i] == ',':
+				i++
+				ws()
+				if top != nil {
+					if err := field(top); err != nil {
+						return err
+					}
+				}
+				next = true
+			case i < n && (top == nil && data[i] == ']' || top != nil && data[i] == '}'):
+				i++
+				stack = stack[:len(stack)-1]
+			default:
+				return malformed()
 			}
 		}
-		_, err = dec.Token()
-		return err
 	}
-	if err := walk(0); err != nil {
-		return err
+}
+
+// ParseJSON reads JSON text once checkJSONText has passed it, numbers as
+// json.Number.
+func ParseJSON(raw []byte) (any, error) {
+	if err := checkJSONText(raw); err != nil {
+		return nil, err
 	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("trailing data after the JSON value")
-	}
-	return nil
+	return decodeNumbers(raw)
 }
 
 func decodeNumbers(raw []byte) (any, error) {
@@ -774,14 +996,8 @@ func (m *model) value(values map[string]string, name string) ([]byte, error) {
 // parameter, slot or path that breaks a rule of the specification.
 func ParseDescriptor(raw []byte) (Descriptor, error) {
 	var d Descriptor
-	if err := checkNoRepeats(raw); err != nil {
-		return d, err
-	}
-	v, err := decodeNumbers(raw)
+	v, err := ParseJSON(raw)
 	if err != nil {
-		return d, err
-	}
-	if err := checkNumbers(v, "descriptor"); err != nil {
 		return d, err
 	}
 	top, ok := v.(map[string]any)
@@ -795,8 +1011,14 @@ func ParseDescriptor(raw []byte) (Descriptor, error) {
 		shape, d.Version = templateV1, 1
 	case "2":
 		shape, d.Version = templateV2, 2
+	case "3":
+		return d, errors.New("descriptor version 3 is read by the Rust reader alone (seqc, or its wasm module), not by this reader")
 	default:
-		return d, fmt.Errorf("descriptor version %v is not 1 or 2", top["descriptor"])
+		return d, fmt.Errorf("descriptor version %s is not 1 or 2", brief(fmt.Sprint(top["descriptor"]), 64))
+	}
+	// The version first, then every number.
+	if err := checkNumbers(v, "descriptor"); err != nil {
+		return d, err
 	}
 	if err := checkShape(v, descriptorShape(shape), "descriptor"); err != nil {
 		return d, err
@@ -828,6 +1050,9 @@ func ParseDescriptor(raw []byte) (Descriptor, error) {
 				return d, fmt.Errorf("chain %s: genesis: %v", str(cm, "name"), err)
 			}
 		}
+		if err := CheckHRP(str(cm, "bech32_hrp")); err != nil {
+			return d, fmt.Errorf("chain %s: %v", brief(str(cm, "name"), 32), err)
+		}
 		d.Chains = append(d.Chains, Chain{Name: str(cm, "name"), Bech32HRP: str(cm, "bech32_hrp")})
 	}
 	m, err := readModel(d.Version, t)
@@ -836,6 +1061,13 @@ func ParseDescriptor(raw []byte) (Descriptor, error) {
 	}
 	if err := m.check(); err != nil {
 		return d, err
+	}
+	if d.Version == 2 {
+		b, _ := t["budget"].(map[string]any)
+		got := fmt.Sprintf(`{"max": %v, "offset": %v, "per_witness_byte": %v}`, b["max"], b["offset"], b["per_witness_byte"])
+		if want := `{"max": 4000050, "offset": 50, "per_witness_byte": 4}`; got != want {
+			return d, fmt.Errorf("budget %s is not the rule a Sequentia node applies, %s", got, want)
+		}
 	}
 	d.Template, d.TemplateHash, d.model, d.template = parts.Template, h, m, t
 	return d, nil

@@ -1,0 +1,149 @@
+{
+  "descriptor": 3,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "sequentia/one-key-exit",
+    "params": [
+      {
+        "label": "Owner key",
+        "name": "PK",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Exit key",
+        "name": "EXIT_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Exit delay",
+        "name": "EXIT_DELAY",
+        "role": "sequence",
+        "type": "u32"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Spends the output into any transaction PK signs, the signature covering the whole transaction, this leaf and the chain.",
+        "leaf": "spend_leaf",
+        "name": "spend",
+        "signer": "SIG",
+        "who": "the holder of PK"
+      },
+      {
+        "effect": "Spends the output into any transaction EXIT_KEY signs once the coin has waited EXIT_DELAY since it confirmed: a BIP68 relative lock, in blocks, or in units of 512 seconds when bit 22 is set.",
+        "leaf": "exit_leaf",
+        "name": "exit",
+        "signer": "EXIT_SIG",
+        "who": "the holder of EXIT_KEY"
+      }
+    ],
+    "slots": [],
+    "summary": "One key spends at any time; an exit key spends once the coin has waited out a relative delay.",
+    "tree": {
+      "branch": [
+        {
+          "branch": [
+            {
+              "leaf": "spend_leaf",
+              "simplicity": {
+                "cmr": "c1a71ea2b1ccb88c315419a16ab142eab3864976863ee3c23ccb6bcaeee546fa",
+                "compiler": {
+                  "name": "simplicityhl",
+                  "version": "0.7.2"
+                },
+                "max_cost_wu": 72,
+                "program": "41dAoQYnZ0ECYoMPoFGq5AhAoNo1YggGAG0DgRNgAAj4cXghCRQzohnOQs8/+3xpn819ObmnDkhDQn925GJoUwiWnfmwmLhcMBQMwtrNugEYBHAcCC4mOKNjAQJwg/F4IFrAUHGQ",
+                "source": "one_key_exit.simf",
+                "source_sha256": "fc2b570db1d96b243c86d5aee1e2b6838fb6c10971b07ac34771ba2e7a423771",
+                "witness": [
+                  {
+                    "name": "PK",
+                    "source": "param:PK",
+                    "type": "Pubkey"
+                  },
+                  {
+                    "name": "SIG",
+                    "source": "signature:sig_all_hash:PK",
+                    "type": "Signature"
+                  }
+                ],
+                "witness_nodes": [
+                  "PK",
+                  "SIG"
+                ]
+              }
+            },
+            {
+              "data": [
+                "PK"
+              ],
+              "leaf": "params"
+            }
+          ]
+        },
+        {
+          "leaf": "exit_leaf",
+          "tapscript": [
+            {
+              "num": "EXIT_DELAY"
+            },
+            "b275",
+            {
+              "push": "EXIT_KEY"
+            },
+            "ac"
+          ],
+          "witness": [
+            {
+              "name": "EXIT_SIG",
+              "source": "signature:bip341_default:EXIT_KEY"
+            }
+          ]
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "65ea9e55051649c0dd0f01d89c952bd1c89631b082b8be6d7a9eca95542a9089",
+  "chains": [
+    {
+      "bech32_hrp": "tb",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "name": "sequentia-testnet"
+    },
+    {
+      "bech32_hrp": "ert",
+      "genesis": null,
+      "name": "elementsregtest"
+    }
+  ],
+  "measured": {
+    "exit": {
+      "transaction": "the same, by the tapscript leaf once the delay has passed",
+      "vsize": 207,
+      "weight": 828,
+      "witness_stack_items_bytes": [
+        64,
+        40,
+        65
+      ]
+    },
+    "source": "harness/records/d2.json",
+    "spend": {
+      "budget_wu": 1378,
+      "cost_bound_wu": 72,
+      "program_bytes": 102,
+      "transaction": "one input, one output and a fee output, all explicit, by the Simplicity leaf",
+      "vsize": 247,
+      "weight": 987,
+      "witness_bytes": 96
+    }
+  }
+}

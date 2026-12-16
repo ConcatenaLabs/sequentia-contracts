@@ -1,0 +1,1055 @@
+{
+ "about": "The lexical rule for a descriptor file, checked on its bytes before any JSON library reads them (docs/descriptor.md, The file's text). Each case: the file's bytes as hex, or a recipe (prefix, then fill repeated, then suffix, to total bytes); and either the JSON value every reader reads (value; for a recipe, the SHA-256 of that value written as compact JSON with sorted keys) or the part every reader's refusal holds (refused). Written by mirrors/fixtures/lexical.py.",
+ "cases": [
+  {
+   "name": "zero",
+   "hex": "7b226e223a307d",
+   "value": {
+    "n": 0
+   }
+  },
+  {
+   "name": "2^53 - 1",
+   "hex": "7b226e223a393030373139393235343734303939317d",
+   "value": {
+    "n": 9007199254740991
+   }
+  },
+  {
+   "name": "2^53",
+   "hex": "7b226e223a393030373139393235343734303939327d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "minus zero",
+   "hex": "7b226e223a2d307d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "a negative integer",
+   "hex": "7b226e223a2d317d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "a plus sign",
+   "hex": "7b226e223a2b317d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "a leading zero",
+   "hex": "7b226e223a30317d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "a fraction",
+   "hex": "7b226e223a312e307d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "an exponent",
+   "hex": "7b226e223a3165327d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "a capital exponent",
+   "hex": "7b226e223a3145327d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "a leading point",
+   "hex": "7b226e223a2e357d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "a 400-digit number",
+   "hex": "7b226e223a393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939393939397d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "a number at the top",
+   "hex": "37",
+   "value": 7
+  },
+  {
+   "name": "true, false and null",
+   "hex": "5b747275652c66616c73652c6e756c6c5d",
+   "value": [
+    true,
+    false,
+    null
+   ]
+  },
+  {
+   "name": "NaN",
+   "hex": "7b226e223a4e614e7d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "Infinity",
+   "hex": "7b226e223a496e66696e6974797d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "minus Infinity",
+   "hex": "7b226e223a2d496e66696e6974797d",
+   "refused": "is not an integer in [0, 2^53)"
+  },
+  {
+   "name": "a literal misspelt",
+   "hex": "7b226e223a6e756c7d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "every simple escape",
+   "hex": "7b2273223a225c225c5c5c2f5c625c665c6e5c725c74227d",
+   "value": {
+    "s": "\"\\/\b\f\n\r\t"
+   }
+  },
+  {
+   "name": "a \\u escape, either case",
+   "hex": "7b2273223a225c75303065395c7530304539227d",
+   "value": {
+    "s": "\u00e9\u00e9"
+   }
+  },
+  {
+   "name": "\\u0000",
+   "hex": "7b2273223a225c7530303030227d",
+   "value": {
+    "s": "\u0000"
+   }
+  },
+  {
+   "name": "a valid surrogate pair",
+   "hex": "7b2273223a225c75643833645c7564653030227d",
+   "value": {
+    "s": "\ud83d\ude00"
+   }
+  },
+  {
+   "name": "a lone high surrogate",
+   "hex": "7b2273223a225c7564383030227d",
+   "refused": "unpaired surrogate escape"
+  },
+  {
+   "name": "a lone high surrogate at the end of a string",
+   "hex": "7b2273223a22615c7564626666227d",
+   "refused": "unpaired surrogate escape"
+  },
+  {
+   "name": "a high surrogate before a letter",
+   "hex": "7b2273223a225c756438303078227d",
+   "refused": "unpaired surrogate escape"
+  },
+  {
+   "name": "a high surrogate before a second high",
+   "hex": "7b2273223a225c75643830305c7564383030227d",
+   "refused": "unpaired surrogate escape"
+  },
+  {
+   "name": "a lone low surrogate",
+   "hex": "7b2273223a225c7564633030227d",
+   "refused": "unpaired surrogate escape"
+  },
+  {
+   "name": "a reversed pair",
+   "hex": "7b2273223a225c75646530305c7564383364227d",
+   "refused": "unpaired surrogate escape"
+  },
+  {
+   "name": "a lone surrogate in a field name",
+   "hex": "7b225c7564666666223a317d",
+   "refused": "unpaired surrogate escape"
+  },
+  {
+   "name": "a short \\u escape",
+   "hex": "7b2273223a225c753132227d",
+   "refused": "invalid escape"
+  },
+  {
+   "name": "an unknown escape",
+   "hex": "7b2273223a225c783431227d",
+   "refused": "invalid escape"
+  },
+  {
+   "name": "a high surrogate escape, then \\u with a digit that is not hex",
+   "hex": "7b2273223a225c75643833645c756465307b227d",
+   "refused": "invalid escape"
+  },
+  {
+   "name": "a raw control character",
+   "hex": "7b2273223a22610162227d",
+   "refused": "raw control character"
+  },
+  {
+   "name": "a raw tab in a string",
+   "hex": "7b2273223a22610962227d",
+   "refused": "raw control character"
+  },
+  {
+   "name": "a raw line feed in a string",
+   "hex": "7b2273223a22610a62227d",
+   "refused": "raw control character"
+  },
+  {
+   "name": "a raw delete in a string",
+   "hex": "7b2273223a22617f62227d",
+   "value": {
+    "s": "a\u007fb"
+   }
+  },
+  {
+   "name": "a no-break space in a string",
+   "hex": "7b2273223a2261c2a062227d",
+   "value": {
+    "s": "a\u00a0b"
+   }
+  },
+  {
+   "name": "an unterminated string",
+   "hex": "7b2273223a22616263",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a four-byte character",
+   "hex": "7b2273223a22f09f9880227d",
+   "value": {
+    "s": "\ud83d\ude00"
+   }
+  },
+  {
+   "name": "an overlong slash",
+   "hex": "7b2273223a22c0af227d",
+   "refused": "the file is not UTF-8"
+  },
+  {
+   "name": "an overlong zero",
+   "hex": "7b2273223a22e08080227d",
+   "refused": "the file is not UTF-8"
+  },
+  {
+   "name": "a surrogate encoded in UTF-8",
+   "hex": "7b2273223a22eda080227d",
+   "refused": "the file is not UTF-8"
+  },
+  {
+   "name": "a byte that is never UTF-8",
+   "hex": "7b2273223a22ff227d",
+   "refused": "the file is not UTF-8"
+  },
+  {
+   "name": "a truncated character",
+   "hex": "7b2273223a22e282227d",
+   "refused": "the file is not UTF-8"
+  },
+  {
+   "name": "a code point past U+10FFFF",
+   "hex": "7b2273223a22f4908080227d",
+   "refused": "the file is not UTF-8"
+  },
+  {
+   "name": "a byte that is never UTF-8, between two tokens",
+   "hex": "7b2273223aff2261227d",
+   "refused": "the file is not UTF-8"
+  },
+  {
+   "name": "a byte that is never UTF-8, after the value",
+   "hex": "7b2273223a2261227dff",
+   "refused": "the file is not UTF-8"
+  },
+  {
+   "name": "a byte order mark",
+   "hex": "efbbbf7b226e223a317d",
+   "refused": "byte order mark"
+  },
+  {
+   "name": "an empty object",
+   "hex": "7b7d",
+   "value": {}
+  },
+  {
+   "name": "an empty array",
+   "hex": "5b5d",
+   "value": []
+  },
+  {
+   "name": "a field named twice",
+   "hex": "7b2261223a312c2261223a327d",
+   "refused": "appears twice"
+  },
+  {
+   "name": "a field named twice deep",
+   "hex": "7b2278223a5b7b2279223a7b2261223a312c2262223a322c2261223a337d7d5d7d",
+   "refused": "appears twice"
+  },
+  {
+   "name": "one name spelt two ways",
+   "hex": "7b226162223a312c22615c7530303632223a327d",
+   "refused": "appears twice"
+  },
+  {
+   "name": "one name in two objects",
+   "hex": "5b7b2261223a317d2c7b2261223a327d5d",
+   "value": [
+    {
+     "a": 1
+    },
+    {
+     "a": 2
+    }
+   ]
+  },
+  {
+   "name": "a trailing comma in an object",
+   "hex": "7b2261223a312c7d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a trailing comma in an array",
+   "hex": "5b312c5d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a missing comma",
+   "hex": "5b3120325d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a missing colon",
+   "hex": "7b22612220317d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a field name that is not a string",
+   "hex": "7b613a317d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a line comment",
+   "hex": "7b2261223a317d2f2f63",
+   "refused": "the JSON has text after its value"
+  },
+  {
+   "name": "a comment before the value",
+   "hex": "2f2a632a2f7b2261223a317d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a comment inside",
+   "hex": "7b2261223a2f2a632a2f317d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "300 levels",
+   "hex": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+   "value": [
+    [
+     [
+      [
+       [
+        [
+         [
+          [
+           [
+            [
+             [
+              [
+               [
+                [
+                 [
+                  [
+                   [
+                    [
+                     [
+                      [
+                       [
+                        [
+                         [
+                          [
+                           [
+                            [
+                             [
+                              [
+                               [
+                                [
+                                 [
+                                  [
+                                   [
+                                    [
+                                     [
+                                      [
+                                       [
+                                        [
+                                         [
+                                          [
+                                           [
+                                            [
+                                             [
+                                              [
+                                               [
+                                                [
+                                                 [
+                                                  [
+                                                   [
+                                                    [
+                                                     [
+                                                      [
+                                                       [
+                                                        [
+                                                         [
+                                                          [
+                                                           [
+                                                            [
+                                                             [
+                                                              [
+                                                               [
+                                                                [
+                                                                 [
+                                                                  [
+                                                                   [
+                                                                    [
+                                                                     [
+                                                                      [
+                                                                       [
+                                                                        [
+                                                                         [
+                                                                          [
+                                                                           [
+                                                                            [
+                                                                             [
+                                                                              [
+                                                                               [
+                                                                                [
+                                                                                 [
+                                                                                  [
+                                                                                   [
+                                                                                    [
+                                                                                     [
+                                                                                      [
+                                                                                       [
+                                                                                        [
+                                                                                         [
+                                                                                          [
+                                                                                           [
+                                                                                            [
+                                                                                             [
+                                                                                              [
+                                                                                               [
+                                                                                                [
+                                                                                                 [
+                                                                                                  [
+                                                                                                   [
+                                                                                                    [
+                                                                                                     [
+                                                                                                      [
+                                                                                                       [
+                                                                                                        [
+                                                                                                         [
+                                                                                                          [
+                                                                                                           [
+                                                                                                            [
+                                                                                                             [
+                                                                                                              [
+                                                                                                               [
+                                                                                                                [
+                                                                                                                 [
+                                                                                                                  [
+                                                                                                                   [
+                                                                                                                    [
+                                                                                                                     [
+                                                                                                                      [
+                                                                                                                       [
+                                                                                                                        [
+                                                                                                                         [
+                                                                                                                          [
+                                                                                                                           [
+                                                                                                                            [
+                                                                                                                             [
+                                                                                                                              [
+                                                                                                                               [
+                                                                                                                                [
+                                                                                                                                 [
+                                                                                                                                  [
+                                                                                                                                   [
+                                                                                                                                    [
+                                                                                                                                     [
+                                                                                                                                      [
+                                                                                                                                       [
+                                                                                                                                        [
+                                                                                                                                         [
+                                                                                                                                          [
+                                                                                                                                           [
+                                                                                                                                            [
+                                                                                                                                             [
+                                                                                                                                              [
+                                                                                                                                               [
+                                                                                                                                                [
+                                                                                                                                                 [
+                                                                                                                                                  [
+                                                                                                                                                   [
+                                                                                                                                                    [
+                                                                                                                                                     [
+                                                                                                                                                      [
+                                                                                                                                                       [
+                                                                                                                                                        [
+                                                                                                                                                         [
+                                                                                                                                                          [
+                                                                                                                                                           [
+                                                                                                                                                            [
+                                                                                                                                                             [
+                                                                                                                                                              [
+                                                                                                                                                               [
+                                                                                                                                                                [
+                                                                                                                                                                 [
+                                                                                                                                                                  [
+                                                                                                                                                                   [
+                                                                                                                                                                    [
+                                                                                                                                                                     [
+                                                                                                                                                                      [
+                                                                                                                                                                       [
+                                                                                                                                                                        [
+                                                                                                                                                                         [
+                                                                                                                                                                          [
+                                                                                                                                                                           [
+                                                                                                                                                                            [
+                                                                                                                                                                             [
+                                                                                                                                                                              [
+                                                                                                                                                                               [
+                                                                                                                                                                                [
+                                                                                                                                                                                 [
+                                                                                                                                                                                  [
+                                                                                                                                                                                   [
+                                                                                                                                                                                    [
+                                                                                                                                                                                     [
+                                                                                                                                                                                      [
+                                                                                                                                                                                       [
+                                                                                                                                                                                        [
+                                                                                                                                                                                         [
+                                                                                                                                                                                          [
+                                                                                                                                                                                           [
+                                                                                                                                                                                            [
+                                                                                                                                                                                             [
+                                                                                                                                                                                              [
+                                                                                                                                                                                               [
+                                                                                                                                                                                                [
+                                                                                                                                                                                                 [
+                                                                                                                                                                                                  [
+                                                                                                                                                                                                   [
+                                                                                                                                                                                                    [
+                                                                                                                                                                                                     [
+                                                                                                                                                                                                      [
+                                                                                                                                                                                                       [
+                                                                                                                                                                                                        [
+                                                                                                                                                                                                         [
+                                                                                                                                                                                                          [
+                                                                                                                                                                                                           [
+                                                                                                                                                                                                            [
+                                                                                                                                                                                                             [
+                                                                                                                                                                                                              [
+                                                                                                                                                                                                               [
+                                                                                                                                                                                                                [
+                                                                                                                                                                                                                 [
+                                                                                                                                                                                                                  [
+                                                                                                                                                                                                                   [
+                                                                                                                                                                                                                    [
+                                                                                                                                                                                                                     [
+                                                                                                                                                                                                                      [
+                                                                                                                                                                                                                       [
+                                                                                                                                                                                                                        [
+                                                                                                                                                                                                                         [
+                                                                                                                                                                                                                          [
+                                                                                                                                                                                                                           [
+                                                                                                                                                                                                                            [
+                                                                                                                                                                                                                             [
+                                                                                                                                                                                                                              [
+                                                                                                                                                                                                                               [
+                                                                                                                                                                                                                                [
+                                                                                                                                                                                                                                 [
+                                                                                                                                                                                                                                  [
+                                                                                                                                                                                                                                   [
+                                                                                                                                                                                                                                    [
+                                                                                                                                                                                                                                     [
+                                                                                                                                                                                                                                      [
+                                                                                                                                                                                                                                       [
+                                                                                                                                                                                                                                        [
+                                                                                                                                                                                                                                         [
+                                                                                                                                                                                                                                          [
+                                                                                                                                                                                                                                           [
+                                                                                                                                                                                                                                            [
+                                                                                                                                                                                                                                             [
+                                                                                                                                                                                                                                              [
+                                                                                                                                                                                                                                               [
+                                                                                                                                                                                                                                                [
+                                                                                                                                                                                                                                                 [
+                                                                                                                                                                                                                                                  [
+                                                                                                                                                                                                                                                   [
+                                                                                                                                                                                                                                                    [
+                                                                                                                                                                                                                                                     [
+                                                                                                                                                                                                                                                      [
+                                                                                                                                                                                                                                                       [
+                                                                                                                                                                                                                                                        [
+                                                                                                                                                                                                                                                         [
+                                                                                                                                                                                                                                                          [
+                                                                                                                                                                                                                                                           [
+                                                                                                                                                                                                                                                            [
+                                                                                                                                                                                                                                                             [
+                                                                                                                                                                                                                                                              [
+                                                                                                                                                                                                                                                               [
+                                                                                                                                                                                                                                                                [
+                                                                                                                                                                                                                                                                 [
+                                                                                                                                                                                                                                                                  [
+                                                                                                                                                                                                                                                                   [
+                                                                                                                                                                                                                                                                    [
+                                                                                                                                                                                                                                                                     [
+                                                                                                                                                                                                                                                                      [
+                                                                                                                                                                                                                                                                       [
+                                                                                                                                                                                                                                                                        [
+                                                                                                                                                                                                                                                                         [
+                                                                                                                                                                                                                                                                          [
+                                                                                                                                                                                                                                                                           [
+                                                                                                                                                                                                                                                                            [
+                                                                                                                                                                                                                                                                             [
+                                                                                                                                                                                                                                                                              [
+                                                                                                                                                                                                                                                                               [
+                                                                                                                                                                                                                                                                                [
+                                                                                                                                                                                                                                                                                 [
+                                                                                                                                                                                                                                                                                  [
+                                                                                                                                                                                                                                                                                   [
+                                                                                                                                                                                                                                                                                    [
+                                                                                                                                                                                                                                                                                     [
+                                                                                                                                                                                                                                                                                      [
+                                                                                                                                                                                                                                                                                       [
+                                                                                                                                                                                                                                                                                        [
+                                                                                                                                                                                                                                                                                         [
+                                                                                                                                                                                                                                                                                          [
+                                                                                                                                                                                                                                                                                           [
+                                                                                                                                                                                                                                                                                            [
+                                                                                                                                                                                                                                                                                             [
+                                                                                                                                                                                                                                                                                              [
+                                                                                                                                                                                                                                                                                               [
+                                                                                                                                                                                                                                                                                                [
+                                                                                                                                                                                                                                                                                                 [
+                                                                                                                                                                                                                                                                                                  [
+                                                                                                                                                                                                                                                                                                   [
+                                                                                                                                                                                                                                                                                                    [
+                                                                                                                                                                                                                                                                                                     [
+                                                                                                                                                                                                                                                                                                      [
+                                                                                                                                                                                                                                                                                                       [
+                                                                                                                                                                                                                                                                                                        [
+                                                                                                                                                                                                                                                                                                         [
+                                                                                                                                                                                                                                                                                                          [
+                                                                                                                                                                                                                                                                                                           [
+                                                                                                                                                                                                                                                                                                            [
+                                                                                                                                                                                                                                                                                                             [
+                                                                                                                                                                                                                                                                                                              []
+                                                                                                                                                                                                                                                                                                             ]
+                                                                                                                                                                                                                                                                                                            ]
+                                                                                                                                                                                                                                                                                                           ]
+                                                                                                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                                                                                                         ]
+                                                                                                                                                                                                                                                                                                        ]
+                                                                                                                                                                                                                                                                                                       ]
+                                                                                                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                                                                                                     ]
+                                                                                                                                                                                                                                                                                                    ]
+                                                                                                                                                                                                                                                                                                   ]
+                                                                                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                                                                                 ]
+                                                                                                                                                                                                                                                                                                ]
+                                                                                                                                                                                                                                                                                               ]
+                                                                                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                                                                                             ]
+                                                                                                                                                                                                                                                                                            ]
+                                                                                                                                                                                                                                                                                           ]
+                                                                                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                                                                                         ]
+                                                                                                                                                                                                                                                                                        ]
+                                                                                                                                                                                                                                                                                       ]
+                                                                                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                                                                                     ]
+                                                                                                                                                                                                                                                                                    ]
+                                                                                                                                                                                                                                                                                   ]
+                                                                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                                                                 ]
+                                                                                                                                                                                                                                                                                ]
+                                                                                                                                                                                                                                                                               ]
+                                                                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                                                                             ]
+                                                                                                                                                                                                                                                                            ]
+                                                                                                                                                                                                                                                                           ]
+                                                                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                                                                         ]
+                                                                                                                                                                                                                                                                        ]
+                                                                                                                                                                                                                                                                       ]
+                                                                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                                                                     ]
+                                                                                                                                                                                                                                                                    ]
+                                                                                                                                                                                                                                                                   ]
+                                                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                                                 ]
+                                                                                                                                                                                                                                                                ]
+                                                                                                                                                                                                                                                               ]
+                                                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                                                             ]
+                                                                                                                                                                                                                                                            ]
+                                                                                                                                                                                                                                                           ]
+                                                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                                                         ]
+                                                                                                                                                                                                                                                        ]
+                                                                                                                                                                                                                                                       ]
+                                                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                                                     ]
+                                                                                                                                                                                                                                                    ]
+                                                                                                                                                                                                                                                   ]
+                                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                                 ]
+                                                                                                                                                                                                                                                ]
+                                                                                                                                                                                                                                               ]
+                                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                                             ]
+                                                                                                                                                                                                                                            ]
+                                                                                                                                                                                                                                           ]
+                                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                                         ]
+                                                                                                                                                                                                                                        ]
+                                                                                                                                                                                                                                       ]
+                                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                                     ]
+                                                                                                                                                                                                                                    ]
+                                                                                                                                                                                                                                   ]
+                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                 ]
+                                                                                                                                                                                                                                ]
+                                                                                                                                                                                                                               ]
+                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                             ]
+                                                                                                                                                                                                                            ]
+                                                                                                                                                                                                                           ]
+                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                         ]
+                                                                                                                                                                                                                        ]
+                                                                                                                                                                                                                       ]
+                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                     ]
+                                                                                                                                                                                                                    ]
+                                                                                                                                                                                                                   ]
+                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                 ]
+                                                                                                                                                                                                                ]
+                                                                                                                                                                                                               ]
+                                                                                                                                                                                                              ]
+                                                                                                                                                                                                             ]
+                                                                                                                                                                                                            ]
+                                                                                                                                                                                                           ]
+                                                                                                                                                                                                          ]
+                                                                                                                                                                                                         ]
+                                                                                                                                                                                                        ]
+                                                                                                                                                                                                       ]
+                                                                                                                                                                                                      ]
+                                                                                                                                                                                                     ]
+                                                                                                                                                                                                    ]
+                                                                                                                                                                                                   ]
+                                                                                                                                                                                                  ]
+                                                                                                                                                                                                 ]
+                                                                                                                                                                                                ]
+                                                                                                                                                                                               ]
+                                                                                                                                                                                              ]
+                                                                                                                                                                                             ]
+                                                                                                                                                                                            ]
+                                                                                                                                                                                           ]
+                                                                                                                                                                                          ]
+                                                                                                                                                                                         ]
+                                                                                                                                                                                        ]
+                                                                                                                                                                                       ]
+                                                                                                                                                                                      ]
+                                                                                                                                                                                     ]
+                                                                                                                                                                                    ]
+                                                                                                                                                                                   ]
+                                                                                                                                                                                  ]
+                                                                                                                                                                                 ]
+                                                                                                                                                                                ]
+                                                                                                                                                                               ]
+                                                                                                                                                                              ]
+                                                                                                                                                                             ]
+                                                                                                                                                                            ]
+                                                                                                                                                                           ]
+                                                                                                                                                                          ]
+                                                                                                                                                                         ]
+                                                                                                                                                                        ]
+                                                                                                                                                                       ]
+                                                                                                                                                                      ]
+                                                                                                                                                                     ]
+                                                                                                                                                                    ]
+                                                                                                                                                                   ]
+                                                                                                                                                                  ]
+                                                                                                                                                                 ]
+                                                                                                                                                                ]
+                                                                                                                                                               ]
+                                                                                                                                                              ]
+                                                                                                                                                             ]
+                                                                                                                                                            ]
+                                                                                                                                                           ]
+                                                                                                                                                          ]
+                                                                                                                                                         ]
+                                                                                                                                                        ]
+                                                                                                                                                       ]
+                                                                                                                                                      ]
+                                                                                                                                                     ]
+                                                                                                                                                    ]
+                                                                                                                                                   ]
+                                                                                                                                                  ]
+                                                                                                                                                 ]
+                                                                                                                                                ]
+                                                                                                                                               ]
+                                                                                                                                              ]
+                                                                                                                                             ]
+                                                                                                                                            ]
+                                                                                                                                           ]
+                                                                                                                                          ]
+                                                                                                                                         ]
+                                                                                                                                        ]
+                                                                                                                                       ]
+                                                                                                                                      ]
+                                                                                                                                     ]
+                                                                                                                                    ]
+                                                                                                                                   ]
+                                                                                                                                  ]
+                                                                                                                                 ]
+                                                                                                                                ]
+                                                                                                                               ]
+                                                                                                                              ]
+                                                                                                                             ]
+                                                                                                                            ]
+                                                                                                                           ]
+                                                                                                                          ]
+                                                                                                                         ]
+                                                                                                                        ]
+                                                                                                                       ]
+                                                                                                                      ]
+                                                                                                                     ]
+                                                                                                                    ]
+                                                                                                                   ]
+                                                                                                                  ]
+                                                                                                                 ]
+                                                                                                                ]
+                                                                                                               ]
+                                                                                                              ]
+                                                                                                             ]
+                                                                                                            ]
+                                                                                                           ]
+                                                                                                          ]
+                                                                                                         ]
+                                                                                                        ]
+                                                                                                       ]
+                                                                                                      ]
+                                                                                                     ]
+                                                                                                    ]
+                                                                                                   ]
+                                                                                                  ]
+                                                                                                 ]
+                                                                                                ]
+                                                                                               ]
+                                                                                              ]
+                                                                                             ]
+                                                                                            ]
+                                                                                           ]
+                                                                                          ]
+                                                                                         ]
+                                                                                        ]
+                                                                                       ]
+                                                                                      ]
+                                                                                     ]
+                                                                                    ]
+                                                                                   ]
+                                                                                  ]
+                                                                                 ]
+                                                                                ]
+                                                                               ]
+                                                                              ]
+                                                                             ]
+                                                                            ]
+                                                                           ]
+                                                                          ]
+                                                                         ]
+                                                                        ]
+                                                                       ]
+                                                                      ]
+                                                                     ]
+                                                                    ]
+                                                                   ]
+                                                                  ]
+                                                                 ]
+                                                                ]
+                                                               ]
+                                                              ]
+                                                             ]
+                                                            ]
+                                                           ]
+                                                          ]
+                                                         ]
+                                                        ]
+                                                       ]
+                                                      ]
+                                                     ]
+                                                    ]
+                                                   ]
+                                                  ]
+                                                 ]
+                                                ]
+                                               ]
+                                              ]
+                                             ]
+                                            ]
+                                           ]
+                                          ]
+                                         ]
+                                        ]
+                                       ]
+                                      ]
+                                     ]
+                                    ]
+                                   ]
+                                  ]
+                                 ]
+                                ]
+                               ]
+                              ]
+                             ]
+                            ]
+                           ]
+                          ]
+                         ]
+                        ]
+                       ]
+                      ]
+                     ]
+                    ]
+                   ]
+                  ]
+                 ]
+                ]
+               ]
+              ]
+             ]
+            ]
+           ]
+          ]
+         ]
+        ]
+       ]
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "301 levels",
+   "hex": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+   "refused": "nests deeper than 300 levels"
+  },
+  {
+   "name": "a top-level array",
+   "hex": "5b312c325d",
+   "value": [
+    1,
+    2
+   ]
+  },
+  {
+   "name": "a top-level string",
+   "hex": "227322",
+   "value": "s"
+  },
+  {
+   "name": "nothing",
+   "hex": "",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "only whitespace",
+   "hex": "200a",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "space, tab, line feed and carriage return everywhere",
+   "hex": "20090a0d7b20090a0d22612220090a0d3a20090a0d5b2031202c09320a5d0d7d20090a0d",
+   "value": {
+    "a": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "name": "a form feed between tokens",
+   "hex": "7b2261223a0c317d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a vertical tab between tokens",
+   "hex": "7b2261223a0b317d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a no-break space between tokens",
+   "hex": "7b2261223ac2a0317d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a line separator between tokens",
+   "hex": "7b2261223ae280a8317d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "an ideographic space between tokens",
+   "hex": "7b2261223ae38080317d",
+   "refused": "the JSON is malformed"
+  },
+  {
+   "name": "a form feed after the value",
+   "hex": "7b2261223a317d0c",
+   "refused": "the JSON has text after its value"
+  },
+  {
+   "name": "a no-break space after the value",
+   "hex": "7b2261223a317dc2a0",
+   "refused": "the JSON has text after its value"
+  },
+  {
+   "name": "a NUL after the value",
+   "hex": "7b2261223a317d00",
+   "refused": "the JSON has text after its value"
+  },
+  {
+   "name": "a second value",
+   "hex": "7b2261223a317d207b2262223a327d",
+   "refused": "the JSON has text after its value"
+  },
+  {
+   "name": "a stray closing bracket",
+   "hex": "7b2261223a317d5d",
+   "refused": "the JSON has text after its value"
+  },
+  {
+   "name": "a file of 512 KiB",
+   "recipe": {
+    "prefix": "{\"s\":\"",
+    "fill": "x",
+    "suffix": "\"}",
+    "total": 524288
+   },
+   "value_sha256": "6d500de45e903f78f5e6fe33ed982dec2863733bc67f57d0f91921a850fa8168"
+  },
+  {
+   "name": "a file of 512 KiB and one byte",
+   "recipe": {
+    "prefix": "{\"s\":\"",
+    "fill": "x",
+    "suffix": "\"}",
+    "total": 524289
+   },
+   "refused": "more than the limit of 524288"
+  }
+ ]
+}

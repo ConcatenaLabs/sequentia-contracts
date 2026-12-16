@@ -50,14 +50,35 @@ obvious from the code. Node and consensus conventions live in the
   changes the commitment root of every program that includes it. Add a new
   function rather than change one a published template uses, rerun `h1`, and
   update `docs/helpers.md` with what it measures.
-- **The mirrors must stay compiler-free.** Python, JavaScript and Go derive an
-  address with the standard library only, so any service can recognise a
-  contract. Do not add a dependency to them.
-- **The four readers refuse the same files.** A rule a descriptor reader applies
-  goes into the Rust crate and all three mirrors together, with a case in
-  `mirrors/fixtures/refusals.json` that names the reason; every reader's tests
-  run every case. A rule in one reader alone lets two readers take one file for
-  two templates.
+- **The mirrors must stay compiler-free.** Python, JavaScript and Go read
+  versions 1 and 2 and derive an address with the standard library only, so any
+  service can recognise a contract. Do not add a dependency to them. Version 3,
+  the descriptor and its spends, is read by the Rust reader alone (natively,
+  through `seqc descriptor call`, or as the wasm module): a mirror refuses a
+  version 3 file in one sentence that names it. Do not add a version 3 path to a
+  mirror.
+- **The four readers refuse the same files.** The lexical rule
+  (`docs/descriptor.md`, The file's text) and every version 1 and 2 rule go into
+  the Rust crate and all three mirrors together, with a case in
+  `mirrors/fixtures/lexical.json` or `mirrors/fixtures/refusals.json` that names
+  the reason; every reader's tests run every case. A rule in one reader alone
+  lets two readers take one file for two templates.
+- **A reading stops at its allowance.** Every loop and recursion whose count
+  the input controls charges before its work; every public function that works
+  on input runs as a reading (a debug build stops at a charge or a level of
+  recursion outside one); a refusal is built inside the reading, and every
+  refusal an entry returns is cut by `descriptor::cut_refusal`; every
+  descriptor or vector file enters through `descriptor::read_file`, every
+  Simplicity source through `descriptor::read_source`, and every stream a
+  command reads is read under a limit. A set or map keyed by what the input
+  chooses is ordered, not hashed. The estimate of
+  each pass's steps in `src/budget.rs` chose the allowance and is not a claim
+  of the specification; the library's passes (`budget::library`) are outside
+  the allowance.
+- **What an answer establishes is typed.** A value under `established` in
+  `api::call` has a type from `api::established`, built from what derived or
+  checked it; file text goes under `claimed`. A new field gets a type there and
+  a line in the schema tests of `tests/api.rs`.
 
 ## Working in this repository
 

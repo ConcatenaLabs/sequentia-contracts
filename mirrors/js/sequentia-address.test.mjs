@@ -7,8 +7,10 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  derive, templateHash, segwitV1Address, parseDescriptor, tagged, paramBytes, model, scriptNum,
+  derive, templateHash, segwitV1Address, parseDescriptor, parseJson, tagged, paramBytes, model, scriptNum,
+  checkDescriptor,
 } from './sequentia-address.mjs';
+import { createHash } from 'node:crypto';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const fixtures = join(root, 'mirrors', 'fixtures');
@@ -71,11 +73,17 @@ function applyEdit(doc, op) {
     else delete target[last];
   } else if ('append' in op) target[last].push(op.append);
   else if ('suffix' in op) target[last] += op.suffix;
+  else if ('repeat' in op) target[last] = op.repeat.repeat(op.times);
   else throw new Error(`unknown edit ${JSON.stringify(op)}`);
 }
 
+// A case's base: a template directory's descriptor.json, or the file named.
+const basePath = (c) => (c.base.endsWith('.json') ? join(root, c.base) : join(root, c.base, 'descriptor.json'));
+const isV3 = (c) => c.base.endsWith('.json');
+const RUST_READER = 'read by the Rust reader alone';
+
 function refusalText(c) {
-  let text = read(join(root, c.base, 'descriptor.json'));
+  let text = read(basePath(c));
   if (c.text) {
     for (const [from, to] of c.text) {
       assert.ok(text.includes(from), `${c.name}: ${from}`);
@@ -94,6 +102,19 @@ test('every refusal is made, for its reason', () => {
   assert.ok(cases.length > 50);
   for (const c of cases) {
     const text = refusalText(c);
+    if (isV3(c)) {
+      // Version 3 is the Rust reader's: this reader refuses every such file,
+      // at the lexical layer if its text breaks the rule there, else by
+      // naming the Rust reader.
+      let msg = '';
+      try {
+        parseDescriptor(text);
+      } catch (e) {
+        msg = e.message;
+      }
+      assert.ok(msg.includes(RUST_READER) || (msg && msg.includes(c.expect)), `${c.name}: ${msg || 'ACCEPTED'}`);
+      continue;
+    }
     if (c.accept) {
       parseDescriptor(text);
       continue;
@@ -109,6 +130,66 @@ test('every refusal is made, for its reason', () => {
     }
     assert.ok(error.includes(c.expect), `${c.name}: ${error}`);
   }
+});
+
+// mirrors/fixtures/lexical.json: the lexical rule, on the file's bytes.
+const lexicalBytes = (c) => {
+  if (c.hex !== undefined) return Buffer.from(c.hex, 'hex');
+  const r = c.recipe;
+  const total = r.total - r.prefix.length - r.suffix.length;
+  return Buffer.concat([Buffer.from(r.prefix), Buffer.from(r.fill.repeat(total)), Buffer.from(r.suffix)]);
+};
+
+// Compact JSON with sorted keys.
+const sorted = (v) => {
+  if (Array.isArray(v)) return `[${v.map(sorted).join(',')}]`;
+  if (v !== null && typeof v === 'object') {
+    return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${sorted(v[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(v);
+};
+
+test('every lexical case is answered as the rule says', () => {
+  const { cases } = JSON.parse(read(join(fixtures, 'lexical.json')));
+  assert.ok(cases.length > 70);
+  for (const c of cases) {
+    const data = lexicalBytes(c);
+    let got;
+    try {
+      got = { value: parseJson(data) };
+    } catch (e) {
+      assert.ok(e instanceof Error && !(e instanceof SyntaxError), `${c.name}: ${e}`);
+      got = { refused: e.message };
+    }
+    if (c.refused !== undefined) {
+      assert.ok(got.refused !== undefined && got.refused.includes(c.refused), `${c.name}: ${JSON.stringify(got)}`);
+      assert.ok(got.refused.length < 200, c.name);
+    } else if (c.value_sha256 !== undefined) {
+      assert.equal(createHash('sha256').update(sorted(got.value)).digest('hex'), c.value_sha256, c.name);
+    } else {
+      assert.deepEqual(got.value, c.value, c.name);
+    }
+  }
+});
+
+test('a version 3 file names the Rust reader', () => {
+  assert.throws(() => parseDescriptor(read(join(root, 'templates', 'one_key', 'descriptor.v3.json'))), new RegExp(RUST_READER));
+});
+
+test('every entry reads the version before anything else', () => {
+  // No template at all, and a number no descriptor may hold: the version is
+  // what each entry reads first.
+  const bare = { descriptor: 3 };
+  const odd = { descriptor: 3, template: { n: 1.5 } };
+  assert.throws(() => model(bare), new RegExp(RUST_READER));
+  assert.throws(() => checkDescriptor(odd), new RegExp(RUST_READER));
+  assert.throws(() => derive(bare, {}), new RegExp(RUST_READER));
+});
+
+test('model takes versions 1 and 2 only', () => {
+  // A version 3 object handed to model() directly, not through parseDescriptor().
+  const d = { descriptor: 3, template: { internal_key: '00'.repeat(32), params: [], slots: [], budget: {}, tree: { leaf: 'd', data: [] }, paths: [] } };
+  assert.throws(() => model(d), new RegExp(RUST_READER));
 });
 
 const X_OF_G = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
@@ -271,4 +352,48 @@ test('the capped sale allocation tree and payment agree with their vectors', asy
   for (const p of v.payments) assert.equal(String(m.cappedSalePayment(p.amount, p.num, p.den)), p.payment);
   for (const r of v.refusals) assert.throws(() => m.cappedSaleRoot(ents(r.entries)), new RegExp(r.reason), r.name);
   for (const r of v.payment_refusals) assert.throws(() => m.cappedSalePayment(r.amount, r.num, r.den), new RegExp(r.reason));
+});
+
+test('chain and leaf named __proto__ appear in derived maps', () => {
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const v = JSON.parse(read(join(root, 'templates', 'one_key_exit', 'vectors.json'))).addresses[0];
+  const loadExit = () => JSON.parse(read(join(root, 'templates', 'one_key_exit', 'descriptor.json')));
+
+  // Chain named __proto__ (v1 and v2).
+  const v1 = oneKey();
+  v1.chains[0].name = '__proto__';
+  const d1 = parseDescriptor(JSON.stringify(v1));
+  const got1 = derive(d1, { PK: X_OF_G });
+  const want1 = JSON.parse(read(join(root, 'templates', 'one_key', 'vectors.json'))).addresses[0].address['sequentia-testnet'];
+  assert.ok(hasOwn(got1.address, '__proto__'), 'v1 address missing own __proto__');
+  assert.equal(got1.address['__proto__'], want1);
+
+  // Chain + Simplicity leaf named __proto__.
+  const dSim = loadExit();
+  dSim.chains[0].name = '__proto__';
+  dSim.template.tree.branch[0].branch[0].leaf = '__proto__';
+  dSim.template.paths[0].leaf = '__proto__';
+  dSim.template_hash = templateHash(dSim.template);
+  const gotSim = derive(parseDescriptor(JSON.stringify(dSim)), v.params, v.slots);
+  assert.ok(hasOwn(gotSim.address, '__proto__'), 'v2 address missing own __proto__');
+  assert.equal(gotSim.address['__proto__'], v.address['sequentia-testnet']);
+  assert.ok(hasOwn(gotSim.leaves, '__proto__'), 'simplicity leaf missing own __proto__');
+  assert.deepEqual(gotSim.leaves['__proto__'], v.leaves.spend);
+
+  // Tapscript leaf named __proto__.
+  const dTap = loadExit();
+  dTap.template.tree.branch[1].leaf = '__proto__';
+  dTap.template.paths[1].leaf = '__proto__';
+  dTap.template_hash = templateHash(dTap.template);
+  const gotTap = derive(parseDescriptor(JSON.stringify(dTap)), v.params, v.slots);
+  assert.ok(hasOwn(gotTap.leaves, '__proto__'), 'tapscript leaf missing own __proto__');
+  assert.deepEqual(gotTap.leaves['__proto__'], v.leaves.exit);
+
+  // Data leaf named __proto__.
+  const dData = loadExit();
+  dData.template.tree.branch[0].branch[1].leaf = '__proto__';
+  dData.template_hash = templateHash(dData.template);
+  const gotData = derive(parseDescriptor(JSON.stringify(dData)), v.params, v.slots);
+  assert.ok(hasOwn(gotData.leaves, '__proto__'), 'data leaf missing own __proto__');
+  assert.deepEqual(gotData.leaves['__proto__'], v.leaves.params);
 });

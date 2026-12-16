@@ -17,6 +17,12 @@
 //!     seqc descriptor vectors <dir>    rewrite the derived fields of the golden vectors
 //!     seqc descriptor as-v2 <dir>      print a version 1 template as the version 2
 //!                                  template of the same tree
+//!     seqc descriptor (seal | check | vectors) <dir>/descriptor.v3.json
+//!                                  the same for a version 3 file, whose vectors
+//!                                  are vectors.v3.json beside it
+//!     seqc descriptor vectors3 <dir> [--check]
+//!                                  write (or compare) version 3's vectors:
+//!                                  docs/descriptor-vectors
 //!
 //! A template directory holds `descriptor.json`, the program sources it names,
 //! and `vectors.json`. Descriptors of version 1 and 2 are both read; each
@@ -64,7 +70,7 @@ use serde_json::{json, Map, Value};
 fn usage() -> ExitCode {
     eprintln!(
         "usage: seqc version | seqc lint [options] <file>... | seqc run < request.json | seqc expand <file>\n       \
-         seqc descriptor (seal | check | vectors | as-v2) <template dir>..."
+         seqc descriptor (seal | check | vectors | as-v2) <template dir>... | seqc descriptor (call | parse) < file"
     );
     ExitCode::from(2)
 }
@@ -214,13 +220,13 @@ fn cmd_lint(args: &[String]) -> ExitCode {
         }
     } else {
         for path in &paths {
-            match std::fs::read_to_string(path) {
+            match sequentia_contracts::descriptor::read_source(std::path::Path::new(path)) {
                 Ok(source) => {
                     let report = lint::lint_source(&source);
                     failed |= !print_report(path, &report, source_only);
                 }
                 Err(e) => {
-                    eprintln!("{path}: {e}");
+                    eprintln!("{e}");
                     failed = true;
                 }
             }
@@ -395,14 +401,24 @@ fn run(req: &Value) -> Result<Value, String> {
 }
 
 fn cmd_run() -> ExitCode {
-    let mut text = String::new();
-    if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+    // At most a request's limit and one byte more is read; past it, refused.
+    let limit = sequentia_contracts::api::MAX_REQUEST_BYTES;
+    let mut bytes = Vec::new();
+    if let Err(e) = std::io::stdin().take(limit as u64 + 1).read_to_end(&mut bytes) {
         eprintln!("stdin: {e}");
         return ExitCode::from(2);
     }
-    let reply = match serde_json::from_str::<Value>(&text) {
+    if bytes.len() > limit {
+        eprintln!("stdin: the request holds more than the limit of {limit} bytes");
+        return ExitCode::from(2);
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        eprintln!("stdin: the request is not UTF-8");
+        return ExitCode::from(2);
+    };
+    let reply = match sequentia_contracts::descriptor::parse_json_bytes(text.as_bytes()) {
         Ok(req) => run(&req).unwrap_or_else(|e| json!({ "error": e })),
-        Err(e) => json!({ "error": format!("bad request: {e}") }),
+        Err(e) => json!({ "error": format!("bad request: {}", sequentia_contracts::descriptor::cut_refusal(&e)) }),
     };
     println!("{reply}");
     ExitCode::SUCCESS
@@ -429,8 +445,7 @@ fn seal_tree(node: &mut Value, dir: &std::path::Path) -> Result<(), String> {
             .as_str()
             .ok_or("a Simplicity leaf has no source")?;
         let spath = dir.join(source);
-        let raw =
-            std::fs::read_to_string(&spath).map_err(|e| format!("{}: {e}", spath.display()))?;
+        let raw = sequentia_contracts::descriptor::read_source(&spath)?;
         let text = sequentia_contracts::expand(&raw)?;
         let program = sequentia_contracts::compile(&text, Default::default())?;
         leaf["source_sha256"] = hex(sha256::Hash::hash(text.as_bytes()).as_ref()).into();
@@ -442,7 +457,7 @@ fn seal_tree(node: &mut Value, dir: &std::path::Path) -> Result<(), String> {
 }
 
 fn vectors_version(path: &std::path::Path) -> Result<u64, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = sequentia_contracts::descriptor::read_file_text(path)?;
     let v = sequentia_contracts::descriptor::parse_json(&text)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     v["vectors"]
@@ -456,7 +471,24 @@ fn descriptor_one(cmd: &str, dir: &std::path::Path) -> Result<String, String> {
 
     let dpath = dir.join("descriptor.json");
     let vpath = dir.join("vectors.json");
-    let mut d = Descriptor::load(&dpath)?;
+    // Sealing fills in hashes and roots on an unsealed file, then validates the result.
+    let mut d = if cmd == "seal" {
+        let bytes = sequentia_contracts::descriptor::read_file(&dpath)?;
+        let value = sequentia_contracts::descriptor::parse_descriptor_json(&bytes)
+            .map_err(|e| format!("{}: {e}", dpath.display()))?;
+        let d: Descriptor =
+            serde_json::from_value(value).map_err(|e| format!("{}: {e}", dpath.display()))?;
+        if !sequentia_contracts::descriptor::DESCRIPTOR_VERSIONS.contains(&d.descriptor) {
+            return Err(format!(
+                "{}: descriptor version {} is not 1 or 2 (version 3 is read by descriptor3)",
+                dpath.display(),
+                d.descriptor
+            ));
+        }
+        d
+    } else {
+        Descriptor::load(&dpath)?
+    };
     // Each descriptor version has its vector version.
     let regenerate = |d: &Descriptor| -> Result<(Value, Value, usize), String> {
         if d.descriptor == 1 {
@@ -482,8 +514,7 @@ fn descriptor_one(cmd: &str, dir: &std::path::Path) -> Result<String, String> {
             if d.descriptor == 1 {
                 let t = d.typed()?;
                 let spath = dir.join(&t.program.source);
-                let raw = std::fs::read_to_string(&spath)
-                    .map_err(|e| format!("{}: {e}", spath.display()))?;
+                let raw = sequentia_contracts::descriptor::read_source(&spath)?;
                 let text = sequentia_contracts::expand(&raw)?;
                 let program = sequentia_contracts::compile(&text, Default::default())?;
                 let program_v = d
@@ -538,6 +569,94 @@ fn descriptor_one(cmd: &str, dir: &std::path::Path) -> Result<String, String> {
     }
 }
 
+/// A version 3 descriptor file written in the repository's layout: the top
+/// level in the order `descriptor`, `template`, `template_hash`, `chains`,
+/// `measured`, and every object inside in key order.
+fn pretty_v3(d: &Value) -> String {
+    let mut out = String::from("{\n");
+    let keys = ["descriptor", "template", "template_hash", "chains", "measured"];
+    let present: Vec<&str> = keys.iter().copied().filter(|k| d.get(*k).is_some()).collect();
+    for (i, k) in present.iter().enumerate() {
+        let body = serde_json::to_string_pretty(&d[*k]).expect("JSON");
+        let body = body.replace('\n', "\n  ");
+        out.push_str(&format!("  \"{k}\": {body}"));
+        out.push_str(if i + 1 < present.len() { ",\n" } else { "\n" });
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// `seqc descriptor <cmd>` on a version 3 file, `descriptor.v3.json`, whose
+/// vectors are `vectors.v3.json` beside it.
+fn descriptor_v3(cmd: &str, dpath: &std::path::Path) -> Result<String, String> {
+    use sequentia_contracts::descriptor::{parse_json, VectorsV2};
+    use sequentia_contracts::descriptor3::Descriptor3;
+    use sequentia_contracts::seal3;
+    let dir = dpath.parent().unwrap_or(std::path::Path::new("."));
+    let vpath = dir.join("vectors.v3.json");
+    let read = |p: &std::path::Path| sequentia_contracts::descriptor::read_file_text(p);
+    match cmd {
+        "seal" => {
+            let sealed = seal3::seal_file(dpath)?;
+            let v = parse_json(&sealed)?;
+            let text = pretty_v3(&v);
+            let d = Descriptor3::parse(&text)?;
+            std::fs::write(dpath, &text).map_err(|e| format!("{}: {e}", dpath.display()))?;
+            Ok(format!("sealed, template_hash {}", d.template_hash))
+        }
+        "check" | "vectors" => {
+            let text = read(dpath)?;
+            let d = Descriptor3::parse(&text)?;
+            seal3::check_sources(&parse_json(&text)?, dir)?;
+            let v = VectorsV2::load(&vpath)?;
+            let r = regenerate_v3(&d, &v)?;
+            let n = r.addresses.len();
+            if cmd == "vectors" {
+                write_json(&vpath, &r)?;
+                return Ok(format!("wrote {n} address vectors"));
+            }
+            if r != v {
+                return Err(format!("{} differs from what the descriptor derives", vpath.display()));
+            }
+            Ok(format!("ok: descriptor version 3, {n} address vectors, template_hash {}", d.template_hash))
+        }
+        _ => Err(format!("unknown descriptor command {cmd} for a version 3 file")),
+    }
+}
+
+fn regenerate_v3(
+    d: &sequentia_contracts::descriptor3::Descriptor3,
+    v: &sequentia_contracts::descriptor::VectorsV2,
+) -> Result<sequentia_contracts::descriptor::VectorsV2, String> {
+    use sequentia_contracts::descriptor::{TreeVector, VectorsV2, VECTORS_V2};
+    let model = d.model()?;
+    let mut addresses = Vec::new();
+    for a in &v.addresses {
+        let x = model.derive(&a.params, &a.slots)?;
+        let mut address = std::collections::BTreeMap::new();
+        for c in &d.chains {
+            address.insert(
+                c.name.clone(),
+                sequentia_contracts::descriptor::address(&x.output_key, &c.bech32_hrp)
+                    .ok_or_else(|| format!("chain {}: bad prefix", c.name))?,
+            );
+        }
+        addresses.push(TreeVector {
+            name: a.name.clone(),
+            params: a.params.clone(),
+            slots: a.slots.clone(),
+            address,
+            leaves: x.leaves,
+            merkle_root: x.merkle_root,
+            tweak: x.tweak,
+            output_key: x.output_key,
+            output_key_parity: x.output_key_parity,
+            script_pubkey: x.script_pubkey,
+        });
+    }
+    Ok(VectorsV2 { vectors: VECTORS_V2, template_hash: d.template_hash.clone(), addresses })
+}
+
 fn cmd_descriptor(args: &[String]) -> ExitCode {
     let Some((cmd, dirs)) = args.split_first() else {
         return usage();
@@ -547,7 +666,13 @@ fn cmd_descriptor(args: &[String]) -> ExitCode {
     }
     let mut failed = false;
     for dir in dirs {
-        match descriptor_one(cmd, std::path::Path::new(dir)) {
+        let path = std::path::Path::new(dir);
+        let result = if path.is_file() {
+            descriptor_v3(cmd, path)
+        } else {
+            descriptor_one(cmd, path)
+        };
+        match result {
             Ok(msg) => println!("{dir}: {msg}"),
             Err(e) => {
                 println!("{dir}: {e}");
@@ -571,9 +696,106 @@ fn main() -> ExitCode {
         }
         Some("lint") => cmd_lint(&args[1..]),
         Some("run") => cmd_run(),
+        // A descriptor file of any version on stdin, its bytes as they are,
+        // read with every check a reader makes without a compiler: for
+        // versions 1 and 2 `Descriptor::check`, what the mirrors check; for
+        // version 3 the one reader's. `{"read":true}`, or `{"refused":why}`.
+        Some("descriptor") if args.get(1).map(String::as_str) == Some("parse") => {
+            use sequentia_contracts::descriptor::{parse_descriptor_json, Descriptor, MAX_FILE_BYTES_ANY};
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            if std::io::stdin().take(MAX_FILE_BYTES_ANY as u64 + 1).read_to_end(&mut bytes).is_err() {
+                return ExitCode::FAILURE;
+            }
+            let read = parse_descriptor_json(&bytes).and_then(|v| {
+                let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+                if v["descriptor"] == 3 {
+                    sequentia_contracts::descriptor3::Descriptor3::parse(text).map(|_| ())
+                } else {
+                    Descriptor::parse(text).map(|_| ())
+                }
+            });
+            println!("{}", match read {
+                Ok(()) => json!({"read": true}),
+                Err(e) => json!({"refused": e}),
+            });
+            ExitCode::SUCCESS
+        }
+        // One call of the version 3 reader: a JSON request on stdin, its
+        // JSON answer on stdout (sequentia_contracts::api).
+        Some("descriptor") if args.get(1).map(String::as_str) == Some("call") => {
+            use std::io::Read;
+            let limit = sequentia_contracts::api::MAX_REQUEST_BYTES;
+            let mut bytes = Vec::new();
+            if std::io::stdin().take(limit as u64 + 1).read_to_end(&mut bytes).is_err() {
+                println!("{}", serde_json::json!({"refused": "the request could not be read"}));
+                return ExitCode::FAILURE;
+            }
+            if bytes.len() > limit {
+                println!("{}", serde_json::json!({"refused": format!("the request is more than the limit of {limit} bytes")}));
+                return ExitCode::SUCCESS;
+            }
+            let Ok(request) = String::from_utf8(bytes) else {
+                println!("{}", serde_json::json!({"refused": "the request is not UTF-8"}));
+                return ExitCode::FAILURE;
+            };
+            println!("{}", sequentia_contracts::api::call(&request));
+            ExitCode::SUCCESS
+        }
+        // For parity/check_costs.py: each stdin line a program's hex, and
+        // its witness data's after a space for a spend's pruned program.
+        // Each line is read up to a request's limit and one byte more; a
+        // longer line ends the command.
+        Some("descriptor") if args.get(1).map(String::as_str) == Some("costs") => {
+            use std::io::BufRead;
+            let limit = sequentia_contracts::api::MAX_REQUEST_BYTES;
+            let mut stdin = std::io::stdin().lock();
+            loop {
+                let mut raw = Vec::new();
+                match stdin.by_ref().take(limit as u64 + 1).read_until(b'\n', &mut raw) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(_) => return ExitCode::FAILURE,
+                }
+                if raw.len() > limit {
+                    println!("refused the line holds more than the limit of {limit} bytes");
+                    return ExitCode::FAILURE;
+                }
+                let Ok(line) = String::from_utf8(raw) else { return ExitCode::FAILURE };
+                let mut parts = line.split_whitespace();
+                let bytes = |h: Option<&str>| h.map(sequentia_contracts::descriptor::unhex_any).transpose();
+                let answer = match (bytes(parts.next()), bytes(parts.next())) {
+                    (Ok(Some(program)), Ok(witness)) => {
+                        match sequentia_contracts::descriptor3::cost_facts(&program, witness.as_deref()) {
+                            Ok((cmr, cost, Some((cp, hidden)))) => {
+                                format!("cmr {cmr} cost {cost} costprogram {} hidden {hidden}", sequentia_contracts::hex(&cp))
+                            }
+                            Ok((cmr, cost, None)) => format!("cmr {cmr} cost {cost}"),
+                            Err(e) => format!("refused {e}"),
+                        }
+                    }
+                    _ => "refused the line is not hex".to_string(),
+                };
+                println!("{answer}");
+            }
+            ExitCode::SUCCESS
+        }
+        Some("descriptor") if args.get(1).map(String::as_str) == Some("vectors3") => {
+            let Some(dir) = args.get(2) else { return usage() };
+            let check = args.get(3).map(String::as_str) == Some("--check");
+            match sequentia_contracts::vectors3::write(std::path::Path::new(dir), check) {
+                Ok(m) => {
+                    println!("{dir}: {m}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    println!("{dir}: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("descriptor") => cmd_descriptor(&args[1..]),
-        Some("expand") if args.len() == 2 => match std::fs::read_to_string(&args[1])
-            .map_err(|e| e.to_string())
+        Some("expand") if args.len() == 2 => match sequentia_contracts::descriptor::read_source(std::path::Path::new(&args[1]))
             .and_then(|s| sequentia_contracts::expand(&s))
         {
             Ok(text) => {

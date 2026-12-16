@@ -1,6 +1,7 @@
 """Checks the Python mirror against every template's golden vectors, and against
 the refusals every reader must make (mirrors/fixtures/refusals.json)."""
 import glob
+import hashlib
 import json
 import os
 import re
@@ -77,13 +78,28 @@ def edit(doc, op):
         target[last].append(op["append"])
     elif "suffix" in op:
         target[last] = target[last] + op["suffix"]
+    elif "repeat" in op:
+        target[last] = op["repeat"] * op["times"]
     else:
         raise AssertionError("unknown edit %r" % op)
 
 
+def base_path(case):
+    """A case's base: a template directory's descriptor.json, or the file named."""
+    base = os.path.join(ROOT, case["base"])
+    return base if base.endswith(".json") else os.path.join(base, "descriptor.json")
+
+
+def is_v3(case):
+    return case["base"].endswith(".json")
+
+
+RUST_READER = "read by the Rust reader alone"
+
+
 def refusal_text(case):
     """The descriptor text a refusal case reads."""
-    text = read(os.path.join(ROOT, case["base"], "descriptor.json"))
+    text = read(base_path(case))
     if "text" in case:
         for old, new in case["text"]:
             assert old in text, (case["name"], old)
@@ -104,6 +120,15 @@ class Refusals(unittest.TestCase):
         for case in cases:
             text = refusal_text(case)
             with self.subTest(case["name"]):
+                if is_v3(case):
+                    # Version 3 is the Rust reader's: this reader refuses every
+                    # such file, at the lexical layer if its text breaks the
+                    # rule there, else by naming the Rust reader.
+                    with self.assertRaises(ValueError) as e:
+                        sa.loads(text)
+                    msg = str(e.exception)
+                    self.assertTrue(RUST_READER in msg or case["expect"] in msg, (case["name"], msg))
+                    continue
                 if case.get("accept"):
                     sa.loads(text)
                     continue
@@ -118,7 +143,68 @@ class Refusals(unittest.TestCase):
 
     def test_the_unedited_bases_are_read(self):
         for case in json.loads(read(os.path.join(FIXTURES, "refusals.json")))["cases"]:
-            sa.loads(read(os.path.join(ROOT, case["base"], "descriptor.json")))
+            if not is_v3(case):
+                sa.loads(read(base_path(case)))
+
+
+def lexical_bytes(case):
+    """A lexical case's bytes: its hex, or its recipe."""
+    if "hex" in case:
+        return bytes.fromhex(case["hex"])
+    r = case["recipe"]
+    p, f, s = (r[k].encode() for k in ("prefix", "fill", "suffix"))
+    return p + f * (r["total"] - len(p) - len(s)) + s
+
+
+class Lexical(unittest.TestCase):
+    """mirrors/fixtures/lexical.json: the lexical rule, on the file's bytes."""
+
+    def test_every_lexical_case(self):
+        cases = json.loads(read(os.path.join(FIXTURES, "lexical.json")))["cases"]
+        self.assertGreater(len(cases), 70)
+        for case in cases:
+            with self.subTest(case["name"]):
+                data = lexical_bytes(case)
+                if "refused" in case:
+                    with self.assertRaises(ValueError) as e:
+                        sa.parse_json(data)
+                    self.assertIn(case["refused"], str(e.exception))
+                    self.assertLess(len(str(e.exception)), 200)
+                    continue
+                v = sa.parse_json(data)
+                if "value_sha256" in case:
+                    text = json.dumps(v, sort_keys=True, separators=(",", ":")).encode()
+                    self.assertEqual(hashlib.sha256(text).hexdigest(), case["value_sha256"])
+                else:
+                    self.assertEqual(v, case["value"])
+
+    def test_a_version_3_file_names_the_rust_reader(self):
+        text = read(os.path.join(ROOT, "templates", "one_key", "descriptor.v3.json"))
+        with self.assertRaises(ValueError) as e:
+            sa.loads(text)
+        self.assertIn(RUST_READER, str(e.exception))
+
+    def test_model_takes_versions_1_and_2_only(self):
+        # A version 3 object handed to model() directly, not through loads().
+        d = {"descriptor": 3, "template": {"internal_key": "00" * 32, "params": [], "slots": [], "budget": {},
+                                           "tree": {"leaf": "d", "data": []}, "paths": []}}
+        with self.assertRaises(ValueError) as e:
+            sa.model(d)
+        self.assertIn(RUST_READER, str(e.exception))
+
+    def test_every_entry_reads_the_version_before_anything_else(self):
+        # No template at all, and a number no descriptor may hold: the
+        # version is what each entry reads first.
+        bare = {"descriptor": 3}
+        odd = {"descriptor": 3, "template": {"n": 1.5}}
+        for entry, d in [(sa.model, bare), (sa.check_descriptor, odd), (lambda x: sa.derive(x, {}), bare)]:
+            with self.assertRaises(ValueError) as e:
+                entry(d)
+            self.assertIn(RUST_READER, str(e.exception))
+        # A version that is 3 only as a float is not version 3.
+        with self.assertRaises(ValueError) as e:
+            sa.check_descriptor({"descriptor": 3.0})
+        self.assertNotIn(RUST_READER, str(e.exception))
 
 
 def one_key():
@@ -304,6 +390,37 @@ class OracleBond(unittest.TestCase):
             key, digest, sig = (bytes.fromhex(c[k]) for k in ("key", "digest", "signature"))
             self.assertTrue(sa.bip340_verify(key, digest, sig), c["name"])
             self.assertFalse(sa.bip340_verify(key, digest[::-1], sig), c["name"])
+
+
+class SpecialNames(unittest.TestCase):
+    def test_proto_chain_and_leaf(self):
+        v = json.loads(read(os.path.join(ROOT, "templates", "one_key_exit", "vectors.json")))["addresses"][0]
+        base = json.loads(read(os.path.join(ROOT, "templates", "one_key_exit", "descriptor.json")))
+
+        # Chain + Simplicity leaf named __proto__.
+        d = json.loads(json.dumps(base))
+        d["chains"][0]["name"] = "__proto__"
+        d["template"]["tree"]["branch"][0]["branch"][0]["leaf"] = "__proto__"
+        d["template"]["paths"][0]["leaf"] = "__proto__"
+        d["template_hash"] = sa.template_hash(d["template"])
+        got = sa.derive(sa.loads(json.dumps(d)), v["params"], v["slots"])
+        self.assertEqual(got["address"]["__proto__"], v["address"]["sequentia-testnet"])
+        self.assertEqual(got["leaves"]["__proto__"], v["leaves"]["spend"])
+
+        # Tapscript leaf named __proto__.
+        d = json.loads(json.dumps(base))
+        d["template"]["tree"]["branch"][1]["leaf"] = "__proto__"
+        d["template"]["paths"][1]["leaf"] = "__proto__"
+        d["template_hash"] = sa.template_hash(d["template"])
+        got = sa.derive(sa.loads(json.dumps(d)), v["params"], v["slots"])
+        self.assertEqual(got["leaves"]["__proto__"], v["leaves"]["exit"])
+
+        # Data leaf named __proto__.
+        d = json.loads(json.dumps(base))
+        d["template"]["tree"]["branch"][0]["branch"][1]["leaf"] = "__proto__"
+        d["template_hash"] = sa.template_hash(d["template"])
+        got = sa.derive(sa.loads(json.dumps(d)), v["params"], v["slots"])
+        self.assertEqual(got["leaves"]["__proto__"], v["leaves"]["params"])
 
 
 if __name__ == "__main__":

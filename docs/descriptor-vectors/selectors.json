@@ -1,0 +1,74 @@
+{
+  "chains": [
+    {
+      "bech32_hrp": "ert",
+      "genesis": null,
+      "name": "elementsregtest"
+    }
+  ],
+  "descriptor": 3,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "vectors/selectors",
+    "params": [],
+    "paths": [
+      {
+        "effect": "Spends it.",
+        "leaf": "main",
+        "name": "first",
+        "select": {
+          "branch": [
+            "false"
+          ],
+          "witness": "A"
+        },
+        "who": "anyone"
+      },
+      {
+        "effect": "Spends it.",
+        "leaf": "main",
+        "name": "second",
+        "select": {
+          "branch": [
+            "true"
+          ],
+          "witness": "A"
+        },
+        "who": "anyone"
+      }
+    ],
+    "slots": [],
+    "summary": "Two bool witnesses; the paths select by A.",
+    "tree": {
+      "leaf": "main",
+      "simplicity": {
+        "cmr": "d78478208134873cec7d9dfcda2f01458e8a1f2291255575775d6e74a57d892c",
+        "max_cost_wu": 2,
+        "program": "1O6RQLAkIcEBiA==",
+        "witness": [
+          {
+            "name": "A",
+            "source": "spender",
+            "type": "bool"
+          },
+          {
+            "name": "B",
+            "source": "spender",
+            "type": "bool"
+          }
+        ],
+        "witness_nodes": [
+          "A",
+          "B"
+        ]
+      }
+    },
+    "version": 1
+  },
+  "template_hash": "aa9db7e18eab09daab68aee912e051e4ee8df8f7f61cb6add12f2d9251011b12"
+}

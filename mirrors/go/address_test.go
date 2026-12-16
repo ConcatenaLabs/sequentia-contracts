@@ -1,6 +1,7 @@
 package sequentiaaddress
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -228,6 +229,9 @@ func applyEdit(t *testing.T, doc any, raw json.RawMessage) {
 		setIn(append(cur, op["append"]))
 	case hasKey(op, "suffix"):
 		setIn(step(target, last).(string) + op["suffix"].(string))
+	case hasKey(op, "repeat"):
+		times, _ := op["times"].(json.Number).Int64()
+		setIn(strings.Repeat(op["repeat"].(string), int(times)))
 	default:
 		t.Fatalf("unknown edit %s", raw)
 	}
@@ -238,8 +242,20 @@ func hasKey(m map[string]any, k string) bool {
 	return ok
 }
 
+// basePath is a case's base: a template directory's descriptor.json, or the
+// file named.
+func basePath(c refusal) string {
+	if strings.HasSuffix(c.Base, ".json") {
+		return filepath.Join("..", "..", c.Base)
+	}
+	return filepath.Join("..", "..", c.Base, "descriptor.json")
+}
+
+// rustReader is what this reader says of every version 3 file.
+const rustReader = "read by the Rust reader alone"
+
 func refusalText(t *testing.T, c refusal) []byte {
-	raw := readFile(t, filepath.Join("..", "..", c.Base, "descriptor.json"))
+	raw := readFile(t, basePath(c))
 	if len(c.Text) > 0 {
 		text := string(raw)
 		for _, r := range c.Text {
@@ -292,6 +308,15 @@ func TestRefusals(t *testing.T) {
 	for _, c := range doc.Cases {
 		raw := refusalText(t, c)
 		d, err := ParseDescriptor(raw)
+		if strings.HasSuffix(c.Base, ".json") {
+			// Version 3 is the Rust reader's: this reader refuses every such
+			// file, at the lexical layer if its text breaks the rule there,
+			// else by naming the Rust reader.
+			if err == nil || !strings.Contains(err.Error(), rustReader) && !strings.Contains(err.Error(), c.Expect) {
+				t.Errorf("%s: %v", c.Name, err)
+			}
+			continue
+		}
 		if c.Accept {
 			if err != nil {
 				t.Errorf("%s: refused: %v", c.Name, err)
@@ -312,6 +337,78 @@ func TestRefusals(t *testing.T) {
 		}
 	}
 	t.Logf("%d refusals made, each for its reason; %d files read", refusals, len(doc.Cases)-refusals)
+}
+
+type lexicalCase struct {
+	Name   string `json:"name"`
+	Hex    string `json:"hex"`
+	Recipe *struct {
+		Prefix string `json:"prefix"`
+		Fill   string `json:"fill"`
+		Suffix string `json:"suffix"`
+		Total  int    `json:"total"`
+	} `json:"recipe"`
+	Refused     *string         `json:"refused"`
+	Value       json.RawMessage `json:"value"`
+	ValueSHA256 string          `json:"value_sha256"`
+}
+
+// sortedJSON writes a value as compact JSON with sorted keys.
+func sortedJSON(v any) string {
+	b, _ := json.Marshal(v) // encoding/json sorts map keys
+	return string(b)
+}
+
+// TestLexical reads mirrors/fixtures/lexical.json: the lexical rule, on the
+// file's bytes.
+func TestLexical(t *testing.T) {
+	var doc struct {
+		Cases []lexicalCase `json:"cases"`
+	}
+	if err := json.Unmarshal(readFile(t, filepath.Join("..", "fixtures", "lexical.json")), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Cases) < 70 {
+		t.Fatalf("%d cases", len(doc.Cases))
+	}
+	for _, c := range doc.Cases {
+		var data []byte
+		if c.Recipe != nil {
+			r := c.Recipe
+			data = []byte(r.Prefix + strings.Repeat(r.Fill, r.Total-len(r.Prefix)-len(r.Suffix)) + r.Suffix)
+		} else {
+			var err error
+			if data, err = hex.DecodeString(c.Hex); err != nil {
+				t.Fatal(err)
+			}
+		}
+		v, err := ParseJSON(data)
+		switch {
+		case c.Refused != nil:
+			if err == nil || !strings.Contains(err.Error(), *c.Refused) || len(err.Error()) >= 200 {
+				t.Errorf("%s: %v, not %q", c.Name, err, *c.Refused)
+			}
+		case err != nil:
+			t.Errorf("%s: refused: %v", c.Name, err)
+		case c.ValueSHA256 != "":
+			sum := sha256.Sum256([]byte(sortedJSON(v)))
+			if hex.EncodeToString(sum[:]) != c.ValueSHA256 {
+				t.Errorf("%s: another value", c.Name)
+			}
+		default:
+			want, err := decodeNumbers(c.Value)
+			if err != nil || !reflect.DeepEqual(v, want) {
+				t.Errorf("%s: %v, not %s", c.Name, v, c.Value)
+			}
+		}
+	}
+}
+
+func TestAVersion3FileNamesTheRustReader(t *testing.T) {
+	_, err := ParseDescriptor(readFile(t, filepath.Join("..", "..", "templates", "one_key", "descriptor.v3.json")))
+	if err == nil || !strings.Contains(err.Error(), rustReader) {
+		t.Errorf("%v", err)
+	}
 }
 
 func unsortedRoot(n *node, leaves map[string]LeafVector) []byte {
@@ -438,5 +535,100 @@ func TestHexWithTrailingJunkIsRefused(t *testing.T) {
 		if _, err := Derive(d, map[string]string{"PK": bad}); err == nil {
 			t.Fatalf("%s was accepted", bad)
 		}
+	}
+}
+
+func TestProtoChainAndLeaf(t *testing.T) {
+	var vec vectorsV2
+	if err := json.Unmarshal(readFile(t, filepath.Join("..", "..", "templates", "one_key_exit", "vectors.json")), &vec); err != nil {
+		t.Fatal(err)
+	}
+	v0 := vec.Addresses[0]
+	loadExit := func() map[string]any {
+		raw := readFile(t, filepath.Join("..", "..", "templates", "one_key_exit", "descriptor.json"))
+		v, err := decodeNumbers(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(map[string]any)
+	}
+	sealAndDerive := func(d map[string]any) *TreeDerived {
+		traw, err := json.Marshal(d["template"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := TemplateHash(traw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d["template_hash"] = h
+		raw, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := ParseDescriptor(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := DeriveTree(parsed, v0.Params, v0.Slots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// Chain + Simplicity leaf named __proto__.
+	d := loadExit()
+	d["chains"].([]any)[0].(map[string]any)["name"] = "__proto__"
+	tmpl := d["template"].(map[string]any)
+	branch := tmpl["tree"].(map[string]any)["branch"].([]any)
+	sub := branch[0].(map[string]any)["branch"].([]any)
+	sub[0].(map[string]any)["leaf"] = "__proto__"
+	tmpl["paths"].([]any)[0].(map[string]any)["leaf"] = "__proto__"
+	got := sealAndDerive(d)
+	if got.Address["__proto__"] != v0.Address["sequentia-testnet"] {
+		t.Fatalf("address[__proto__] = %q, want %q", got.Address["__proto__"], v0.Address["sequentia-testnet"])
+	}
+	if got.Leaves["__proto__"] != v0.Leaves["spend"] {
+		t.Fatalf("leaves[__proto__] = %+v, want %+v", got.Leaves["__proto__"], v0.Leaves["spend"])
+	}
+
+	// Tapscript leaf named __proto__.
+	d = loadExit()
+	tmpl = d["template"].(map[string]any)
+	tmpl["tree"].(map[string]any)["branch"].([]any)[1].(map[string]any)["leaf"] = "__proto__"
+	tmpl["paths"].([]any)[1].(map[string]any)["leaf"] = "__proto__"
+	got = sealAndDerive(d)
+	if got.Leaves["__proto__"] != v0.Leaves["exit"] {
+		t.Fatalf("tapscript leaves[__proto__] = %+v, want %+v", got.Leaves["__proto__"], v0.Leaves["exit"])
+	}
+
+	// Data leaf named __proto__.
+	d = loadExit()
+	tmpl = d["template"].(map[string]any)
+	tmpl["tree"].(map[string]any)["branch"].([]any)[0].(map[string]any)["branch"].([]any)[1].(map[string]any)["leaf"] = "__proto__"
+	got = sealAndDerive(d)
+	if got.Leaves["__proto__"] != v0.Leaves["params"] {
+		t.Fatalf("data leaves[__proto__] = %+v, want %+v", got.Leaves["__proto__"], v0.Leaves["params"])
+	}
+}
+
+func TestLeafVectorRefusesNull(t *testing.T) {
+	zeroHash := strings.Repeat("00", 32)
+	for _, field := range []string{"control_block", "script", "data"} {
+		raw := []byte(`{"hash":"` + zeroHash + `","` + field + `":null}`)
+		var lv LeafVector
+		err := json.Unmarshal(raw, &lv)
+		if err == nil || !strings.Contains(err.Error(), "is not a string") {
+			t.Errorf("field %s=null: got err=%v, want 'is not a string'", field, err)
+		}
+	}
+	// Explicit null inside a vectorsV2 file is also refused.
+	vraw := readFile(t, filepath.Join("..", "..", "templates", "one_key_exit", "vectors.json"))
+	mutated := strings.Replace(string(vraw), `"data": "`, `"control_block": null, "data": "`, 1)
+	var v2 vectorsV2
+	err := json.Unmarshal([]byte(mutated), &v2)
+	if err == nil || !strings.Contains(err.Error(), "is not a string") {
+		t.Errorf("vectorsV2 with control_block=null: got err=%v, want 'is not a string'", err)
 	}
 }

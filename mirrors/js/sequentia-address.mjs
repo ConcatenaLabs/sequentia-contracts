@@ -30,6 +30,9 @@ const V1_DATA_LEAF = 'params';
 const SEQUENTIA_BUDGET = { per_witness_byte: 4, offset: 50, max: 4000050 };
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const setOwn = (o, k, value) => Object.defineProperty(o, k, {
+  value, enumerable: true, writable: true, configurable: true,
+});
 const sha256 = (b) => new Uint8Array(createHash('sha256').update(b).digest());
 const hex = (b) => Buffer.from(b).toString('hex');
 
@@ -188,6 +191,7 @@ function leavesOf(node, depth = 0) {
 // order the data leaf "params", and every path but the key path a spend of
 // the program.
 export function model(d) {
+  versionOf(d);
   const t = d.template;
   const keyPath = own(t, 'key_path') ? t.key_path : null;
   if (d.descriptor === 1) {
@@ -336,108 +340,197 @@ export function checkModel(m) {
 // other than an integer in [0, 2^53), text that is not printable ASCII in its
 // template, a template hash that does not match, or a tree, parameter, slot or
 // path that breaks a rule of the specification.
-export function checkDescriptor(d) {
-  checkNumbers(d, 'descriptor');
+// A descriptor's version, 1 or 2: first, before anything else is read.
+function versionOf(d) {
   const version = isObject(d) ? d.descriptor : undefined;
-  if (version !== 1 && version !== 2) throw new Error(`descriptor version ${version} is not 1 or 2`);
+  if (version === 3) throw new Error('descriptor version 3 is read by the Rust reader alone (seqc, or its wasm module), not by this reader');
+  if (version !== 1 && version !== 2) throw new Error(`descriptor version ${brief(String(version))} is not 1 or 2`);
+  return version;
+}
+
+export function checkDescriptor(d) {
+  const version = versionOf(d);
+  checkNumbers(d, 'descriptor');
   checkShape(d, descriptorShape(version === 1 ? TEMPLATE_V1 : TEMPLATE_V2), 'descriptor');
   const t = d.template;
   checkAscii(t, 'template');
   if (version === 1 && t.layout !== 'fixed-root') throw new Error(`layout ${t.layout} is not fixed-root`);
   if (templateHash(t) !== d.template_hash) throw new Error('template_hash does not match the template');
-  for (const c of d.chains) if (c.genesis !== null) unhex(c.genesis, 32);
+  for (const c of d.chains) {
+    if (c.genesis !== null) unhex(c.genesis, 32);
+    try {
+      checkHrp(c.bech32_hrp);
+    } catch (e) {
+      throw new Error(`chain ${brief(c.name, 32)}: ${e.message}`);
+    }
+  }
   checkModel(model(d));
+  const b = t.budget;
+  if (version === 2 && (b.per_witness_byte !== SEQUENTIA_BUDGET.per_witness_byte
+      || b.offset !== SEQUENTIA_BUDGET.offset || b.max !== SEQUENTIA_BUDGET.max)) {
+    throw new Error(`budget ${JSON.stringify(b)} is not the rule a Sequentia node applies, ${JSON.stringify(SEQUENTIA_BUDGET)}`);
+  }
 }
 
-// Checks JSON text before it is parsed. JSON.parse reads 9007199254740993 as
-// 9007199254740992 and 1.0 as 1, and keeps the last of two fields of one name,
-// so every number token must be an integer in [0, 2^53) and no object may name
-// a field twice. Returns nothing; throws on the first fault.
-export function checkJsonText(text) {
+export const MAX_FILE_BYTES = 512 * 1024;
+
+// At most n characters of s, for a message.
+export const brief = (s, n = 64) => (s.length <= n ? s : `${s.slice(0, n)}...`);
+
+// The lexical rule for a descriptor file (docs/descriptor.md, The file's
+// text), checked on its bytes before JSON.parse reads them: at most 512 KiB of
+// UTF-8 with no byte order mark; numbers of digits only, no leading zero,
+// below 2^53; string escapes valid, a surrogate escape only as a pair; no raw
+// control character in a string; spaces, tabs, line feeds and carriage
+// returns only between tokens; an object names a field once; at most 300
+// levels of arrays and objects; nothing after the value. Takes the file's
+// bytes (or a string, whose lone surrogates no UTF-8 file can hold) and
+// returns its text.
+export function checkJsonText(input) {
+  let data;
+  if (typeof input === 'string') {
+    for (let k = 0; k < input.length; k++) {
+      const u = input.charCodeAt(k);
+      if (u >= 0xd800 && u <= 0xdbff) {
+        const v = input.charCodeAt(k + 1);
+        if (!(v >= 0xdc00 && v <= 0xdfff)) throw new Error('the file is not UTF-8');
+        k++;
+      } else if (u >= 0xdc00 && u <= 0xdfff) throw new Error('the file is not UTF-8');
+    }
+    data = Buffer.from(input, 'utf8');
+  } else {
+    data = Buffer.from(input);
+  }
+  if (data.length > MAX_FILE_BYTES) {
+    throw new Error(`the file is ${data.length} bytes, more than the limit of ${MAX_FILE_BYTES}`);
+  }
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+  } catch {
+    throw new Error('the file is not UTF-8');
+  }
+  if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) throw new Error('the file starts with a byte order mark');
+  const n = data.length;
   let i = 0;
-  const fail = (why) => { throw new Error(`${why} at offset ${i}`); };
-  const ws = () => { while (i < text.length && ' \t\n\r'.includes(text[i])) i++; };
-  const str = () => {
+  const malformed = () => { throw new Error(`the JSON is malformed at byte ${i}`); };
+  const ws = () => { while (i < n && (data[i] === 0x20 || data[i] === 0x09 || data[i] === 0x0a || data[i] === 0x0d)) i++; };
+  const isHex = (c) => (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
+  const hex4 = (at) => {
+    if (at + 4 > n) throw new Error('a string holds an invalid escape');
+    for (let k = at; k < at + 4; k++) if (!isHex(data[k])) throw new Error('a string holds an invalid escape');
+    return parseInt(data.subarray(at, at + 4).toString('latin1'), 16);
+  };
+  const ESCAPES = new Set([0x22, 0x5c, 0x2f, 0x62, 0x66, 0x6e, 0x72, 0x74]);
+  // The string at i, decoded; i after its closing quote.
+  const string = () => {
     const start = i;
     i++;
-    while (i < text.length) {
-      if (text[i] === '\\') i += 2;
-      else if (text[i] === '"') { i++; return JSON.parse(text.slice(start, i)); }
-      else i++;
-    }
-    return fail('an unterminated string');
-  };
-  let depth = 0;
-  const value = () => {
-    ws();
-    const c = text[i];
-    if (c === '{' || c === '[') {
-      depth++;
-      if (depth > MAX_JSON_DEPTH) throw new Error(`the JSON nests deeper than ${MAX_JSON_DEPTH} levels`);
-    }
-    if (c === '{') {
-      i++;
-      const keys = new Set();
-      ws();
-      if (text[i] === '}') { i++; depth--; return; }
-      for (;;) {
-        ws();
-        if (text[i] !== '"') fail('a field name expected');
-        const k = str();
-        if (keys.has(k)) fail(`field ${k} appears twice`);
-        keys.add(k);
-        ws();
-        if (text[i] !== ':') fail('":" expected');
+    for (;;) {
+      if (i >= n) malformed();
+      const c = data[i];
+      if (c === 0x22) {
         i++;
-        value();
-        ws();
-        if (text[i] === ',') { i++; continue; }
-        if (text[i] === '}') { i++; depth--; return; }
-        fail('"," or "}" expected');
+        return JSON.parse(data.subarray(start, i).toString('utf8'));
       }
+      if (c < 0x20) throw new Error('a string holds a raw control character');
+      if (c === 0x5c) {
+        const e = data[i + 1];
+        if (e === 0x75) {
+          const u = hex4(i + 2);
+          if (u >= 0xdc00 && u <= 0xdfff) throw new Error('a string holds an unpaired surrogate escape');
+          if (u >= 0xd800 && u <= 0xdbff) {
+            if (data[i + 6] !== 0x5c || data[i + 7] !== 0x75) throw new Error('a string holds an unpaired surrogate escape');
+            const w = hex4(i + 8);
+            if (!(w >= 0xdc00 && w <= 0xdfff)) throw new Error('a string holds an unpaired surrogate escape');
+            i += 12;
+          } else i += 6;
+          continue;
+        }
+        if (e === undefined || !ESCAPES.has(e)) throw new Error('a string holds an invalid escape');
+        i += 2;
+        continue;
+      }
+      i++;
     }
-    if (c === '[') {
+  };
+  const isNumberByte = (c) => (c >= 0x30 && c <= 0x39) || c === 0x2b || c === 0x2d || c === 0x2e || c === 0x65 || c === 0x45;
+  const number = () => {
+    const start = i;
+    while (i < n && isNumberByte(data[i])) i++;
+    const token = data.subarray(start, i).toString('latin1');
+    if (!/^[0-9]+$/.test(token) || (token.length > 1 && token[0] === '0') || token.length > 16 || BigInt(token) >= 2n ** 53n) {
+      throw new Error(`${brief(token, 32)} is not an integer in [0, 2^53)`);
+    }
+  };
+  const startsWith = (lit) => data.subarray(i, i + lit.length).toString('latin1') === lit;
+  // Iterative: a stack of the open containers, each object with its field names.
+  const stack = [];
+  const field = (names) => {
+    if (i >= n || data[i] !== 0x22) malformed();
+    const k = string();
+    if (names.has(k)) throw new Error(`field ${brief(k)} appears twice`);
+    names.add(k);
+    ws();
+    if (i >= n || data[i] !== 0x3a) malformed();
+    i++;
+    ws();
+  };
+  ws();
+  for (;;) {
+    // A value at i.
+    if (i >= n) malformed();
+    const c = data[i];
+    let opened = false;
+    if (c === 0x7b || c === 0x5b) {
+      if (stack.length >= MAX_JSON_DEPTH) throw new Error(`the JSON nests deeper than ${MAX_JSON_DEPTH} levels`);
       i++;
       ws();
-      if (text[i] === ']') { i++; depth--; return; }
-      for (;;) {
-        value();
+      if (c === 0x7b) {
+        stack.push(new Set());
+        if (i < n && data[i] === 0x7d) { i++; stack.pop(); } else { field(stack[stack.length - 1]); opened = true; }
+      } else {
+        stack.push(null);
+        if (i < n && data[i] === 0x5d) { i++; stack.pop(); } else opened = true;
+      }
+      if (opened) continue;
+    } else if (c === 0x22) string();
+    else if ((c >= 0x30 && c <= 0x39) || c === 0x2b || c === 0x2d || c === 0x2e) number();
+    else if (startsWith('true')) i += 4;
+    else if (startsWith('false')) i += 5;
+    else if (startsWith('null')) i += 4;
+    else malformed();
+    // After a value: close containers or go on to the next element.
+    let next = false;
+    while (!next) {
+      ws();
+      if (stack.length === 0) {
+        if (i !== n) throw new Error('the JSON has text after its value');
+        return text;
+      }
+      const top = stack[stack.length - 1];
+      if (i < n && data[i] === 0x2c) {
+        i++;
         ws();
-        if (text[i] === ',') { i++; continue; }
-        if (text[i] === ']') { i++; depth--; return; }
-        fail('"," or "]" expected');
-      }
+        if (top !== null) field(top);
+        next = true;
+      } else if (i < n && data[i] === (top === null ? 0x5d : 0x7d)) {
+        i++;
+        stack.pop();
+      } else malformed();
     }
-    if (c === '"') { str(); return; }
-    if (c === '-' || (c >= '0' && c <= '9')) {
-      const m = /^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?/.exec(text.slice(i));
-      const token = m ? m[0] : c;
-      if (!/^[0-9]+$/.test(token) || BigInt(token) >= 2n ** 53n) {
-        throw new Error(`${token} is not an integer in [0, 2^53)`);
-      }
-      i += token.length;
-      return;
-    }
-    for (const lit of ['true', 'false', 'null']) {
-      if (text.startsWith(lit, i)) { i += lit.length; return; }
-    }
-    fail('not JSON');
-  };
-  value();
-  ws();
-  if (i !== text.length) fail('trailing data');
+  }
 }
 
-// JSON text, checked as checkJsonText checks it, then parsed.
-export function parseJson(text) {
-  checkJsonText(text);
-  return JSON.parse(text);
+// JSON text or bytes, read once checkJsonText has passed it.
+export function parseJson(input) {
+  return JSON.parse(checkJsonText(input));
 }
 
-// Read a descriptor from JSON text, refusing what checkJsonText and
+// Read a descriptor from JSON text or bytes, refusing what checkJsonText and
 // checkDescriptor refuse.
-export function parseDescriptor(text) {
-  const d = parseJson(text);
+export function parseDescriptor(input) {
+  const d = parseJson(input);
   checkDescriptor(d);
   return d;
 }
@@ -580,7 +673,26 @@ function polymod(values) {
 }
 
 // bech32m (BIP350), witness version 1.
+export const MAX_HRP_CHARS = 83;
+export const MAX_ADDRESS_CHARS = 90;
+export const V1_ADDRESS_REST = 60;
+
+// A chain's prefix, as BIP173 gives it: 1 to 83 characters, each US-ASCII 33
+// to 126 and none an upper-case letter, and the version 1 address it spells
+// (the prefix and 60 more characters) at most 90 characters.
+export function checkHrp(hrp) {
+  const chars = [...hrp];
+  if (chars.length < 1 || chars.length > MAX_HRP_CHARS
+      || chars.some((c) => c.codePointAt(0) < 33 || c.codePointAt(0) > 126 || (c >= 'A' && c <= 'Z'))) {
+    throw new Error(`bech32_hrp ${JSON.stringify(brief(hrp, 32))} is not 1 to ${MAX_HRP_CHARS} characters of US-ASCII 33 to 126 in lower case (BIP173)`);
+  }
+  if (chars.length + V1_ADDRESS_REST > MAX_ADDRESS_CHARS) {
+    throw new Error(`bech32_hrp ${JSON.stringify(brief(hrp, 32))} spells an address of ${chars.length + V1_ADDRESS_REST} characters, past BIP173's ${MAX_ADDRESS_CHARS}`);
+  }
+}
+
 export function segwitV1Address(hrp, program) {
+  checkHrp(hrp);
   const data = [1];
   let acc = 0;
   let bits = 0;
@@ -626,7 +738,7 @@ export function deriveTree(m, params, slots) {
     if (kind === 'data') {
       const data = concat(...body.map((v) => valueOf(m, values, v)));
       const h = tagged('TapData', data);
-      leaves[name] = { hash: hex(h), data: hex(data) };
+      setOwn(leaves, name, { hash: hex(h), data: hex(data) });
       return [h, []];
     }
     let script;
@@ -645,26 +757,28 @@ export function deriveTree(m, params, slots) {
     }
     const h = tagged('TapLeaf/elements', concat([version], compactSize(script.length), script));
     scripts.push([name, version, hex(script)]);
-    leaves[name] = { hash: hex(h) };
-    if (kind === 'tapscript') leaves[name].script = hex(script);
+    const leaf = { hash: hex(h) };
+    if (kind === 'tapscript') leaf.script = hex(script);
+    setOwn(leaves, name, leaf);
     return [h, [[name, []]]];
   };
   const [root, paths] = walk(m.tree);
-  for (let i = 0; i < scripts.length; i++) {
-    for (let j = i + 1; j < scripts.length; j++) {
-      if (scripts[i][1] === scripts[j][1] && scripts[i][2] === scripts[j][2]) {
-        throw new Error(`leaves ${scripts[i][0]} and ${scripts[j][0]} are one script at one leaf version`);
-      }
+  const first = new Map();
+  for (const [name, version, script] of scripts) {
+    const key = `${version}:${script}`;
+    if (first.has(key)) {
+      throw new Error(`leaves ${first.get(key)} and ${name} are one script at one leaf version`);
     }
+    first.set(key, name);
   }
   const internal = unhex(m.internal_key, 32);
   const tweak = tagged('TapTweak/elements', concat(internal, root));
   const q = add(liftX(big(internal)), mul(big(tweak) % N, G));
   const outputKey = bytes32(q[0]);
   const parity = Number(q[1] & 1n);
-  const versions = Object.fromEntries(scripts.map(([n, v]) => [n, v]));
+  const versions = new Map(scripts.map(([n, v]) => [n, v]));
   for (const [name, path] of paths) {
-    leaves[name].control_block = hex(concat([versions[name] | parity], internal, ...path));
+    leaves[name].control_block = hex(concat([versions.get(name) | parity], internal, ...path));
   }
   return {
     leaves,
@@ -683,7 +797,9 @@ export function derive(descriptor, params, slots = {}) {
   const m = model(descriptor);
   const x = deriveTree(m, params, slots);
   const address = {};
-  for (const c of descriptor.chains) address[c.name] = segwitV1Address(c.bech32_hrp, unhex(x.output_key, 32));
+  for (const c of descriptor.chains) {
+    setOwn(address, c.name, segwitV1Address(c.bech32_hrp, unhex(x.output_key, 32)));
+  }
   if (descriptor.descriptor === 1) {
     return {
       param_bytes: hex(paramBytes(descriptor.template, params)),

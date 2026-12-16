@@ -1,0 +1,97 @@
+{
+  "descriptor": 3,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "sequentia/one-key",
+    "params": [
+      {
+        "label": "Owner key",
+        "name": "PK",
+        "role": "pubkey",
+        "type": "Pubkey"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Spends the output into any transaction PK signs, the signature covering the whole transaction and the chain.",
+        "leaf": "program",
+        "name": "spend",
+        "signer": "SIG",
+        "who": "the holder of PK"
+      }
+    ],
+    "slots": [],
+    "summary": "One key, held as a parameter in the data leaf: the fixed-root form of a one-key spend.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "program",
+          "simplicity": {
+            "cmr": "c1a71ea2b1ccb88c315419a16ab142eab3864976863ee3c23ccb6bcaeee546fa",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 72,
+            "program": "41dAoQYnZ0ECYoMPoFGq5AhAoNo1YggGAG0DgRNgAAj4cXghCRQzohnOQs8/+3xpn819ObmnDkhDQn925GJoUwiWnfmwmLhcMBQMwtrNugEYBHAcCC4mOKNjAQJwg/F4IFrAUHGQ",
+            "source": "one_key.simf",
+            "source_sha256": "6941f7907d842a31254802cf3d2238fdb6baeb0b80d1d561aad4f2b89182f417",
+            "witness": [
+              {
+                "name": "PK",
+                "source": "param:PK",
+                "type": "Pubkey"
+              },
+              {
+                "name": "SIG",
+                "source": "signature:sig_all_hash:PK",
+                "type": "Signature"
+              }
+            ],
+            "witness_nodes": [
+              "PK",
+              "SIG"
+            ]
+          }
+        },
+        {
+          "data": [
+            "PK"
+          ],
+          "leaf": "params"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "866e18679e85afa4d4a422fc0560fd8af4e27f0be68077b9842c53d35d457e7d",
+  "chains": [
+    {
+      "bech32_hrp": "tb",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "name": "sequentia-testnet"
+    },
+    {
+      "bech32_hrp": "ert",
+      "genesis": null,
+      "name": "elementsregtest"
+    }
+  ],
+  "measured": {
+    "source": "harness/records/d1.json",
+    "spend": {
+      "budget_wu": 1250,
+      "cost_bound_wu": 72,
+      "program_bytes": 102,
+      "transaction": "one input, one output and a fee output, all explicit",
+      "vsize": 239,
+      "weight": 955,
+      "witness_bytes": 96
+    }
+  }
+}

@@ -190,11 +190,23 @@ def _leaves(node, depth=0):
     return [(node, depth)]
 
 
+def _version(d):
+    """A descriptor's version, 1 or 2; first, before anything else is read."""
+    version = d.get("descriptor") if isinstance(d, dict) else None
+    if type(version) is not int or version not in (1, 2):
+        if type(version) is int and version == 3:
+            raise ValueError("descriptor version 3 is read by the Rust reader alone (seqc, or its wasm module), "
+                             "not by this reader")
+        raise ValueError("descriptor version %s is not 1 or 2" % brief(repr(version)))
+    return version
+
+
 def model(d):
     """The tree a descriptor of either version describes. A version 1 template
     is branch(program, params): its program the leaf "program", its parameters
     in order the data leaf "params", and every path but the key path a spend
     of the program."""
+    _version(d)
     t = d["template"]
     if d["descriptor"] == 1:
         prog = dict(t["program"], max_cost_wu=0)
@@ -358,10 +370,9 @@ def check_descriptor(descriptor):
     other than an integer in [0, 2^53), text that is not printable ASCII in its
     template, a template hash that does not match, or a tree, parameter, slot or
     path that breaks a rule of the specification."""
+    _version(descriptor)
     _integers(descriptor, "descriptor")
-    version = descriptor.get("descriptor") if isinstance(descriptor, dict) else None
-    if type(version) is not int or version not in (1, 2):
-        raise ValueError("descriptor version %r is not 1 or 2" % (version,))
+    version = descriptor["descriptor"]
     _check(descriptor, _descriptor_shape(_TEMPLATE_V1 if version == 1 else _TEMPLATE_V2), "descriptor")
     t = descriptor["template"]
     _ascii(t, "template")
@@ -372,53 +383,192 @@ def check_descriptor(descriptor):
     for c in descriptor["chains"]:
         if c["genesis"] is not None:
             unhex(c["genesis"], 32)
+        try:
+            check_hrp(c["bech32_hrp"])
+        except ValueError as e:
+            raise ValueError("chain %s: %s" % (brief(c["name"], 32), e))
     check_model(model(descriptor))
+    if version == 2 and t["budget"] != SEQUENTIA_BUDGET:
+        raise ValueError("budget %s is not the rule a Sequentia node applies, %s"
+                         % (json.dumps(t["budget"], sort_keys=True), json.dumps(SEQUENTIA_BUDGET, sort_keys=True)))
 
 
-def _no_repeats(pairs):
-    out = {}
-    for k, v in pairs:
-        if k in out:
-            raise ValueError("field %s appears twice" % k)
-        out[k] = v
-    return out
+MAX_FILE_BYTES = 512 * 1024
+_WS = b" \t\n\r"
+_ESCAPES = b'"\\/bfnrt'
 
 
-def check_json_depth(text):
-    """Refuse JSON text that nests arrays and objects deeper than MAX_JSON_DEPTH."""
-    depth, in_string, escaped = 0, False, False
-    for c in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif c == "\\":
-                escaped = True
-            elif c == '"':
-                in_string = False
-        elif c == '"':
-            in_string = True
-        elif c in "[{":
-            depth += 1
-            if depth > MAX_JSON_DEPTH:
+def brief(s, n=64):
+    """At most n characters of s, for a message."""
+    return s if len(s) <= n else s[:n] + "..."
+
+
+def check_json_text(data):
+    """The lexical rule for a descriptor file (docs/descriptor.md, The file's
+    text), checked on its bytes before any JSON library reads them: at most
+    512 KiB of UTF-8 with no byte order mark; numbers of digits only, no
+    leading zero, below 2^53; string escapes valid, a surrogate escape only as
+    a pair; no raw control character in a string; spaces, tabs, line feeds and
+    carriage returns only between tokens; an object names a field once; at
+    most 300 levels of arrays and objects; nothing after the value. Returns
+    the text."""
+    if isinstance(data, str):
+        data = data.encode("utf-8", "surrogatepass")
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError("the file is %d bytes, more than the limit of %d" % (len(data), MAX_FILE_BYTES))
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("the file is not UTF-8") from None
+    if data.startswith(b"\xef\xbb\xbf"):
+        raise ValueError("the file starts with a byte order mark")
+    n, i = len(data), 0
+
+    def malformed():
+        raise ValueError("the JSON is malformed at byte %d" % i)
+
+    def ws():
+        nonlocal i
+        while i < n and data[i] in _WS:
+            i += 1
+
+    def hex4(at):
+        h = data[at:at + 4]
+        if len(h) != 4 or any(c not in b"0123456789abcdefABCDEF" for c in h):
+            raise ValueError("a string holds an invalid escape")
+        return int(h, 16)
+
+    def string():
+        """The string at i, decoded; i after its closing quote."""
+        nonlocal i
+        start = i
+        i += 1
+        while True:
+            if i >= n:
+                malformed()
+            c = data[i]
+            if c == 0x22:
+                i += 1
+                return json.loads(data[start:i].decode("utf-8"))
+            if c < 0x20:
+                raise ValueError("a string holds a raw control character")
+            if c == 0x5C:
+                e = data[i + 1] if i + 1 < n else None
+                if e == 0x75:
+                    u = hex4(i + 2)
+                    if 0xDC00 <= u <= 0xDFFF:
+                        raise ValueError("a string holds an unpaired surrogate escape")
+                    if 0xD800 <= u <= 0xDBFF:
+                        if data[i + 6:i + 8] != b"\\u" or not 0xDC00 <= hex4(i + 8) <= 0xDFFF:
+                            raise ValueError("a string holds an unpaired surrogate escape")
+                        i += 12
+                    else:
+                        i += 6
+                    continue
+                if e is None or e not in _ESCAPES:
+                    raise ValueError("a string holds an invalid escape")
+                i += 2
+                continue
+            i += 1
+
+    def number():
+        nonlocal i
+        start = i
+        while i < n and data[i] in b"0123456789+-.eE":
+            i += 1
+        token = data[start:i].decode("ascii")
+        if not token.isdigit() or (len(token) > 1 and token[0] == "0") or len(token) > 16 or int(token) >= 1 << 53:
+            raise ValueError("%s is not an integer in [0, 2^53)" % brief(token, 32))
+
+    # Iterative: a stack of the open containers, each with its field names.
+    stack = []
+    ws()
+    while True:
+        # A value at i.
+        if i >= n:
+            malformed()
+        c = data[i]
+        if c in b"{[":
+            if len(stack) >= MAX_JSON_DEPTH:
                 raise ValueError("the JSON nests deeper than %d levels" % MAX_JSON_DEPTH)
-        elif c in "]}":
-            depth = max(depth - 1, 0)
+            i += 1
+            ws()
+            if c == 0x7B:
+                stack.append(set())
+                if i < n and data[i] == 0x7D:
+                    i += 1
+                    stack.pop()
+                else:
+                    if i >= n or data[i] != 0x22:
+                        malformed()
+                    k = string()
+                    stack[-1].add(k)
+                    ws()
+                    if i >= n or data[i] != 0x3A:
+                        malformed()
+                    i += 1
+                    ws()
+                    continue
+            else:
+                stack.append(None)
+                if i < n and data[i] == 0x5D:
+                    i += 1
+                    stack.pop()
+                else:
+                    continue
+        elif c == 0x22:
+            string()
+        elif c in b"0123456789+-.":
+            number()
+        elif data.startswith(b"true", i):
+            i += 4
+        elif data.startswith(b"false", i):
+            i += 5
+        elif data.startswith(b"null", i):
+            i += 4
+        else:
+            malformed()
+        # After a value: close containers or go on to the next element.
+        while True:
+            ws()
+            if not stack:
+                if i != n:
+                    raise ValueError("the JSON has text after its value")
+                return text
+            top = stack[-1]
+            if i < n and data[i] == 0x2C:
+                i += 1
+                ws()
+                if top is None:
+                    break
+                if i >= n or data[i] != 0x22:
+                    malformed()
+                k = string()
+                if k in top:
+                    raise ValueError("field %s appears twice" % brief(k))
+                top.add(k)
+                ws()
+                if i >= n or data[i] != 0x3A:
+                    malformed()
+                i += 1
+                ws()
+                break
+            if i < n and data[i] == (0x5D if top is None else 0x7D):
+                i += 1
+                stack.pop()
+                continue
+            malformed()
 
 
-def parse_json(text):
-    """JSON text, refusing nesting deeper than MAX_JSON_DEPTH, a non-integer
-    number, and an object that names one field twice, which readers would each
-    resolve their own way."""
-    check_json_depth(text)
-
-    def no_float(s):
-        raise ValueError("%s is not an integer in [0, 2^53)" % s)
-    return json.loads(text, parse_float=no_float, parse_constant=no_float, object_pairs_hook=_no_repeats)
+def parse_json(data):
+    """JSON text or bytes, read once check_json_text has passed it."""
+    return json.loads(check_json_text(data))
 
 
-def loads(text):
-    """Read a descriptor from JSON text, refusing what check_descriptor refuses."""
-    d = parse_json(text)
+def loads(data):
+    """Read a descriptor from JSON text or bytes, refusing what
+    check_json_text and check_descriptor refuse."""
+    d = parse_json(data)
     check_descriptor(d)
     return d
 
@@ -544,6 +694,22 @@ def _lift_x(x):
 _CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 
 
+MAX_HRP_CHARS, MAX_ADDRESS_CHARS, V1_ADDRESS_REST = 83, 90, 60
+
+
+def check_hrp(hrp):
+    """A chain's prefix, as BIP173 gives it: 1 to 83 characters, each US-ASCII
+    33 to 126 and none an upper-case letter, and the version 1 address it
+    spells (the prefix and 60 more characters) at most 90 characters."""
+    if (not 1 <= len(hrp) <= MAX_HRP_CHARS
+            or any(not 33 <= ord(c) <= 126 or "A" <= c <= "Z" for c in hrp)):
+        raise ValueError("bech32_hrp %r is not 1 to %d characters of US-ASCII 33 to 126 in lower case (BIP173)"
+                         % (brief(hrp, 32), MAX_HRP_CHARS))
+    if len(hrp) + V1_ADDRESS_REST > MAX_ADDRESS_CHARS:
+        raise ValueError("bech32_hrp %r spells an address of %d characters, past BIP173's %d"
+                         % (brief(hrp, 32), len(hrp) + V1_ADDRESS_REST, MAX_ADDRESS_CHARS))
+
+
 def _polymod(values):
     gen = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3]
     chk = 1
@@ -557,6 +723,7 @@ def _polymod(values):
 
 def segwit_v1_address(hrp, program):
     """bech32m (BIP350), witness version 1."""
+    check_hrp(hrp)
     data, acc, bits = [1], 0, 0
     for b in program:
         acc = (acc << 8) | b
@@ -617,10 +784,12 @@ def derive_tree(m, params, slots):
         return h, [(name, [])]
 
     root, paths = walk(m["tree"])
-    for i, (a, va, sa) in enumerate(scripts):
-        for b, vb, sb in scripts[i + 1:]:
-            if va == vb and sa == sb:
-                raise ValueError("leaves %s and %s are one script at one leaf version" % (a, b))
+    first = {}
+    for name, version, script in scripts:
+        key = (version, script)
+        if key in first:
+            raise ValueError("leaves %s and %s are one script at one leaf version" % (first[key], name))
+        first[key] = name
     internal = unhex(m["internal_key"], 32)
     tweak = tagged("TapTweak/elements", internal + root)
     q = _add(_lift_x(int.from_bytes(internal, "big")), _mul(int.from_bytes(tweak, "big") % N, G))

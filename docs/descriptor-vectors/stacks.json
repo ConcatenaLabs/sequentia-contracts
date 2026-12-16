@@ -1,0 +1,60 @@
+{
+  "about": "A Simplicity spend's witness stack and annex (docs/descriptor.md). stack is the four items: witness values, pruned program, root, control block. A reader reproduces the stack's serialized size and budget, the pruned program's cost bound (milli weight units, and weight units rounded up), the annex (null when none is needed), and the size and budget of the stack with the annex.",
+  "cases": [
+    {
+      "annex": null,
+      "annex_length": 0,
+      "budget": 550,
+      "cost_milli": 5143,
+      "cost_wu": 6,
+      "final_budget": 550,
+      "final_size": 125,
+      "name": "no annex: the witness covers the cost",
+      "size": 125,
+      "source": "fn f0(h: u256) -> u256 {\n    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), h))\n}\nfn f1(h: u256) -> u256 {\n    f0(f0(h))\n}\nfn f2(h: u256) -> u256 {\n    f1(f1(h))\n}\nfn f3(h: u256) -> u256 {\n    f2(f2(h))\n}\nfn f4(h: u256) -> u256 {\n    f3(f3(h))\n}\nfn f5(h: u256) -> u256 {\n    f4(f4(h))\n}\nfn f6(h: u256) -> u256 {\n    f5(f5(h))\n}\nfn f7(h: u256) -> u256 {\n    f6(f6(h))\n}\nfn f8(h: u256) -> u256 {\n    f7(f7(h))\n}\nfn f9(h: u256) -> u256 {\n    f8(f8(h))\n}\nfn f10(h: u256) -> u256 {\n    f9(f9(h))\n}\nfn f11(h: u256) -> u256 {\n    f10(f10(h))\n}\nfn main() {\n    let pad: u256 = witness::PAD;\n    let h: u256 = pad;\n    assert!(jet::eq_256(h, h));\n}\n",
+      "stack": [
+        "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "e06e81420c40a0d808cdba01180424507dc0806b038000",
+        "0fbc08879b600e5d3f30cf05d0078c3124a65bf694e514e89c46b419f06c1006",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0"
+      ]
+    },
+    {
+      "annex": "50",
+      "annex_length": 1,
+      "budget": 818,
+      "cost_milli": 822026,
+      "cost_wu": 823,
+      "final_budget": 826,
+      "final_size": 194,
+      "name": "an annex of one byte, the tag alone",
+      "size": 192,
+      "source": "fn f0(h: u256) -> u256 {\n    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), h))\n}\nfn f1(h: u256) -> u256 {\n    f0(f0(h))\n}\nfn f2(h: u256) -> u256 {\n    f1(f1(h))\n}\nfn f3(h: u256) -> u256 {\n    f2(f2(h))\n}\nfn f4(h: u256) -> u256 {\n    f3(f3(h))\n}\nfn f5(h: u256) -> u256 {\n    f4(f4(h))\n}\nfn f6(h: u256) -> u256 {\n    f5(f5(h))\n}\nfn f7(h: u256) -> u256 {\n    f6(f6(h))\n}\nfn f8(h: u256) -> u256 {\n    f7(f7(h))\n}\nfn f9(h: u256) -> u256 {\n    f8(f8(h))\n}\nfn f10(h: u256) -> u256 {\n    f9(f9(h))\n}\nfn f11(h: u256) -> u256 {\n    f10(f10(h))\n}\nfn main() {\n    let pad: u256 = witness::PAD;\n    let h: u256 = pad;\n    let h: u256 = f0(h);\n    let h: u256 = f1(h);\n    let h: u256 = f2(h);\n    let h: u256 = f7(h);\n    assert!(jet::eq_256(h, h));\n}\n",
+      "stack": [
+        "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "e3d740a10620506c13ab20409a355c811ab104034902837000701c40c8148141b830383e20640a40a0dc301c371032070f0101c42020388c0407128080d640a0dc542336e80460109141f8d0100d6070a038840e28038d40e3a0",
+        "8b26a2104beef5c67260987b89b552c3abf9bedf7155428d33b9d2394fcf4018",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0"
+      ]
+    },
+    {
+      "annex": "50000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "annex_length": 580,
+      "budget": 742,
+      "cost_milli": 3072835,
+      "cost_wu": 3073,
+      "final_budget": 3074,
+      "final_size": 756,
+      "name": "an annex longer than 252 bytes, whose length prefix is three bytes",
+      "size": 173,
+      "source": "fn f0(h: u256) -> u256 {\n    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), h))\n}\nfn f1(h: u256) -> u256 {\n    f0(f0(h))\n}\nfn f2(h: u256) -> u256 {\n    f1(f1(h))\n}\nfn f3(h: u256) -> u256 {\n    f2(f2(h))\n}\nfn f4(h: u256) -> u256 {\n    f3(f3(h))\n}\nfn f5(h: u256) -> u256 {\n    f4(f4(h))\n}\nfn f6(h: u256) -> u256 {\n    f5(f5(h))\n}\nfn f7(h: u256) -> u256 {\n    f6(f6(h))\n}\nfn f8(h: u256) -> u256 {\n    f7(f7(h))\n}\nfn f9(h: u256) -> u256 {\n    f8(f8(h))\n}\nfn f10(h: u256) -> u256 {\n    f9(f9(h))\n}\nfn f11(h: u256) -> u256 {\n    f10(f10(h))\n}\nfn main() {\n    let pad: u256 = witness::PAD;\n    let h: u256 = pad;\n    let h: u256 = f9(h);\n    assert!(jet::eq_256(h, h));\n}\n",
+      "stack": [
+        "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "e32740a10620506c13ab20409a355c811ab1040368080de0203808080e060203828080e0e0203848080e160203868080e1640a0dc442336e80460109141f8b0100d6071501c5e0",
+        "35f8ce7ff02b6c114a2f61cd51e7b887c20af30609aaba05ebe8815007ad9ae4",
+        "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0"
+      ]
+    }
+  ],
+  "vectors": "stacks"
+}
