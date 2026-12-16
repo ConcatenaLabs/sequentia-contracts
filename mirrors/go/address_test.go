@@ -537,3 +537,98 @@ func TestHexWithTrailingJunkIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestProtoChainAndLeaf(t *testing.T) {
+	var vec vectorsV2
+	if err := json.Unmarshal(readFile(t, filepath.Join("..", "..", "templates", "one_key_exit", "vectors.json")), &vec); err != nil {
+		t.Fatal(err)
+	}
+	v0 := vec.Addresses[0]
+	loadExit := func() map[string]any {
+		raw := readFile(t, filepath.Join("..", "..", "templates", "one_key_exit", "descriptor.json"))
+		v, err := decodeNumbers(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(map[string]any)
+	}
+	sealAndDerive := func(d map[string]any) *TreeDerived {
+		traw, err := json.Marshal(d["template"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := TemplateHash(traw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d["template_hash"] = h
+		raw, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := ParseDescriptor(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := DeriveTree(parsed, v0.Params, v0.Slots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// Chain + Simplicity leaf named __proto__.
+	d := loadExit()
+	d["chains"].([]any)[0].(map[string]any)["name"] = "__proto__"
+	tmpl := d["template"].(map[string]any)
+	branch := tmpl["tree"].(map[string]any)["branch"].([]any)
+	sub := branch[0].(map[string]any)["branch"].([]any)
+	sub[0].(map[string]any)["leaf"] = "__proto__"
+	tmpl["paths"].([]any)[0].(map[string]any)["leaf"] = "__proto__"
+	got := sealAndDerive(d)
+	if got.Address["__proto__"] != v0.Address["sequentia-testnet"] {
+		t.Fatalf("address[__proto__] = %q, want %q", got.Address["__proto__"], v0.Address["sequentia-testnet"])
+	}
+	if got.Leaves["__proto__"] != v0.Leaves["spend"] {
+		t.Fatalf("leaves[__proto__] = %+v, want %+v", got.Leaves["__proto__"], v0.Leaves["spend"])
+	}
+
+	// Tapscript leaf named __proto__.
+	d = loadExit()
+	tmpl = d["template"].(map[string]any)
+	tmpl["tree"].(map[string]any)["branch"].([]any)[1].(map[string]any)["leaf"] = "__proto__"
+	tmpl["paths"].([]any)[1].(map[string]any)["leaf"] = "__proto__"
+	got = sealAndDerive(d)
+	if got.Leaves["__proto__"] != v0.Leaves["exit"] {
+		t.Fatalf("tapscript leaves[__proto__] = %+v, want %+v", got.Leaves["__proto__"], v0.Leaves["exit"])
+	}
+
+	// Data leaf named __proto__.
+	d = loadExit()
+	tmpl = d["template"].(map[string]any)
+	tmpl["tree"].(map[string]any)["branch"].([]any)[0].(map[string]any)["branch"].([]any)[1].(map[string]any)["leaf"] = "__proto__"
+	got = sealAndDerive(d)
+	if got.Leaves["__proto__"] != v0.Leaves["params"] {
+		t.Fatalf("data leaves[__proto__] = %+v, want %+v", got.Leaves["__proto__"], v0.Leaves["params"])
+	}
+}
+
+func TestLeafVectorRefusesNull(t *testing.T) {
+	zeroHash := strings.Repeat("00", 32)
+	for _, field := range []string{"control_block", "script", "data"} {
+		raw := []byte(`{"hash":"` + zeroHash + `","` + field + `":null}`)
+		var lv LeafVector
+		err := json.Unmarshal(raw, &lv)
+		if err == nil || !strings.Contains(err.Error(), "is not a string") {
+			t.Errorf("field %s=null: got err=%v, want 'is not a string'", field, err)
+		}
+	}
+	// Explicit null inside a vectorsV2 file is also refused.
+	vraw := readFile(t, filepath.Join("..", "..", "templates", "one_key_exit", "vectors.json"))
+	mutated := strings.Replace(string(vraw), `"data": "`, `"control_block": null, "data": "`, 1)
+	var v2 vectorsV2
+	err := json.Unmarshal([]byte(mutated), &v2)
+	if err == nil || !strings.Contains(err.Error(), "is not a string") {
+		t.Errorf("vectorsV2 with control_block=null: got err=%v, want 'is not a string'", err)
+	}
+}

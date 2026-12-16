@@ -392,5 +392,36 @@ class OracleBond(unittest.TestCase):
             self.assertFalse(sa.bip340_verify(key, digest[::-1], sig), c["name"])
 
 
+class SpecialNames(unittest.TestCase):
+    def test_proto_chain_and_leaf(self):
+        v = json.loads(read(os.path.join(ROOT, "templates", "one_key_exit", "vectors.json")))["addresses"][0]
+        base = json.loads(read(os.path.join(ROOT, "templates", "one_key_exit", "descriptor.json")))
+
+        # Chain + Simplicity leaf named __proto__.
+        d = json.loads(json.dumps(base))
+        d["chains"][0]["name"] = "__proto__"
+        d["template"]["tree"]["branch"][0]["branch"][0]["leaf"] = "__proto__"
+        d["template"]["paths"][0]["leaf"] = "__proto__"
+        d["template_hash"] = sa.template_hash(d["template"])
+        got = sa.derive(sa.loads(json.dumps(d)), v["params"], v["slots"])
+        self.assertEqual(got["address"]["__proto__"], v["address"]["sequentia-testnet"])
+        self.assertEqual(got["leaves"]["__proto__"], v["leaves"]["spend"])
+
+        # Tapscript leaf named __proto__.
+        d = json.loads(json.dumps(base))
+        d["template"]["tree"]["branch"][1]["leaf"] = "__proto__"
+        d["template"]["paths"][1]["leaf"] = "__proto__"
+        d["template_hash"] = sa.template_hash(d["template"])
+        got = sa.derive(sa.loads(json.dumps(d)), v["params"], v["slots"])
+        self.assertEqual(got["leaves"]["__proto__"], v["leaves"]["exit"])
+
+        # Data leaf named __proto__.
+        d = json.loads(json.dumps(base))
+        d["template"]["tree"]["branch"][0]["branch"][1]["leaf"] = "__proto__"
+        d["template_hash"] = sa.template_hash(d["template"])
+        got = sa.derive(sa.loads(json.dumps(d)), v["params"], v["slots"])
+        self.assertEqual(got["leaves"]["__proto__"], v["leaves"]["params"])
+
+
 if __name__ == "__main__":
     unittest.main()

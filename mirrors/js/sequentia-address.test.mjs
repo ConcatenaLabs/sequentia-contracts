@@ -353,3 +353,47 @@ test('the capped sale allocation tree and payment agree with their vectors', asy
   for (const r of v.refusals) assert.throws(() => m.cappedSaleRoot(ents(r.entries)), new RegExp(r.reason), r.name);
   for (const r of v.payment_refusals) assert.throws(() => m.cappedSalePayment(r.amount, r.num, r.den), new RegExp(r.reason));
 });
+
+test('chain and leaf named __proto__ appear in derived maps', () => {
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const v = JSON.parse(read(join(root, 'templates', 'one_key_exit', 'vectors.json'))).addresses[0];
+  const loadExit = () => JSON.parse(read(join(root, 'templates', 'one_key_exit', 'descriptor.json')));
+
+  // Chain named __proto__ (v1 and v2).
+  const v1 = oneKey();
+  v1.chains[0].name = '__proto__';
+  const d1 = parseDescriptor(JSON.stringify(v1));
+  const got1 = derive(d1, { PK: X_OF_G });
+  const want1 = JSON.parse(read(join(root, 'templates', 'one_key', 'vectors.json'))).addresses[0].address['sequentia-testnet'];
+  assert.ok(hasOwn(got1.address, '__proto__'), 'v1 address missing own __proto__');
+  assert.equal(got1.address['__proto__'], want1);
+
+  // Chain + Simplicity leaf named __proto__.
+  const dSim = loadExit();
+  dSim.chains[0].name = '__proto__';
+  dSim.template.tree.branch[0].branch[0].leaf = '__proto__';
+  dSim.template.paths[0].leaf = '__proto__';
+  dSim.template_hash = templateHash(dSim.template);
+  const gotSim = derive(parseDescriptor(JSON.stringify(dSim)), v.params, v.slots);
+  assert.ok(hasOwn(gotSim.address, '__proto__'), 'v2 address missing own __proto__');
+  assert.equal(gotSim.address['__proto__'], v.address['sequentia-testnet']);
+  assert.ok(hasOwn(gotSim.leaves, '__proto__'), 'simplicity leaf missing own __proto__');
+  assert.deepEqual(gotSim.leaves['__proto__'], v.leaves.spend);
+
+  // Tapscript leaf named __proto__.
+  const dTap = loadExit();
+  dTap.template.tree.branch[1].leaf = '__proto__';
+  dTap.template.paths[1].leaf = '__proto__';
+  dTap.template_hash = templateHash(dTap.template);
+  const gotTap = derive(parseDescriptor(JSON.stringify(dTap)), v.params, v.slots);
+  assert.ok(hasOwn(gotTap.leaves, '__proto__'), 'tapscript leaf missing own __proto__');
+  assert.deepEqual(gotTap.leaves['__proto__'], v.leaves.exit);
+
+  // Data leaf named __proto__.
+  const dData = loadExit();
+  dData.template.tree.branch[0].branch[1].leaf = '__proto__';
+  dData.template_hash = templateHash(dData.template);
+  const gotData = derive(parseDescriptor(JSON.stringify(dData)), v.params, v.slots);
+  assert.ok(hasOwn(gotData.leaves, '__proto__'), 'data leaf missing own __proto__');
+  assert.deepEqual(gotData.leaves['__proto__'], v.leaves.params);
+});

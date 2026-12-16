@@ -30,6 +30,9 @@ const V1_DATA_LEAF = 'params';
 const SEQUENTIA_BUDGET = { per_witness_byte: 4, offset: 50, max: 4000050 };
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const setOwn = (o, k, value) => Object.defineProperty(o, k, {
+  value, enumerable: true, writable: true, configurable: true,
+});
 const sha256 = (b) => new Uint8Array(createHash('sha256').update(b).digest());
 const hex = (b) => Buffer.from(b).toString('hex');
 
@@ -735,7 +738,7 @@ export function deriveTree(m, params, slots) {
     if (kind === 'data') {
       const data = concat(...body.map((v) => valueOf(m, values, v)));
       const h = tagged('TapData', data);
-      leaves[name] = { hash: hex(h), data: hex(data) };
+      setOwn(leaves, name, { hash: hex(h), data: hex(data) });
       return [h, []];
     }
     let script;
@@ -754,26 +757,28 @@ export function deriveTree(m, params, slots) {
     }
     const h = tagged('TapLeaf/elements', concat([version], compactSize(script.length), script));
     scripts.push([name, version, hex(script)]);
-    leaves[name] = { hash: hex(h) };
-    if (kind === 'tapscript') leaves[name].script = hex(script);
+    const leaf = { hash: hex(h) };
+    if (kind === 'tapscript') leaf.script = hex(script);
+    setOwn(leaves, name, leaf);
     return [h, [[name, []]]];
   };
   const [root, paths] = walk(m.tree);
-  for (let i = 0; i < scripts.length; i++) {
-    for (let j = i + 1; j < scripts.length; j++) {
-      if (scripts[i][1] === scripts[j][1] && scripts[i][2] === scripts[j][2]) {
-        throw new Error(`leaves ${scripts[i][0]} and ${scripts[j][0]} are one script at one leaf version`);
-      }
+  const first = new Map();
+  for (const [name, version, script] of scripts) {
+    const key = `${version}:${script}`;
+    if (first.has(key)) {
+      throw new Error(`leaves ${first.get(key)} and ${name} are one script at one leaf version`);
     }
+    first.set(key, name);
   }
   const internal = unhex(m.internal_key, 32);
   const tweak = tagged('TapTweak/elements', concat(internal, root));
   const q = add(liftX(big(internal)), mul(big(tweak) % N, G));
   const outputKey = bytes32(q[0]);
   const parity = Number(q[1] & 1n);
-  const versions = Object.fromEntries(scripts.map(([n, v]) => [n, v]));
+  const versions = new Map(scripts.map(([n, v]) => [n, v]));
   for (const [name, path] of paths) {
-    leaves[name].control_block = hex(concat([versions[name] | parity], internal, ...path));
+    leaves[name].control_block = hex(concat([versions.get(name) | parity], internal, ...path));
   }
   return {
     leaves,
@@ -792,7 +797,9 @@ export function derive(descriptor, params, slots = {}) {
   const m = model(descriptor);
   const x = deriveTree(m, params, slots);
   const address = {};
-  for (const c of descriptor.chains) address[c.name] = segwitV1Address(c.bech32_hrp, unhex(x.output_key, 32));
+  for (const c of descriptor.chains) {
+    setOwn(address, c.name, segwitV1Address(c.bech32_hrp, unhex(x.output_key, 32)));
+  }
   if (descriptor.descriptor === 1) {
     return {
       param_bytes: hex(paramBytes(descriptor.template, params)),

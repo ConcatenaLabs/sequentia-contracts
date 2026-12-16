@@ -784,10 +784,12 @@ def derive_tree(m, params, slots):
         return h, [(name, [])]
 
     root, paths = walk(m["tree"])
-    for i, (a, va, sa) in enumerate(scripts):
-        for b, vb, sb in scripts[i + 1:]:
-            if va == vb and sa == sb:
-                raise ValueError("leaves %s and %s are one script at one leaf version" % (a, b))
+    first = {}
+    for name, version, script in scripts:
+        key = (version, script)
+        if key in first:
+            raise ValueError("leaves %s and %s are one script at one leaf version" % (first[key], name))
+        first[key] = name
     internal = unhex(m["internal_key"], 32)
     tweak = tagged("TapTweak/elements", internal + root)
     q = _add(_lift_x(int.from_bytes(internal, "big")), _mul(int.from_bytes(tweak, "big") % N, G))

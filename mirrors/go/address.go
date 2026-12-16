@@ -86,6 +86,48 @@ type LeafVector struct {
 	Data         string `json:"data,omitempty"`
 }
 
+// UnmarshalJSON refuses an explicit null or non-string on any LeafVector field,
+// and refuses unknown fields, matching the specification.
+func (l *LeafVector) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == nil {
+		return fmt.Errorf("leaf vector is not an object")
+	}
+	var out LeafVector
+	hasHash := false
+	for k, v := range raw {
+		trimmed := bytes.TrimSpace(v)
+		if len(trimmed) == 0 || trimmed[0] != '"' {
+			return fmt.Errorf("leaf field %s is not a string", k)
+		}
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return fmt.Errorf("leaf field %s: %w", k, err)
+		}
+		switch k {
+		case "hash":
+			out.Hash = s
+			hasHash = true
+		case "control_block":
+			out.ControlBlock = s
+		case "script":
+			out.Script = s
+		case "data":
+			out.Data = s
+		default:
+			return fmt.Errorf("leaf: unknown field %s", k)
+		}
+	}
+	if !hasHash {
+		return fmt.Errorf("leaf: missing field hash")
+	}
+	*l = out
+	return nil
+}
+
 // TreeDerived is everything an instance's output is made of, for a tree of any shape.
 type TreeDerived struct {
 	Leaves          map[string]LeafVector `json:"leaves"`
@@ -434,12 +476,17 @@ func DeriveTree(d Descriptor, params, slots map[string]string) (*TreeDerived, er
 	if err != nil {
 		return nil, err
 	}
-	for i := range scripts {
-		for j := i + 1; j < len(scripts); j++ {
-			if scripts[i].version == scripts[j].version && bytes.Equal(scripts[i].script, scripts[j].script) {
-				return nil, fmt.Errorf("leaves %s and %s are one script at one leaf version", scripts[i].name, scripts[j].name)
-			}
+	type scriptKey struct {
+		version byte
+		script  string
+	}
+	first := make(map[scriptKey]string, len(scripts))
+	for _, s := range scripts {
+		k := scriptKey{version: s.version, script: string(s.script)}
+		if prev, ok := first[k]; ok {
+			return nil, fmt.Errorf("leaves %s and %s are one script at one leaf version", prev, s.name)
 		}
+		first[k] = s.name
 	}
 	internal, err := unhex(m.internalKey, 32)
 	if err != nil {
