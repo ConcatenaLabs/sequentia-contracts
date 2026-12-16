@@ -755,8 +755,8 @@ reader holds to that in four ways, each enforced in the code:
   a debug build stops at. A refusal is built inside the reading, and the
   refusal `api::call` returns, and every refusal of `Descriptor::load`,
   `Descriptor::parse`, `Descriptor3::parse`, `Descriptor::check` and `validate`,
-  longer than 512 characters (`descriptor::MAX_REFUSAL_CHARS`) keeps its first and
-  last 256, joined by ` ... `, so none quotes the input whole.
+  longer than 512 characters (`descriptor::MAX_REFUSAL_CHARS`) keeps its first 254 and
+  last 253, joined by ` ... `, so every refusal stays within 512 characters and none quotes the input whole.
 - **No pass grows faster than the input without being charged for it.**
   The parameters of a template are looked up through an index built once
   per reading, as are a walk's declared witnesses, a follow's slots and the
@@ -914,8 +914,8 @@ A follow whose spend does not walk, whose path cannot be told (a selector's
 constructor the spend did not reach), or whose next state does not derive, is
 refused. `outputs` are lowercase hex, as the script the reader derives is, and a
 request field the op does not read is refused. A refusal longer than 512
-characters (`descriptor::MAX_REFUSAL_CHARS`) keeps its first and last 256, joined by
-` ... `, so both the place and the rule stay. A leaf's `kind` is one of a closed list, what its script or program,
+characters (`descriptor::MAX_REFUSAL_CHARS`) keeps its first 254 and last 253, joined by
+` ... `, so every refusal stays within 512 characters while both the place and the rule stay. A leaf's `kind` is one of a closed list, what its script or program,
 and an instance's values, show it to be: `K` is a `Pubkey` parameter of role
 `pubkey`, and a lock is read from its value whatever role the template gives it.
 A kind is made only by `descriptor3::leaf_kind`: every variant of `LeafKind`,

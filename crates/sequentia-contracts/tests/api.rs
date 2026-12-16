@@ -391,17 +391,26 @@ fn a_refusal_quotes_the_file_only_cut_short() {
         t[long.as_str()] = json!(1);
     });
     let r = call(&json!({"op": "read", "descriptor": text}).to_string());
-    assert!(r.contains("unknown field") && r.len() <= MAX_REFUSAL_CHARS + 32, "{} bytes", r.len());
+    let r_val: Value = serde_json::from_str(&r).unwrap();
+    let r_msg = r_val["refused"].as_str().unwrap();
+    assert!(
+        r_msg.contains("unknown field") && r_msg.chars().count() <= MAX_REFUSAL_CHARS,
+        "{} characters",
+        r_msg.chars().count()
+    );
     // Cut in the middle: the place and the rule both stay.
-    assert!(r.contains("template: unknown field MMM") && r.contains(" ... "), "{r}");
+    assert!(r_msg.contains("template: unknown field MMM") && r_msg.contains(" ... "), "{r_msg}");
     let e = Descriptor3::parse(&text).map(|_| ()).unwrap_err();
-    assert!(e.chars().count() <= MAX_REFUSAL_CHARS + 5, "{} characters", e.len());
+    assert!(e.chars().count() <= MAX_REFUSAL_CHARS, "{} characters", e.chars().count());
     // The version 1 and 2 reader too.
     let v2 = resealed(load("templates/one_key_exit/descriptor.json"), |t| {
         t[long.as_str()] = json!(1);
     });
-    let e = sequentia_contracts::descriptor::Descriptor::parse(&v2).and_then(|d| d.check()).map(|_| ()).unwrap_err();
-    assert!(e.contains("unknown field") && e.chars().count() <= MAX_REFUSAL_CHARS + 5, "{} characters", e.len());
+    let e = sequentia_contracts::descriptor::Descriptor::parse(&v2).map(|_| ()).unwrap_err();
+    assert!(e.contains("unknown field") && e.chars().count() <= MAX_REFUSAL_CHARS, "{} characters", e.chars().count());
+    // Multi-byte UTF-8 input is also strictly capped at MAX_REFUSAL_CHARS characters.
+    let utf8_cut = sequentia_contracts::descriptor::cut_refusal(&"é".repeat(600));
+    assert_eq!(utf8_cut.chars().count(), MAX_REFUSAL_CHARS);
     within_bounds();
 }
 

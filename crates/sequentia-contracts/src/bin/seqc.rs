@@ -416,9 +416,9 @@ fn cmd_run() -> ExitCode {
         eprintln!("stdin: the request is not UTF-8");
         return ExitCode::from(2);
     };
-    let reply = match serde_json::from_str::<Value>(&text) {
+    let reply = match sequentia_contracts::descriptor::parse_json_bytes(text.as_bytes()) {
         Ok(req) => run(&req).unwrap_or_else(|e| json!({ "error": e })),
-        Err(e) => json!({ "error": format!("bad request: {e}") }),
+        Err(e) => json!({ "error": format!("bad request: {}", sequentia_contracts::descriptor::cut_refusal(&e)) }),
     };
     println!("{reply}");
     ExitCode::SUCCESS
@@ -471,7 +471,24 @@ fn descriptor_one(cmd: &str, dir: &std::path::Path) -> Result<String, String> {
 
     let dpath = dir.join("descriptor.json");
     let vpath = dir.join("vectors.json");
-    let mut d = Descriptor::load(&dpath)?;
+    // Sealing fills in hashes and roots on an unsealed file, then validates the result.
+    let mut d = if cmd == "seal" {
+        let bytes = sequentia_contracts::descriptor::read_file(&dpath)?;
+        let value = sequentia_contracts::descriptor::parse_descriptor_json(&bytes)
+            .map_err(|e| format!("{}: {e}", dpath.display()))?;
+        let d: Descriptor =
+            serde_json::from_value(value).map_err(|e| format!("{}: {e}", dpath.display()))?;
+        if !sequentia_contracts::descriptor::DESCRIPTOR_VERSIONS.contains(&d.descriptor) {
+            return Err(format!(
+                "{}: descriptor version {} is not 1 or 2 (version 3 is read by descriptor3)",
+                dpath.display(),
+                d.descriptor
+            ));
+        }
+        d
+    } else {
+        Descriptor::load(&dpath)?
+    };
     // Each descriptor version has its vector version.
     let regenerate = |d: &Descriptor| -> Result<(Value, Value, usize), String> {
         if d.descriptor == 1 {
@@ -695,7 +712,7 @@ fn main() -> ExitCode {
                 if v["descriptor"] == 3 {
                     sequentia_contracts::descriptor3::Descriptor3::parse(text).map(|_| ())
                 } else {
-                    Descriptor::parse(text).and_then(|d| d.check().map(|_| ()))
+                    Descriptor::parse(text).map(|_| ())
                 }
             });
             println!("{}", match read {

@@ -434,8 +434,9 @@ fn validating_from_text_refuses_what_validating_from_files_refuses() {
         "5251ec00d9799dbcdb31da4534f25ef9960321f195e2e24ef7125c46f24b972a",
         "0000000000000000000000000000000000000000000000000000000000000001",
     );
-    let mut forged = Descriptor::parse(&text).unwrap();
-    forged.template_hash = template_hash(&forged.template);
+    let mut doc = sequentia_contracts::descriptor::parse_json(&text).unwrap();
+    doc["template_hash"] = template_hash(&doc["template"]).into();
+    let forged = Descriptor::parse(&doc.to_string()).unwrap();
     let e = forged.validate_sources(&good).unwrap_err();
     assert!(e.contains("the source compiles to 5251ec00"), "{e}");
 }
@@ -758,4 +759,123 @@ fn optional_nulls_address_hrp_and_oversized_utf8_call_are_refused() {
     let _ = writer.join();
     let ans: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(ans["refused"].as_str().unwrap().contains("more than the limit of"), "{ans}");
+}
+
+#[test]
+fn proto_chain_and_leaf_agree_with_derived_maps() {
+    let base: Value = serde_json::from_str(
+        &std::fs::read_to_string(root().join("templates/one_key_exit/descriptor.json")).unwrap(),
+    )
+    .unwrap();
+    let v0: Value = serde_json::from_str::<Value>(
+        &std::fs::read_to_string(root().join("templates/one_key_exit/vectors.json")).unwrap(),
+    )
+    .unwrap()["addresses"][0]
+        .clone();
+    let params = strings(&v0["params"]);
+    let slots = strings(&v0["slots"]);
+    let derive_with = |mut d: Value| {
+        d["template_hash"] = template_hash(&d["template"]).into();
+        let parsed = Descriptor::parse(&d.to_string()).unwrap();
+        let tree = parsed.model().unwrap().derive(&params, &slots).unwrap();
+        let addrs = parsed.addresses(&tree.output_key).unwrap();
+        (tree, addrs)
+    };
+
+    // Chain + Simplicity leaf named __proto__.
+    let mut d = base.clone();
+    d["chains"][0]["name"] = json!("__proto__");
+    d["template"]["tree"]["branch"][0]["branch"][0]["leaf"] = json!("__proto__");
+    d["template"]["paths"][0]["leaf"] = json!("__proto__");
+    let (tree, addrs) = derive_with(d);
+    assert_eq!(addrs.get("__proto__").map(String::as_str), v0["address"]["sequentia-testnet"].as_str());
+    let want_spend: sequentia_contracts::descriptor::LeafVector =
+        serde_json::from_value(v0["leaves"]["spend"].clone()).unwrap();
+    assert_eq!(tree.leaves.get("__proto__"), Some(&want_spend));
+
+    // Tapscript leaf named __proto__.
+    let mut d = base.clone();
+    d["template"]["tree"]["branch"][1]["leaf"] = json!("__proto__");
+    d["template"]["paths"][1]["leaf"] = json!("__proto__");
+    let (tree, _) = derive_with(d);
+    let want_exit: sequentia_contracts::descriptor::LeafVector =
+        serde_json::from_value(v0["leaves"]["exit"].clone()).unwrap();
+    assert_eq!(tree.leaves.get("__proto__"), Some(&want_exit));
+
+    // Data leaf named __proto__.
+    let mut d = base;
+    d["template"]["tree"]["branch"][0]["branch"][1]["leaf"] = json!("__proto__");
+    let (tree, _) = derive_with(d);
+    let want_params: sequentia_contracts::descriptor::LeafVector =
+        serde_json::from_value(v0["leaves"]["params"].clone()).unwrap();
+    assert_eq!(tree.leaves.get("__proto__"), Some(&want_params));
+}
+
+#[test]
+fn load_and_parse_enforce_check_and_cut_all_refusals() {
+    use sequentia_contracts::descriptor::MAX_REFUSAL_CHARS;
+
+    // Descriptor::load cuts even read_descriptor_file errors (e.g. a 1,000+ char nonexistent path).
+    let long_path = PathBuf::from(format!("/nonexistent/{}descriptor.json", "a/".repeat(400)));
+    let err = Descriptor::load(&long_path).map(|_| ()).unwrap_err();
+    assert!(
+        err.chars().count() <= MAX_REFUSAL_CHARS,
+        "uncut load refusal: {} chars",
+        err.chars().count()
+    );
+    assert!(err.contains(" ... "), "{err}");
+
+    let base: Value = serde_json::from_str(
+        &std::fs::read_to_string(root().join("templates/one_key_exit/descriptor.json")).unwrap(),
+    )
+    .unwrap();
+    let reseal = |edit: &dyn Fn(&mut Value)| -> String {
+        let mut d = base.clone();
+        edit(&mut d["template"]);
+        d["template_hash"] = template_hash(&d["template"]).into();
+        d.to_string()
+    };
+
+    // Non-Sequentia v2 budget is refused directly by Descriptor::parse and Descriptor::load.
+    let bad_budget = reseal(&|t| t["budget"]["offset"] = json!(51));
+    let err = Descriptor::parse(&bad_budget).map(|_| ()).unwrap_err();
+    assert!(err.contains("is not the rule a Sequentia node applies"), "{err}");
+
+    let tmp_dir = std::env::temp_dir().join(format!("seq_load_check_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let tmp_file = tmp_dir.join("bad_budget.json");
+    std::fs::write(&tmp_file, &bad_budget).unwrap();
+    let err = Descriptor::load(&tmp_file).map(|_| ()).unwrap_err();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    assert!(err.contains("is not the rule a Sequentia node applies"), "{err}");
+
+    // Explicit null on optional fields (key_path, path.leaf) is refused directly by Descriptor::parse.
+    let null_kp = reseal(&|t| t["key_path"] = Value::Null);
+    let err = Descriptor::parse(&null_kp).map(|_| ()).unwrap_err();
+    assert!(err.contains("is not a string"), "{err}");
+
+    let null_leaf = reseal(&|t| t["paths"][0]["leaf"] = Value::Null);
+    let err = Descriptor::parse(&null_leaf).map(|_| ()).unwrap_err();
+    assert!(err.contains("is not a string"), "{err}");
+}
+
+#[test]
+fn seqc_run_refuses_deeply_nested_json() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let nested = format!("{}{}", "[".repeat(500), "]".repeat(500));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_seqc"))
+        .arg("run")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(nested.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "status={} stderr={}", out.status, String::from_utf8_lossy(&out.stderr));
+    let ans: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let err = ans["error"].as_str().unwrap_or("");
+    assert!(err.contains("deeper than 300 levels"), "{ans}");
 }

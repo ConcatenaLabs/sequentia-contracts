@@ -482,24 +482,28 @@ pub fn names_brief<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     }
 }
 
-/// The most characters of a refusal any reader entry returns, not counting
-/// the ` ... ` where it is cut ([`cut_refusal`]), so no refusal quotes a file
-/// or request whole.
+/// The most characters of a refusal any reader entry returns, including the
+/// ` ... ` where it is cut ([`cut_refusal`]), so no refusal quotes a file or
+/// request whole.
 pub const MAX_REFUSAL_CHARS: usize = 512;
 
 /// A refusal of at most [`MAX_REFUSAL_CHARS`] characters: a longer one keeps
-/// its first and last halves, joined by ` ... `, so that both where the fault
-/// is (a refusal starts with the place) and why (it ends with the rule) stay.
+/// its start and end (254 and 253 characters), joined by ` ... `, so that both
+/// where the fault is (a refusal starts with the place) and why (it ends with
+/// the rule) stay within the limit.
 #[must_use]
 pub fn cut_refusal(s: &str) -> String {
+    const SEP: &str = " ... ";
+    const KEEP: usize = MAX_REFUSAL_CHARS - SEP.len();
+    const TAIL_LEN: usize = KEEP / 2;
+    const HEAD_LEN: usize = KEEP - TAIL_LEN;
     let n = s.chars().count();
     if n <= MAX_REFUSAL_CHARS {
         return s.to_string();
     }
-    let half = MAX_REFUSAL_CHARS / 2;
-    let head: String = s.chars().take(half).collect();
-    let tail: String = s.chars().skip(n.saturating_sub(half)).collect();
-    format!("{head} ... {tail}")
+    let head: String = s.chars().take(HEAD_LEN).collect();
+    let tail: String = s.chars().skip(n.saturating_sub(TAIL_LEN)).collect();
+    format!("{head}{SEP}{tail}")
 }
 
 /// At most `n` characters of `s`, for a message.
@@ -1732,19 +1736,22 @@ pub fn parse_node(v: &Value, depth: usize, at: &str) -> Result<Node, String> {
 }
 
 impl Descriptor {
-    /// Reads a descriptor file.
+    /// Reads and checks a descriptor file.
     ///
     /// # Errors
-    /// When the file cannot be read or is not a descriptor.
+    /// When the file cannot be read or is not a valid version 1 or 2 descriptor.
     pub fn load(path: &Path) -> Result<Self, String> {
-        Self::from_value(read_descriptor_file(path)?)
-            .map_err(|e| cut_refusal(&format!("{}: {e}", path.display())))
+        let read = || {
+            let value = read_descriptor_file(path)?;
+            Self::from_value(value).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        read().map_err(|e| cut_refusal(&e))
     }
 
-    /// Reads a descriptor from JSON text.
+    /// Reads and checks a descriptor from JSON text.
     ///
     /// # Errors
-    /// When the text is not a descriptor.
+    /// When the text is not a valid version 1 or 2 descriptor.
     pub fn parse(text: &str) -> Result<Self, String> {
         let read = || {
             let value = parse_descriptor_json(text.as_bytes())?;
@@ -1756,15 +1763,7 @@ impl Descriptor {
 
     fn from_value(value: Value) -> Result<Self, String> {
         let d: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        if !DESCRIPTOR_VERSIONS.contains(&d.descriptor) {
-            return Err(format!(
-                "descriptor version {} is not 1 or 2 (version 3 is read by descriptor3)",
-                d.descriptor
-            ));
-        }
-        for c in &d.chains {
-            check_chain(c)?;
-        }
+        d.check_()?;
         Ok(d)
     }
 
