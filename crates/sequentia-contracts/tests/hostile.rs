@@ -47,6 +47,7 @@ fn expected(kind: &str, c: &Value) -> Value {
 #[test]
 fn hostile_case() {
     let Ok(which) = std::env::var("HOSTILE_CASE") else { return };
+    sequentia_contracts::budget::record_readings(true);
     let (kind, i) = which.split_once(' ').unwrap();
     let v = vectors();
     let c = &v[kind][i.parse::<usize>().unwrap()];
@@ -58,12 +59,6 @@ fn hostile_case() {
             if s > b {
                 println!("HOSTILE-OVER term {t}: {s} steps, bound {b}, measures {m:?}");
             }
-        }
-        // The library's inferences run only on programs ours has read under
-        // the cap, and make at most as many variables as ours, each pass.
-        let library = sequentia_contracts::budget::k::LIBRARY_VARS.saturating_mul(m.type_vars);
-        if m.library_vars > library {
-            println!("HOSTILE-OVER library: {} type variables, ours {}, measures {m:?}", m.library_vars, m.type_vars);
         }
     }
     println!("HOSTILE-ANSWER {got}");

@@ -41,12 +41,6 @@ fn main() {
         use sequentia_contracts::budget::{bound_terms, limits, ALLOWANCE};
         println!("bound at the limits, by term: {:?}; allowance {ALLOWANCE}", bound_terms(&limits()));
     }
-    // The reader's clock: the time its library passes take is counted apart.
-    fn nanos() -> u64 {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        u64::try_from(START.get_or_init(std::time::Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
-    }
-    sequentia_contracts::budget::set_clock(nanos);
     sequentia_contracts::budget::record_readings(true);
     let only_kind = args.get(2);
     let only_index = args.get(3).and_then(|i| i.parse::<usize>().ok());
@@ -59,20 +53,16 @@ fn main() {
             if only_index.is_some_and(|n| n != i) {
                 continue;
             }
-            let before = sequentia_contracts::budget::peek_finished().len();
             let started = std::time::Instant::now();
             let (got, steps, written, program) = hostile_answer(kind, c);
             let ms = started.elapsed().as_secs_f64() * 1000.0;
-            let library: u64 =
-                sequentia_contracts::budget::peek_finished().iter().skip(before).map(|(_, m)| m.library_nanos).sum();
-            let own = ms - library as f64 / 1e6;
             let agrees = hostile_agrees(&got, &expected(kind, c));
             cases += 1;
             most = most.max(steps);
             if !agrees {
                 wrong += 1;
             }
-            println!("{kind} {i} {} {steps} {written} {program} {ms:.1} ms, own {own:.1} ms", if agrees { "agrees" } else { "DIFFERS" });
+            println!("{kind} {i} {} {steps} {written} {program} {ms:.1} ms", if agrees { "agrees" } else { "DIFFERS" });
             if std::env::var_os("TERMS").is_some() {
                 for (per_term, m) in sequentia_contracts::budget::take_finished() {
                     let b = sequentia_contracts::budget::bound_terms(&m);

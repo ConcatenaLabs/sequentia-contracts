@@ -73,8 +73,8 @@ obvious from the code. Node and consensus conventions live in the
   command reads is read under a limit. A set or map keyed by what the input
   chooses is ordered, not hashed. The estimate of
   each pass's steps in `src/budget.rs` chose the allowance and is not a claim
-  of the specification; the library's passes (`budget::library`) are outside
-  the allowance.
+  of the specification; the reader's program scan, type inference, Merkle roots,
+  sharing checks and cost bounds all run inside the allowance.
 - **What an answer establishes is typed.** A value under `established` in
   `api::call` has a type from `api::established`, built from what derived or
   checked it; file text goes under `claimed`. A new field gets a type there and

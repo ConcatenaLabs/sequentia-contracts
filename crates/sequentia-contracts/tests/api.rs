@@ -16,6 +16,7 @@ use sequentia_contracts::descriptor::{template_hash, MAX_REFUSAL_CHARS};
 use sequentia_contracts::descriptor3::Descriptor3;
 
 fn root() -> PathBuf {
+    sequentia_contracts::budget::record_readings(true);
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 

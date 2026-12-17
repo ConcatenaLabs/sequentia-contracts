@@ -3,7 +3,7 @@
 //! needs none of it. This is the repository's own sealer (`seqc descriptor
 //! seal`); `docs/outside-builders.md` lists what any sealer computes, in order.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,14 +11,13 @@ use serde_json::Value;
 
 use simplicityhl::ast::ElementsJetHinter;
 use simplicityhl::parse::ParseFromStrWithErrors;
-use simplicityhl::simplicity::dag::DagLike;
-use simplicityhl::simplicity::jet::Elements;
 use simplicityhl::simplicity::node::Inner;
-use simplicityhl::simplicity::{BitIter, BitWriter, CommitNode};
+use simplicityhl::simplicity::BitWriter;
 use simplicityhl::{Arguments, UnstableFeatures};
 
 use crate::descriptor::template_hash;
-use crate::descriptor3::{base64_encode, milli_to_wu, read_program};
+use crate::descriptor3::{base64_encode, milli_to_wu, read_program, Structure};
+use crate::scan3::{self, ForeignProgramBounds, Scanned};
 use crate::{hex, COMPILER_VERSION};
 
 /// A program compiled for a version 3 leaf.
@@ -29,7 +28,7 @@ pub struct Compiled3 {
     /// The witness nodes' names, in the order the encoding lists the nodes.
     pub witness_nodes: Vec<String>,
     /// Each witness node's inferred type, in the same order.
-    pub witness_types: Vec<Arc<simplicityhl::simplicity::types::Final>>,
+    pub witness_types: Vec<Structure>,
     pub max_cost_wu: u64,
     /// SHA-256 of the text compiled.
     pub source_sha256: String,
@@ -76,26 +75,32 @@ pub fn compile3(text: &str) -> Result<Compiled3, String> {
         return Err("the named program encodes differently from the compiled one".into());
     }
 
-    let decoded = CommitNode::decode::<_, Elements>(BitIter::from(program.as_slice()))
-        .map_err(|e| format!("the compiled program does not decode: {e}"))?;
-    let mut order: HashMap<*const CommitNode, usize> = HashMap::new();
-    for item in decoded.as_ref().post_order_iter::<simplicityhl::simplicity::dag::InternalSharing>() {
-        if let Inner::Witness(..) = item.node.inner() {
-            let k = order.len();
-            order.insert(item.node as *const CommitNode, k);
-        }
+    let decoded = crate::budget::utility(|| {
+        scan3::decode_with_bounds(&program, true, true, &ForeignProgramBounds::DEFAULT)
+            .map_err(|e| format!("the compiled program does not decode: {e}"))
+    })?;
+    let mut order: Vec<Option<usize>> = vec![None; decoded.nodes.len()];
+    for (k, &idx) in decoded.witness_indices.iter().enumerate() {
+        order[idx] = Some(k);
     }
-    let mut names: Vec<Option<String>> = vec![None; order.len()];
-    let mut stack: Vec<(&simplicityhl::named::CommitNode, &CommitNode)> =
-        vec![(named.as_ref(), decoded.as_ref())];
-    let mut seen = std::collections::HashSet::new();
-    while let Some((n, d)) = stack.pop() {
-        if !seen.insert((n as *const _ as usize, d as *const _ as usize)) {
+    let mut names: Vec<Option<String>> = vec![None; decoded.witness_indices.len()];
+    let root_idx = decoded
+        .nodes
+        .len()
+        .checked_sub(1)
+        .ok_or("the compiled program has no node")?;
+    let mut stack: Vec<(&simplicityhl::named::CommitNode, usize)> =
+        vec![(named.as_ref(), root_idx)];
+    let mut seen = BTreeSet::new();
+    let is_hidden = |i: usize| matches!(decoded.nodes.get(i), Some(Scanned::Hidden(_)));
+    while let Some((n, di)) = stack.pop() {
+        if !seen.insert((n as *const _ as usize, di)) {
             continue;
         }
-        match (n.inner(), d.inner()) {
-            (Inner::Witness(name), Inner::Witness(..)) => {
-                let k = order[&(d as *const CommitNode)];
+        let d = decoded.nodes.get(di).ok_or("a node index is out of range")?;
+        match (n.inner(), d) {
+            (Inner::Witness(name), Scanned::Witness) => {
+                let k = order[di].ok_or("a witness node was not indexed")?;
                 let name: &str = name.as_ref();
                 match &names[k] {
                     Some(prev) if prev != name => {
@@ -106,23 +111,26 @@ pub fn compile3(text: &str) -> Result<Compiled3, String> {
                     _ => names[k] = Some(name.to_string()),
                 }
             }
-            (Inner::InjL(a), Inner::InjL(b))
-            | (Inner::InjR(a), Inner::InjR(b))
-            | (Inner::Take(a), Inner::Take(b))
-            | (Inner::Drop(a), Inner::Drop(b)) => stack.push((a, b)),
-            (Inner::Comp(a, b), Inner::Comp(c, d2))
-            | (Inner::Case(a, b), Inner::Case(c, d2))
-            | (Inner::Pair(a, b), Inner::Pair(c, d2)) => {
-                stack.push((a, c));
-                stack.push((b, d2));
+            (Inner::InjL(a), Scanned::InjL(b))
+            | (Inner::InjR(a), Scanned::InjR(b))
+            | (Inner::Take(a), Scanned::Take(b))
+            | (Inner::Drop(a), Scanned::Drop(b)) => stack.push((a, *b)),
+            (Inner::Comp(a, b), Scanned::Comp(c, d2))
+            | (Inner::Pair(a, b), Scanned::Pair(c, d2)) => {
+                stack.push((a, *c));
+                stack.push((b, *d2));
             }
-            (Inner::AssertL(a, _), Inner::AssertL(c, _)) => stack.push((a, c)),
-            (Inner::AssertR(_, b), Inner::AssertR(_, d2)) => stack.push((b, d2)),
-            (Inner::Iden, Inner::Iden)
-            | (Inner::Unit, Inner::Unit)
-            | (Inner::Fail(_), Inner::Fail(_))
-            | (Inner::Jet(_), Inner::Jet(_))
-            | (Inner::Word(_), Inner::Word(_)) => {}
+            (Inner::Case(a, b), Scanned::Case(c, d2)) if !is_hidden(*c) && !is_hidden(*d2) => {
+                stack.push((a, *c));
+                stack.push((b, *d2));
+            }
+            (Inner::AssertL(a, _), Scanned::Case(c, d2)) if is_hidden(*d2) => stack.push((a, *c)),
+            (Inner::AssertR(_, b), Scanned::Case(c, d2)) if is_hidden(*c) => stack.push((b, *d2)),
+            (Inner::Iden, Scanned::Iden)
+            | (Inner::Unit, Scanned::Unit)
+            | (Inner::Fail(_), Scanned::Fail(_))
+            | (Inner::Jet(_), Scanned::Jet(_))
+            | (Inner::Word(_), Scanned::Word(_)) => {}
             _ => return Err("the decoded program differs from the compiled one".into()),
         }
     }
@@ -185,14 +193,14 @@ pub fn seal_value(
                         let Some(written) = w.get("type").and_then(Value::as_str).map(str::to_string) else {
                             continue;
                         };
-                        let inferred: Vec<_> = c
+                        let inferred: Vec<&Structure> = c
                             .witness_nodes
                             .iter()
                             .zip(&c.witness_types)
                             .filter(|(n, _)| **n == wname)
-                            .map(|(_, t)| Arc::clone(t))
+                            .map(|(_, t)| t)
                             .collect();
-                        let Some(first) = inferred.first() else { continue };
+                        let Some(&first) = inferred.first() else { continue };
                         if inferred.iter().any(|t| t.tmr() != first.tmr()) {
                             return Err(format!("leaf {name}: witness {wname}'s nodes have two types"));
                         }

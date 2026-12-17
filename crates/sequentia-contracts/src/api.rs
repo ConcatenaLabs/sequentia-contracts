@@ -532,6 +532,7 @@ mod tests {
     /// cut).
     #[test]
     fn the_answer_and_the_refusal_are_charged_inside_the_reading() {
+        budget::record_readings(true);
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/one_key/descriptor.v3.json");
         let text = std::fs::read_to_string(path).unwrap();
         for request in [
