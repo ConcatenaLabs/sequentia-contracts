@@ -23,6 +23,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unreachable, clippy::todo, clippy::unimplemented, clippy::arithmetic_side_effects)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
@@ -401,16 +402,6 @@ fn fold_structures_into(items: &[usize], b: &mut scan3::TypeBuilder) -> Result<u
     }
 }
 
-fn fold_structures(items: &[Structure]) -> Result<Structure, String> {
-    let mut b = scan3::TypeBuilder::default();
-    let mut indices = Vec::with_capacity(items.len());
-    for item in items {
-        indices.push(b.import(item));
-    }
-    let root = fold_structures_into(&indices, &mut b)?;
-    Ok(b.finish(root))
-}
-
 /// The `fold` of `n` copies of one structure: runs of equal length fold
 /// alike, so each length is built once.
 fn fold_same_into(
@@ -434,15 +425,9 @@ fn fold_same_into(
     Ok(f)
 }
 
-fn fold_same(one: &Structure, n: usize) -> Result<Structure, String> {
-    let mut b = scan3::TypeBuilder::default();
-    let base = b.import(one);
-    let root = fold_same_into(base, n, &mut BTreeMap::new(), &mut b)?;
-    Ok(b.finish(root))
-}
-
 /// The word of `n` bits (a power of two) as a structure, built bottom up.
 fn word_structure_into(n: u32, b: &mut scan3::TypeBuilder) -> Result<usize, String> {
+    charge(1)?;
     let u = b.unit();
     let mut w = b.sum(u, u);
     let mut bits = 1;
@@ -463,45 +448,69 @@ pub fn structure(t: &Ty) -> Result<Structure, String> {
     budget::reading(|| structure_(t))
 }
 
-fn structure_(t: &Ty) -> Result<Structure, String> {
-    let mut b = scan3::TypeBuilder::default();
-    let root = structure_into(t, &mut b)?;
-    Ok(b.finish(root))
+struct StructureCtx<'a> {
+    builder: scan3::TypeBuilder,
+    existing: Option<&'a HashMap<*const Ty, Structure>>,
+    record: Option<Vec<(*const Ty, usize)>>,
 }
 
-fn structure_into(t: &Ty, b: &mut scan3::TypeBuilder) -> Result<usize, String> {
+fn structure_(t: &Ty) -> Result<Structure, String> {
+    let mut ctx = StructureCtx {
+        builder: scan3::TypeBuilder::default(),
+        existing: None,
+        record: None,
+    };
+    let root = structure_into(t, &mut ctx)?;
+    Ok(ctx.builder.finish(root))
+}
+
+fn structure_into(t: &Ty, ctx: &mut StructureCtx<'_>) -> Result<usize, String> {
+    let k = t as *const Ty;
+    if let Some(prev) = ctx.existing.and_then(|m| m.get(&k)) {
+        return ctx.builder.import_metered(prev, charge);
+    }
     charge(1)?;
     let _level = if is_container(t) { Some(Deeper::written()?) } else { None };
-    match t {
-        Ty::Word(n) => word_structure_into(*n, b),
+    let idx = match t {
+        Ty::Word(n) => word_structure_into(*n, &mut ctx.builder)?,
         Ty::Bool => {
-            let u = b.unit();
-            Ok(b.sum(u, u))
+            charge(1)?;
+            let u = ctx.builder.unit();
+            ctx.builder.sum(u, u)
         }
-        Ty::Pubkey => word_structure_into(256, b),
-        Ty::Signature => word_structure_into(512, b),
+        Ty::Pubkey => word_structure_into(256, &mut ctx.builder)?,
+        Ty::Signature => word_structure_into(512, &mut ctx.builder)?,
         Ty::Tuple(items) => {
-            let mut parts = Vec::with_capacity(items.len());
+            let mut parts = Vec::new();
             for x in items {
-                parts.push(structure_into(x, b)?);
+                parts.push(structure_into(x, ctx)?);
             }
-            fold_structures_into(&parts, b)
+            fold_structures_into(&parts, &mut ctx.builder)?
         }
         Ty::Either(a, c) => {
-            let la = structure_into(a, b)?;
-            let rc = structure_into(c, b)?;
-            Ok(b.sum(la, rc))
+            let la = structure_into(a, ctx)?;
+            let rc = structure_into(c, ctx)?;
+            charge(1)?;
+            ctx.builder.sum(la, rc)
         }
         Ty::Option(a) => {
-            let u = b.unit();
-            let ra = structure_into(a, b)?;
-            Ok(b.sum(u, ra))
+            let u = ctx.builder.unit();
+            let ra = structure_into(a, ctx)?;
+            charge(1)?;
+            ctx.builder.sum(u, ra)
         }
         Ty::Array(a, n) => {
-            let one = structure_into(a, b)?;
-            fold_same_into(one, *n, &mut BTreeMap::new(), b)
+            if !(1..=MAX_ARRAY).contains(n) {
+                return Err(format!("array length {n} is outside 1..={MAX_ARRAY}"));
+            }
+            let one = structure_into(a, ctx)?;
+            fold_same_into(one, *n, &mut BTreeMap::new(), &mut ctx.builder)?
         }
+    };
+    if let Some(out) = ctx.record.as_mut() {
+        out.push((k, idx));
     }
+    Ok(idx)
 }
 
 /// The type a program gives a witness, written from its declared type `t`
@@ -3284,26 +3293,18 @@ impl Reader {
         if let Some(f) = self.memo.get(&k) {
             return Ok(f.clone());
         }
-        charge(1)?;
-        let _level = if is_container(t) { Some(Deeper::written()?) } else { None };
-        let f = match t {
-            Ty::Tuple(items) if !items.is_empty() => {
-                let mut parts = Vec::with_capacity(items.len());
-                for x in items {
-                    parts.push(self.structure(x)?);
-                }
-                fold_structures(&parts)?
-            }
-            Ty::Either(a, b) => Structure::sum(&self.structure(a)?, &self.structure(b)?),
-            Ty::Option(a) => Structure::sum(&Structure::unit(), &self.structure(a)?),
-            Ty::Array(a, n) => {
-                let one = self.structure(a)?;
-                fold_same(&one, *n)?
-            }
-            _ => structure_(t)?,
+        let mut ctx = StructureCtx {
+            builder: scan3::TypeBuilder::default(),
+            existing: Some(&self.memo),
+            record: Some(Vec::new()),
         };
-        self.memo.insert(k, f.clone());
-        Ok(f)
+        let root = structure_into(t, &mut ctx)?;
+        let nodes = ctx.builder.into_arc();
+        for (ptr, idx) in ctx.record.unwrap_or_default() {
+            charge(1)?;
+            self.memo.insert(ptr, Structure { nodes: Arc::clone(&nodes), root: idx });
+        }
+        Ok(Structure { nodes, root })
     }
 
     fn read(&mut self, t: &Ty, s: &Structure, bits: &[bool], at: &mut usize) -> Result<Value, String> {
@@ -3624,5 +3625,256 @@ pub fn as_v2_witness(w: &Witness3) -> WitnessValue {
         name: w.name.clone(),
         ty: w.ty.clone().unwrap_or_default(),
         source: w.source.clone(),
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use super::{structure, structure_, Reader, Structure, Ty};
+    use crate::budget;
+
+    struct AllowanceReset;
+    impl Drop for AllowanceReset {
+        fn drop(&mut self) {
+            budget::set_test_allowance(None);
+        }
+    }
+
+    fn ref_word(bits: u32) -> Structure {
+        let mut w = Structure::sum(&Structure::unit(), &Structure::unit());
+        let mut cur = 1u32;
+        while cur < bits {
+            w = Structure::product(&w, &w);
+            cur *= 2;
+        }
+        w
+    }
+
+    #[test]
+    fn structure_charges_every_sum_and_product_and_matches_reference() {
+        let w8 = ref_word(8);
+        let w16 = ref_word(16);
+        let w32 = ref_word(32);
+        let w256 = ref_word(256);
+        let w512 = ref_word(512);
+
+        let cases: Vec<(&str, Ty, Structure, u64)> = vec![
+            ("unit", Ty::Tuple(Vec::new()), Structure::unit(), 1),
+            ("bool", Ty::Bool, ref_word(1), 2),
+            ("w1", Ty::Word(1), ref_word(1), 2),
+            ("w8", Ty::Word(8), w8.clone(), 5),
+            ("w256", Ty::Word(256), w256.clone(), 10),
+            ("pubkey", Ty::Pubkey, w256.clone(), 10),
+            ("signature", Ty::Signature, w512, 11),
+            (
+                "either",
+                Ty::Either(Box::new(Ty::Word(8)), Box::new(Ty::Word(16))),
+                Structure::sum(&w8, &w16),
+                13,
+            ),
+            (
+                "option",
+                Ty::Option(Box::new(Ty::Word(32))),
+                Structure::sum(&Structure::unit(), &w32),
+                9,
+            ),
+            (
+                "tuple",
+                Ty::Tuple(vec![Ty::Word(8), Ty::Word(16), Ty::Word(32)]),
+                Structure::product(&w8, &Structure::product(&w16, &w32)),
+                21,
+            ),
+            (
+                "array4",
+                Ty::Array(Box::new(Ty::Word(8)), 4),
+                Structure::product(&Structure::product(&w8, &w8), &Structure::product(&w8, &w8)),
+                8,
+            ),
+        ];
+
+        for (name, ty, expected_struct, expected_steps) in cases {
+            let (got, steps) = budget::reading(|| {
+                let before = budget::steps_taken();
+                let s = structure_(&ty)?;
+                let took = budget::steps_taken().saturating_sub(before);
+                Ok((s, took))
+            })
+            .unwrap();
+            assert_eq!(got.tmr(), expected_struct.tmr(), "{name}: tmr mismatch");
+            assert_eq!(got.bit_width(), expected_struct.bit_width(), "{name}: bit_width mismatch");
+            assert_eq!(got.depth(), expected_struct.depth(), "{name}: depth mismatch");
+            assert_eq!(steps, expected_steps, "{name}: step count mismatch");
+
+            let exact = budget::with_step_limit(expected_steps, || structure_(&ty));
+            assert!(exact.is_ok(), "{name}: expected Ok at exact limit {expected_steps}, got {exact:?}");
+
+            let tight = budget::with_step_limit(expected_steps - 1, || structure_(&ty));
+            assert!(
+                tight.as_ref().is_err_and(|e| e.contains("over the limit")),
+                "{name}: expected refusal at limit {}, got {tight:?}",
+                expected_steps - 1
+            );
+        }
+    }
+
+    #[test]
+    fn reader_structure_meters_builds_and_cached_child_imports() {
+        let types = vec![
+            Ty::Word(256),
+            Ty::Option(Box::new(Ty::Word(256))),
+            Ty::Either(Box::new(Ty::Word(256)), Box::new(Ty::Word(512))),
+            Ty::Tuple(vec![Ty::Word(8), Ty::Word(16), Ty::Word(32)]),
+            Ty::Array(Box::new(Ty::Word(8)), 4),
+        ];
+
+        for ty in &types {
+            let (s_direct, s_reader, steps) = budget::reading(|| {
+                let s_direct = structure_(ty)?;
+                let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
+                let before = budget::steps_taken();
+                let s_reader = reader.structure(ty)?;
+                let took = budget::steps_taken().saturating_sub(before);
+                Ok((s_direct, s_reader, took))
+            })
+            .unwrap();
+            assert_eq!(s_reader.tmr(), s_direct.tmr(), "{ty}: tmr mismatch");
+            assert_eq!(s_reader.bit_width(), s_direct.bit_width(), "{ty}: bit_width mismatch");
+            assert_eq!(s_reader.depth(), s_direct.depth(), "{ty}: depth mismatch");
+
+            let tight = budget::with_step_limit(steps - 1, || {
+                let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
+                reader.structure(ty)
+            });
+            assert!(
+                tight.as_ref().is_err_and(|e| e.contains("over the limit")),
+                "{ty}: expected refusal at limit {}, got {tight:?}",
+                steps - 1
+            );
+        }
+
+        // Pre-cache child nodes, then build enclosing containers so any import
+        // from the memo must be charged against the active reading allowance.
+        let either = Ty::Either(Box::new(Ty::Word(256)), Box::new(Ty::Word(512)));
+        let Ty::Either(ref e_l, ref e_r) = either else { panic!("expected Either") };
+        let res = budget::reading(|| {
+            let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
+            reader.structure(e_l)?;
+            reader.structure(e_r)?;
+            let tight = budget::with_step_limit(10, || reader.structure(&either));
+            assert!(
+                tight.as_ref().is_err_and(|e| e.contains("over the limit")),
+                "Either with pre-cached children must refuse under tight limit, got {tight:?}"
+            );
+            let before = budget::steps_taken();
+            let built = reader.structure(&either)?;
+            let took = budget::steps_taken().saturating_sub(before);
+            assert!(took >= 21, "Either importing w256(10) + w512(11) must charge >= 21 steps, took {took}");
+            assert_eq!(built.tmr(), structure_(&either)?.tmr());
+            Ok(())
+        });
+        assert!(res.is_ok(), "{res:?}");
+
+        let opt = Ty::Option(Box::new(Ty::Word(256)));
+        let Ty::Option(ref o_a) = opt else { panic!("expected Option") };
+        let res = budget::reading(|| {
+            let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
+            reader.structure(o_a)?;
+            let tight = budget::with_step_limit(5, || reader.structure(&opt));
+            assert!(
+                tight.as_ref().is_err_and(|e| e.contains("over the limit")),
+                "Option with pre-cached child must refuse under tight limit, got {tight:?}"
+            );
+            let built = reader.structure(&opt)?;
+            assert_eq!(built.tmr(), structure_(&opt)?.tmr());
+            Ok(())
+        });
+        assert!(res.is_ok(), "{res:?}");
+
+        let tup = Ty::Tuple(vec![Ty::Word(256), Ty::Word(512)]);
+        let Ty::Tuple(ref t_items) = tup else { panic!("expected Tuple") };
+        let res = budget::reading(|| {
+            let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
+            reader.structure(&t_items[0])?;
+            reader.structure(&t_items[1])?;
+            let tight = budget::with_step_limit(10, || reader.structure(&tup));
+            assert!(
+                tight.as_ref().is_err_and(|e| e.contains("over the limit")),
+                "Tuple with pre-cached children must refuse under tight limit, got {tight:?}"
+            );
+            let built = reader.structure(&tup)?;
+            assert_eq!(built.tmr(), structure_(&tup)?.tmr());
+            Ok(())
+        });
+        assert!(res.is_ok(), "{res:?}");
+
+        let arr = Ty::Array(Box::new(Ty::Word(256)), 4);
+        let Ty::Array(ref a_elem, _) = arr else { panic!("expected Array") };
+        let res = budget::reading(|| {
+            let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
+            reader.structure(a_elem)?;
+            let tight = budget::with_step_limit(5, || reader.structure(&arr));
+            assert!(
+                tight.as_ref().is_err_and(|e| e.contains("over the limit")),
+                "Array with pre-cached element must refuse under tight limit, got {tight:?}"
+            );
+            let built = reader.structure(&arr)?;
+            assert_eq!(built.tmr(), structure_(&arr)?.tmr());
+            Ok(())
+        });
+        assert!(res.is_ok(), "{res:?}");
+
+        // Active reading allowance refuses public `structure` cleanly when exhausted.
+        let _reset = AllowanceReset;
+        budget::set_test_allowance(Some(12));
+        let err = structure(&Ty::Either(Box::new(Ty::Word(8)), Box::new(Ty::Word(16)))).unwrap_err();
+        assert!(err.contains("over the limit"), "{err}");
+    }
+
+    #[test]
+    fn structure_refuses_out_of_range_programmatic_array_lengths_and_reader_reuses_descendants() {
+        for bad_len in [0usize, super::MAX_ARRAY + 1, usize::MAX] {
+            let err = structure(&Ty::Array(Box::new(Ty::Word(8)), bad_len)).unwrap_err();
+            assert!(err.contains("array length"), "len={bad_len}: {err}");
+        }
+
+        // Building a nested type through Reader::structure caches every descendant,
+        // so subsequent descendant queries hit the memo directly with zero extra steps.
+        let nested = Ty::Either(
+            Box::new(Ty::Tuple(vec![Ty::Word(8), Ty::Word(16)])),
+            Box::new(Ty::Array(Box::new(Ty::Word(32)), 4)),
+        );
+        let Ty::Either(ref left, ref right) = nested else { panic!("expected Either") };
+        let Ty::Tuple(ref tuple_items) = **left else { panic!("expected Tuple") };
+        let Ty::Array(ref arr_elem, _) = **right else { panic!("expected Array") };
+
+        let res = budget::reading(|| {
+            let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
+            let root_s = reader.structure(&nested)?;
+            let before = budget::steps_taken();
+            let l_s = reader.structure(left)?;
+            let r_s = reader.structure(right)?;
+            let t0_s = reader.structure(&tuple_items[0])?;
+            let t1_s = reader.structure(&tuple_items[1])?;
+            let ae_s = reader.structure(arr_elem)?;
+            let took = budget::steps_taken().saturating_sub(before);
+            assert_eq!(took, 0, "descendant queries must hit memo without re-importing prefixes");
+            assert_eq!(root_s.tmr(), structure_(&nested)?.tmr());
+            assert_eq!(l_s.tmr(), structure_(left)?.tmr());
+            assert_eq!(r_s.tmr(), structure_(right)?.tmr());
+            assert_eq!(t0_s.tmr(), structure_(&tuple_items[0])?.tmr());
+            assert_eq!(t1_s.tmr(), structure_(&tuple_items[1])?.tmr());
+            assert_eq!(ae_s.tmr(), structure_(arr_elem)?.tmr());
+            Ok(())
+        });
+        assert!(res.is_ok(), "{res:?}");
     }
 }

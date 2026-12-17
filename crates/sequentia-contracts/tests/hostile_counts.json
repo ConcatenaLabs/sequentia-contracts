@@ -10,12 +10,12 @@
     0
   ],
   "descriptors: 512 written leaves: [[u8;2];256] over the 4,096-bit word: read": [
-    5126,
+    5127,
     3,
     0
   ],
   "descriptors: 64 paths selecting by one witness 63 Eithers deep: read": [
-    118693,
+    118756,
     64,
     0
   ],
@@ -30,12 +30,12 @@
     0
   ],
   "descriptors: a contract whose program is the most nodes 32 KiB holds: read": [
-    1265758,
+    1265759,
     1,
     0
   ],
   "descriptors: a leaf declaring 256 witnesses": [
-    99995,
+    99996,
     1,
     0
   ],
@@ -55,7 +55,7 @@
     0
   ],
   "descriptors: a witness typed 512 levels deep, written as u8: the message names its root": [
-    23182,
+    23183,
     1,
     512
   ],
@@ -65,12 +65,12 @@
     0
   ],
   "descriptors: two programs of 32 KiB, 64 KiB together: read": [
-    2529787,
+    2529789,
     1,
     0
   ],
   "files: 300 levels of JSON: read": [
-    6854,
+    6855,
     1,
     0
   ],
@@ -80,7 +80,7 @@
     0
   ],
   "files: about 70,000 values in a file of 144 KiB: read": [
-    518127,
+    518128,
     1,
     0
   ],
@@ -90,17 +90,17 @@
     0
   ],
   "files: two programs of 32 KiB in a file of 144 KiB: read": [
-    2972488,
+    2972490,
     1,
     0
   ],
   "follows: 10000 outputs, the next state's last: followed": [
-    696404,
+    696408,
     2,
     0
   ],
   "follows: 10001 outputs, the next state's last": [
-    13011,
+    13016,
     2,
     0
   ],
@@ -200,17 +200,17 @@
     0
   ],
   "spends: 15 names written () and N, one node of 2^14 bits in the spend: 2^18 bits read, at the limit": [
-    1598566,
+    1598568,
     2,
     0
   ],
   "spends: 16 names written () and N, one node of 2^14 bits in the spend: one node past the limit": [
-    9644,
+    9645,
     2,
     0
   ],
   "spends: 255 names written () and N, one node of 2^14 bits in the spend": [
-    77750,
+    77751,
     2,
     0
   ],
@@ -225,7 +225,7 @@
     0
   ],
   "spends: 8 witness nodes of [();64] with a spend of no bits: read at the limit": [
-    8084,
+    8085,
     2,
     0
   ],
@@ -235,7 +235,7 @@
     0
   ],
   "spends: a 32 KiB program a spend can pay for, read with the widest written value: read": [
-    3020710,
+    3020713,
     3,
     0
   ],
@@ -275,7 +275,7 @@
     0
   ],
   "spends: a spend whose pruned cost no annex of 100,000 bytes covers": [
-    6116,
+    6117,
     1,
     0
   ],
@@ -285,7 +285,7 @@
     0
   ],
   "spends: an annex of 100,000 bytes: read": [
-    1877176,
+    1877179,
     3,
     0
   ],
@@ -295,7 +295,7 @@
     0
   ],
   "spends: at both depth limits: a type 512 levels deep beside a witness written 64 levels deep, read": [
-    35118,
+    35182,
     64,
     0
   ],
@@ -305,22 +305,22 @@
     0
   ],
   "spends: the same with an annex of 100,000 bytes: read": [
-    2182672,
+    2182675,
     3,
     0
   ],
   "spends: the widest walk from a leaf 32 levels deep among 256 leaves: read": [
-    2182672,
+    2182675,
     3,
     0
   ],
   "spends: the widest written value: [[Signature;2];256] from a 32 KiB spend: read": [
-    1877176,
+    1877179,
     3,
     0
   ],
   "spends: witness data of 32 KiB, the program needing 32 KiB": [
-    1877176,
+    1877179,
     3,
     0
   ],
