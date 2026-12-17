@@ -1179,7 +1179,7 @@ fn base64_value(c: u8) -> Option<u32> {
 pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
     crate::budget::utility(|| {
         let bad = || "program is not canonical base64".to_string();
-        if !s.len().is_multiple_of(4) {
+        if (s.len() & 3) != 0 {
             return Err(bad());
         }
         charge_len(s.len())?;

@@ -2373,7 +2373,7 @@ pub fn unhex_any(s: &str) -> Result<Vec<u8>, String> {
 
 pub(crate) fn check_hex(s: &str) -> Result<(), String> {
     crate::budget::charge_len(s.len())?;
-    if !s.len().is_multiple_of(2)
+    if (s.len() & 1) != 0
         || !s
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
