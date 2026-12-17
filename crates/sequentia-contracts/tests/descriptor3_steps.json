@@ -1,14 +1,14 @@
 {
   "a_shared_type_is_compared_and_skipped_in_time": 88,
-  "continues": 539432,
-  "every_form": 1337170,
-  "every_re_seal_is_read_and_keeps_its_version_2_outputs": 2096339,
-  "programs": 51281,
-  "sealing_writes_unit_for_every_part_the_program_never_reads": 2910,
-  "stacks_and_annexes": 14398,
-  "the_generator_writes_the_vectors_as_they_are": 51022593,
+  "continues": 464956,
+  "every_form": 1230282,
+  "every_re_seal_is_read_and_keeps_its_version_2_outputs": 2252571,
+  "programs": 36443,
+  "sealing_writes_unit_for_every_part_the_program_never_reads": 3056,
+  "stacks_and_annexes": 12846,
+  "the_generator_writes_the_vectors_as_they_are": 41612165,
   "the_jets_types_fit_the_bound": 0,
-  "the_renamed_leaves_are_section_3_8s": 249740,
-  "the_walk": 581699,
+  "the_renamed_leaves_are_section_3_8s": 234310,
+  "the_walk": 502378,
   "types_and_values": 21804
 }

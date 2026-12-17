@@ -39,13 +39,7 @@ fn now() -> f64 {
     }
 }
 
-/// The host's clock in nanoseconds, for the reader.
-fn nanos() -> u64 {
-    (now() * 1e6) as u64
-}
-
 fn report(text: &str) -> String {
-    sequentia_contracts::budget::set_clock(nanos);
     sequentia_contracts::budget::record_readings(true);
     let v: Value = match serde_json::from_str(text) {
         Ok(v) => v,
@@ -57,13 +51,12 @@ fn report(text: &str) -> String {
             let started = now();
             let (got, steps, written, program) = hostile_answer(kind, c);
             let ms = now() - started;
-            let library: u64 = sequentia_contracts::budget::take_finished().iter().map(|(_, m)| m.library_nanos).sum();
-            let own = ms - library as f64 / 1e6;
+            let _ = sequentia_contracts::budget::take_finished();
             let agrees = hostile_agrees(&got, &expected(kind, c));
             cases += 1;
             most = most.max(steps);
             wrong += usize::from(!agrees);
-            out.push_str(&format!("{kind} {i} {} {steps} {written} {program} {ms:.1} ms, own {own:.1} ms\n", if agrees { "agrees" } else { "DIFFERS" }));
+            out.push_str(&format!("{kind} {i} {} {steps} {written} {program} {ms:.1} ms\n", if agrees { "agrees" } else { "DIFFERS" }));
         }
     }
     out.push_str(&format!("{cases} cases, {wrong} differ; most steps {most}\n"));

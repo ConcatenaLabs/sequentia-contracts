@@ -13,29 +13,22 @@
 //!   ([`annex_for`]), and the reading of a spent state's witness values
 //!   ([`walk`]).
 //!
-//! This module reads programs with its own scan and type inference
-//! (`scan3`), then with the `simplicity-lang` crate the pinned compiler
-//! depends on. It is the one reader of version 3: the Python, JavaScript and
-//! Go mirrors refuse a version 3 file, naming it. It is checked against the
-//! vectors (`docs/descriptor-vectors/`) and the refusals
-//! (`mirrors/fixtures/refusals.json`).
+//! This module reads programs with its own bounded scan, type inference,
+//! roots, bit-widths and sharing checks (`scan3`). It is the one reader of
+//! version 3: the Python, JavaScript and Go mirrors refuse a version 3 file,
+//! naming it. It is checked against the vectors (`docs/descriptor-vectors/`)
+//! and the refusals (`mirrors/fixtures/refusals.json`).
 
 // A refusal is a value on every path: nothing here may panic on an input.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unreachable, clippy::todo, clippy::unimplemented, clippy::arithmetic_side_effects)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use simplicityhl::simplicity::dag::{DagLike, InternalSharing};
-use simplicityhl::simplicity::jet::Elements;
-use simplicityhl::simplicity::node::Inner;
-
 use crate::budget::{self, charge, charge_len, Deeper};
 use crate::scan3;
-use simplicityhl::simplicity::types::Final;
-use simplicityhl::simplicity::{BitIter, CommitNode};
+pub use crate::scan3::Structure;
 
 use crate::descriptor::{
     check_integers, parse_json, printable_value, script_num, template_hash,
@@ -394,77 +387,120 @@ fn fold_split(n: usize) -> usize {
 
 /// The `fold` of a tuple's element structures, without recursion deeper than
 /// log2 of their number: each product built charges one step.
-fn fold_structures(items: &[Arc<Final>]) -> Result<Arc<Final>, String> {
+fn fold_structures_into(items: &[usize], b: &mut scan3::TypeBuilder) -> Result<usize, String> {
     match items {
-        [] => Ok(Final::unit()),
-        [one] => Ok(Arc::clone(one)),
+        [] => Ok(b.unit()),
+        [one] => Ok(*one),
         _ => {
-            let (a, b) = items.split_at(fold_split(items.len()));
-            let l = fold_structures(a)?;
-            let r = fold_structures(b)?;
+            let (left, right) = items.split_at(fold_split(items.len()));
+            let l = fold_structures_into(left, b)?;
+            let r = fold_structures_into(right, b)?;
             charge(1)?;
-            Ok(Final::product(l, r))
+            Ok(b.prod(l, r))
         }
     }
 }
 
+fn fold_structures(items: &[Structure]) -> Result<Structure, String> {
+    let mut b = scan3::TypeBuilder::default();
+    let mut indices = Vec::with_capacity(items.len());
+    for item in items {
+        indices.push(b.import(item));
+    }
+    let root = fold_structures_into(&indices, &mut b)?;
+    Ok(b.finish(root))
+}
+
 /// The `fold` of `n` copies of one structure: runs of equal length fold
 /// alike, so each length is built once.
-fn fold_same(one: &Arc<Final>, n: usize, memo: &mut BTreeMap<usize, Arc<Final>>) -> Result<Arc<Final>, String> {
+fn fold_same_into(
+    one: usize,
+    n: usize,
+    memo: &mut BTreeMap<usize, usize>,
+    b: &mut scan3::TypeBuilder,
+) -> Result<usize, String> {
     if n <= 1 {
-        return Ok(Arc::clone(one));
+        return Ok(one);
     }
-    if let Some(f) = memo.get(&n) {
-        return Ok(Arc::clone(f));
+    if let Some(&f) = memo.get(&n) {
+        return Ok(f);
     }
     let h = fold_split(n);
-    let l = fold_same(one, h, memo)?;
-    let r = fold_same(one, n.saturating_sub(h), memo)?;
+    let l = fold_same_into(one, h, memo, b)?;
+    let r = fold_same_into(one, n.saturating_sub(h), memo, b)?;
     charge(1)?;
-    let f = Final::product(l, r);
-    memo.insert(n, Arc::clone(&f));
+    let f = b.prod(l, r);
+    memo.insert(n, f);
     Ok(f)
 }
 
+fn fold_same(one: &Structure, n: usize) -> Result<Structure, String> {
+    let mut b = scan3::TypeBuilder::default();
+    let base = b.import(one);
+    let root = fold_same_into(base, n, &mut BTreeMap::new(), &mut b)?;
+    Ok(b.finish(root))
+}
+
 /// The word of `n` bits (a power of two) as a structure, built bottom up.
-fn word_structure(n: u32) -> Result<Arc<Final>, String> {
-    let mut w = Final::sum(Final::unit(), Final::unit());
+fn word_structure_into(n: u32, b: &mut scan3::TypeBuilder) -> Result<usize, String> {
+    let u = b.unit();
+    let mut w = b.sum(u, u);
     let mut bits = 1;
     while bits < n {
         charge(1)?;
-        w = Final::product(Arc::clone(&w), w);
+        w = b.prod(w, w);
         bits = bits.saturating_mul(2);
     }
     Ok(w)
 }
 
-/// The structure of a type as the Simplicity library's type, so that it
-/// compares with the type a decoder infers.
+/// The Simplicity type structure of a written type, so that it compares with
+/// the type a decoder infers.
 ///
 /// # Errors
 /// A refusal by the allowance or the gauge.
-pub fn structure(t: &Ty) -> Result<Arc<Final>, String> {
+pub fn structure(t: &Ty) -> Result<Structure, String> {
     budget::reading(|| structure_(t))
 }
 
-fn structure_(t: &Ty) -> Result<Arc<Final>, String> {
+fn structure_(t: &Ty) -> Result<Structure, String> {
+    let mut b = scan3::TypeBuilder::default();
+    let root = structure_into(t, &mut b)?;
+    Ok(b.finish(root))
+}
+
+fn structure_into(t: &Ty, b: &mut scan3::TypeBuilder) -> Result<usize, String> {
     charge(1)?;
     let _level = if is_container(t) { Some(Deeper::written()?) } else { None };
     match t {
-        Ty::Word(n) => word_structure(*n),
-        Ty::Bool => Ok(Final::sum(Final::unit(), Final::unit())),
-        Ty::Pubkey => word_structure(256),
-        Ty::Signature => word_structure(512),
+        Ty::Word(n) => word_structure_into(*n, b),
+        Ty::Bool => {
+            let u = b.unit();
+            Ok(b.sum(u, u))
+        }
+        Ty::Pubkey => word_structure_into(256, b),
+        Ty::Signature => word_structure_into(512, b),
         Ty::Tuple(items) => {
             let mut parts = Vec::with_capacity(items.len());
             for x in items {
-                parts.push(structure_(x)?);
+                parts.push(structure_into(x, b)?);
             }
-            fold_structures(&parts)
+            fold_structures_into(&parts, b)
         }
-        Ty::Either(a, b) => Ok(Final::sum(structure_(a)?, structure_(b)?)),
-        Ty::Option(a) => Ok(Final::sum(Final::unit(), structure_(a)?)),
-        Ty::Array(a, n) => fold_same(&structure_(a)?, *n, &mut BTreeMap::new()),
+        Ty::Either(a, c) => {
+            let la = structure_into(a, b)?;
+            let rc = structure_into(c, b)?;
+            Ok(b.sum(la, rc))
+        }
+        Ty::Option(a) => {
+            let u = b.unit();
+            let ra = structure_into(a, b)?;
+            Ok(b.sum(u, ra))
+        }
+        Ty::Array(a, n) => {
+            let one = structure_into(a, b)?;
+            fold_same_into(one, *n, &mut BTreeMap::new(), b)
+        }
     }
 }
 
@@ -475,11 +511,11 @@ fn structure_(t: &Ty) -> Result<Arc<Final>, String> {
 ///
 /// # Errors
 /// A refusal by the allowance or the gauge.
-pub fn narrow_type(t: &Ty, s: &Final) -> Result<Option<Ty>, String> {
+pub fn narrow_type(t: &Ty, s: &Structure) -> Result<Option<Ty>, String> {
     budget::reading(|| narrow_type_(t, s))
 }
 
-fn narrow_type_(t: &Ty, s: &Final) -> Result<Option<Ty>, String> {
+fn narrow_type_(t: &Ty, s: &Structure) -> Result<Option<Ty>, String> {
     charge(1)?;
     let _level = Deeper::written()?;
     if structure_(t)?.tmr() == s.tmr() {
@@ -491,7 +527,7 @@ fn narrow_type_(t: &Ty, s: &Final) -> Result<Option<Ty>, String> {
     match t {
         Ty::Either(a, b) => {
             let Some((sa, sb)) = s.as_sum() else { return Ok(None) };
-            match (narrow_type_(a, sa)?, narrow_type_(b, sb)?) {
+            match (narrow_type_(a, &sa)?, narrow_type_(b, &sb)?) {
                 (Some(x), Some(y)) => Ok(Some(Ty::Either(Box::new(x), Box::new(y)))),
                 _ => Ok(None),
             }
@@ -501,7 +537,7 @@ fn narrow_type_(t: &Ty, s: &Final) -> Result<Option<Ty>, String> {
             if !sa.is_unit() {
                 return Ok(None);
             }
-            Ok(narrow_type_(a, sb)?.map(|x| Ty::Option(Box::new(x))))
+            Ok(narrow_type_(a, &sb)?.map(|x| Ty::Option(Box::new(x))))
         }
         Ty::Tuple(items) if !items.is_empty() => {
             let refs: Vec<&Ty> = items.iter().collect();
@@ -516,7 +552,7 @@ fn narrow_type_(t: &Ty, s: &Final) -> Result<Option<Ty>, String> {
     }
 }
 
-fn narrow_fold(items: &[&Ty], s: &Final) -> Result<Option<Vec<Ty>>, String> {
+fn narrow_fold(items: &[&Ty], s: &Structure) -> Result<Option<Vec<Ty>>, String> {
     charge(1)?;
     if let [one] = items {
         return Ok(narrow_type_(one, s)?.map(|x| vec![x]));
@@ -527,7 +563,7 @@ fn narrow_fold(items: &[&Ty], s: &Final) -> Result<Option<Vec<Ty>>, String> {
     }
     let (a, b) = items.split_at(fold_split(items.len()));
     let Some((sa, sb)) = s.as_product() else { return Ok(None) };
-    let (Some(mut out), Some(rest)) = (narrow_fold(a, sa)?, narrow_fold(b, sb)?) else {
+    let (Some(mut out), Some(rest)) = (narrow_fold(a, &sa)?, narrow_fold(b, &sb)?) else {
         return Ok(None);
     };
     out.extend(rest);
@@ -540,28 +576,35 @@ fn narrow_fold(items: &[&Ty], s: &Final) -> Result<Option<Vec<Ty>>, String> {
 pub const MAX_WORD_LOG: u32 = 21;
 
 /// log2 of the word a type is, of any width (the type `1 + 1` doubled), or
-/// `None`. Memoised by type root, so a shared type is never walked as a tree.
-fn word_log(f: &Final, memo: &mut BTreeMap<[u8; 32], Option<u32>>) -> Result<Option<u32>, String> {
-    let key: [u8; 32] = f.tmr().to_byte_array();
-    if let Some(n) = memo.get(&key) {
+/// `None`. Memoised by table entry, so a shared type is never walked as a tree.
+fn word_log(
+    nodes: &[scan3::TypeEntry],
+    idx: usize,
+    memo: &mut [Option<Option<u32>>],
+    count: &mut usize,
+) -> Result<Option<u32>, String> {
+    if let Some(Some(n)) = memo.get(idx) {
         return Ok(*n);
     }
     // Recursive over the type, under the gauge: a program's types are at most
     // 512 levels deep (refused before decoding), and each level is one frame.
     charge(1)?;
     let _level = Deeper::program()?;
-    let n = if let Some((a, b)) = f.as_sum() {
-        (a.is_unit() && b.is_unit()).then_some(0)
-    } else if let Some((a, b)) = f.as_product() {
-        if a.tmr() == b.tmr() {
-            word_log(a, memo)?.map(|n| n.saturating_add(1))
-        } else {
-            None
+    let kind = nodes.get(idx).map_or(scan3::TypeKind::Unit, |e| e.kind);
+    let is_unit = |i: usize| matches!(nodes.get(i).map(|e| e.kind), Some(scan3::TypeKind::Unit));
+    let n = match kind {
+        scan3::TypeKind::Sum(a, b) => (is_unit(a) && is_unit(b)).then_some(0),
+        scan3::TypeKind::Prod(a, b) if a == b => {
+            word_log(nodes, a, memo, count)?.map(|n| n.saturating_add(1))
         }
-    } else {
-        None
+        _ => None,
     };
-    memo.insert(key, n);
+    if let Some(slot) = memo.get_mut(idx) {
+        if slot.is_none() {
+            *count = count.saturating_add(1);
+        }
+        *slot = Some(n);
+    }
     Ok(n)
 }
 
@@ -572,40 +615,57 @@ fn word_log(f: &Final, memo: &mut BTreeMap<[u8; 32], Option<u32>>) -> Result<Opt
 ///
 /// # Errors
 /// A refusal by the allowance or the gauge.
-pub fn structure_text(f: &Final) -> Result<String, String> {
+pub fn structure_text(f: &Structure) -> Result<String, String> {
     fn go(
-        f: &Final,
-        memo: &mut BTreeMap<[u8; 32], String>,
-        words: &mut BTreeMap<[u8; 32], Option<u32>>,
+        nodes: &[scan3::TypeEntry],
+        idx: usize,
+        memo: &mut [Option<String>],
+        words: &mut [Option<Option<u32>>],
+        words_len: &mut usize,
     ) -> Result<String, String> {
-        let key: [u8; 32] = f.tmr().to_byte_array();
-        if let Some(s) = memo.get(&key) {
-            charge_len(s.len())?;
-            return Ok(s.clone());
+        if let Some(Some(s)) = memo.get(idx) {
+            let out = s.clone();
+            charge_len(out.len())?;
+            return Ok(out);
         }
         // The word walk first, so the two walks do not both count this level.
-        let wl = word_log(f, words)?;
+        let wl = word_log(nodes, idx, words, words_len)?;
         charge(1)?;
         let _level = Deeper::program()?;
-        let s = if f.is_unit() {
+        let kind = nodes.get(idx).map_or(scan3::TypeKind::Unit, |e| e.kind);
+        let s = if matches!(kind, scan3::TypeKind::Unit) {
             "1".to_string()
         } else if let Some(n) = wl.filter(|n| *n <= MAX_WORD_LOG) {
             format!("w{}", 1u64 << n)
-        } else if let Some((a, b)) = f.as_sum() {
-            let (x, y) = (go(a, memo, words)?, go(b, memo, words)?);
-            charge_len(x.len().saturating_add(y.len()))?;
-            format!("({x}+{y})")
-        } else if let Some((a, b)) = f.as_product() {
-            let (x, y) = (go(a, memo, words)?, go(b, memo, words)?);
-            charge_len(x.len().saturating_add(y.len()))?;
-            format!("({x}*{y})")
         } else {
-            return Err("a type is unit, a sum or a product".into());
+            match kind {
+                scan3::TypeKind::Sum(a, b) => {
+                    let x = go(nodes, a, memo, words, words_len)?;
+                    let y = go(nodes, b, memo, words, words_len)?;
+                    charge_len(x.len().saturating_add(y.len()))?;
+                    format!("({x}+{y})")
+                }
+                scan3::TypeKind::Prod(a, b) => {
+                    let x = go(nodes, a, memo, words, words_len)?;
+                    let y = go(nodes, b, memo, words, words_len)?;
+                    charge_len(x.len().saturating_add(y.len()))?;
+                    format!("({x}*{y})")
+                }
+                scan3::TypeKind::Unit => "1".to_string(),
+            }
         };
-        memo.insert(key, s.clone());
+        if let Some(slot) = memo.get_mut(idx) {
+            *slot = Some(s.clone());
+        }
         Ok(s)
     }
-    budget::reading(|| go(f, &mut BTreeMap::new(), &mut BTreeMap::new()))
+    budget::reading(|| {
+        let n = f.nodes.len();
+        let mut memo = vec![None; n];
+        let mut words = vec![None; n];
+        let mut words_len = 0usize;
+        go(&f.nodes, f.root, &mut memo, &mut words, &mut words_len)
+    })
 }
 
 /// A structure for a message or a vector: its text when that is at most 256
@@ -614,22 +674,25 @@ pub fn structure_text(f: &Final) -> Result<String, String> {
 ///
 /// # Errors
 /// A refusal by the allowance or the gauge.
-pub fn structure_brief(f: &Final) -> Result<String, String> {
+pub fn structure_brief(f: &Structure) -> Result<String, String> {
     const LONG: u64 = 1 << 40;
     fn len(
-        f: &Final,
-        memo: &mut BTreeMap<[u8; 32], u64>,
-        words: &mut BTreeMap<[u8; 32], Option<u32>>,
+        nodes: &[scan3::TypeEntry],
+        idx: usize,
+        memo: &mut [Option<u64>],
+        memo_len: &mut usize,
+        words: &mut [Option<Option<u32>>],
+        words_len: &mut usize,
     ) -> Result<u64, String> {
-        let key: [u8; 32] = f.tmr().to_byte_array();
-        if let Some(n) = memo.get(&key) {
+        if let Some(Some(n)) = memo.get(idx) {
             return Ok(*n);
         }
         // The word walk first, so the two walks do not both count this level.
-        let wl = word_log(f, words)?;
+        let wl = word_log(nodes, idx, words, words_len)?;
         charge(1)?;
         let _level = Deeper::program()?;
-        let n = if f.is_unit() {
+        let kind = nodes.get(idx).map_or(scan3::TypeKind::Unit, |e| e.kind);
+        let n = if matches!(kind, scan3::TypeKind::Unit) {
             1
         } else if let Some(n) = wl {
             if n <= MAX_WORD_LOG {
@@ -637,23 +700,35 @@ pub fn structure_brief(f: &Final) -> Result<String, String> {
             } else {
                 LONG
             }
-        } else if let Some((a, b)) = f.as_sum().or_else(|| f.as_product()) {
-            3u64.saturating_add(len(a, memo, words)?).saturating_add(len(b, memo, words)?).min(LONG)
         } else {
-            return Err("a type is unit, a sum or a product".into());
+            match kind {
+                scan3::TypeKind::Sum(a, b) | scan3::TypeKind::Prod(a, b) => 3u64
+                    .saturating_add(len(nodes, a, memo, memo_len, words, words_len)?)
+                    .saturating_add(len(nodes, b, memo, memo_len, words, words_len)?)
+                    .min(LONG),
+                scan3::TypeKind::Unit => 1,
+            }
         };
-        memo.insert(key, n);
+        if let Some(slot) = memo.get_mut(idx) {
+            if slot.is_none() {
+                *memo_len = memo_len.saturating_add(1);
+            }
+            *slot = Some(n);
+        }
         Ok(n)
     }
     budget::reading(|| {
-        let (mut memo, mut words) = (BTreeMap::new(), BTreeMap::new());
-        let n = len(f, &mut memo, &mut words)?;
+        let cap = f.nodes.len();
+        let mut memo = vec![None; cap];
+        let mut words = vec![None; cap];
+        let (mut memo_len, mut words_len) = (0usize, 0usize);
+        let n = len(&f.nodes, f.root, &mut memo, &mut memo_len, &mut words, &mut words_len)?;
         // A type given alone measures by its distinct parts.
-        budget::measure(|m| m.text = m.text.saturating_add(memo.len().saturating_add(words.len()) as u64));
+        budget::measure(|m| m.text = m.text.saturating_add(memo_len.saturating_add(words_len) as u64));
         if n <= 256 {
             structure_text(f)
         } else {
-            Ok(format!("the type of root {}", f.tmr()))
+            Ok(format!("the type of root {}", hex(&f.tmr())))
         }
     })
 }
@@ -2089,10 +2164,8 @@ pub fn fail_root() -> simplicityhl::simplicity::Cmr {
 #[derive(Debug, Clone)]
 pub struct ProgramFacts {
     pub cmr: String,
-    /// Each witness node's type, in the order the encoding lists them: at
-    /// most [`MAX_TYPE_DEPTH`] levels deep, so dropping one recurses at most
-    /// that deep.
-    pub witness_types: Vec<Arc<Final>>,
+    /// Each witness node's type, in the order the encoding lists them.
+    pub witness_types: Vec<Structure>,
     /// The cost bound of the cost program, in milli weight units: what
     /// `max_cost_wu` is (rounded up to weight units).
     pub cost_milli: u64,
@@ -2102,180 +2175,9 @@ pub struct ProgramFacts {
     pub fail_at_zero_milli: u64,
 }
 
-const COST_CAP: u64 = 0xffff_ffff;
-const OVERHEAD_MILLI: u64 = 100;
-
-fn width_capped(t: &Final) -> u64 {
-    (t.bit_width() as u64).min(COST_CAP)
-}
-
-fn jet_cost(j: &dyn simplicityhl::simplicity::jet::Jet) -> Result<u64, String> {
-    let s = format!("{:?}", j.cost());
-    s.trim_start_matches("Cost(")
-        .trim_end_matches(')')
-        .parse()
-        .map_err(|_| "a jet's cost does not read".to_string())
-}
-
-/// A node's key in the maps of a walk: its address.
-fn key(n: &CommitNode) -> *const CommitNode {
-    n as *const CommitNode
-}
-
-fn got<T: Copy>(m: &HashMap<*const CommitNode, T>, n: &Arc<CommitNode>) -> Result<T, String> {
-    m.get(&key(n)).copied().ok_or_else(|| "a node's child was not seen before it".to_string())
-}
-
-/// The cost bound, in milli weight units, of a program whose types are final,
-/// as the library's analyseBounds computes it: from each node's combinator and
-/// its types' widths alone, so no value of any type is built. A `fail` and a
-/// hidden node cost nothing.
-fn bound_of(node: &CommitNode) -> Result<u64, String> {
-    let mut cost: HashMap<*const CommitNode, u64> = HashMap::new();
-    let mut last = 0;
-    for item in node.post_order_iter::<InternalSharing>() {
-        charge(1)?;
-        let n = item.node;
-        let arrow = n.arrow();
-        let c = match n.inner() {
-            Inner::Fail(_) | Inner::Disconnect(..) => 0,
-            Inner::Iden => OVERHEAD_MILLI.saturating_add(width_capped(&arrow.source)),
-            Inner::Unit => OVERHEAD_MILLI,
-            Inner::Witness(_) | Inner::Word(_) => OVERHEAD_MILLI.saturating_add(width_capped(&arrow.target)),
-            Inner::Jet(j) => OVERHEAD_MILLI.saturating_add(jet_cost(j.as_ref())?),
-            Inner::InjL(a) | Inner::InjR(a) | Inner::Take(a) | Inner::Drop(a) => OVERHEAD_MILLI.saturating_add(got(&cost, a)?),
-            Inner::AssertL(a, _) | Inner::AssertR(_, a) => OVERHEAD_MILLI.saturating_add(got(&cost, a)?),
-            Inner::Case(a, b) => OVERHEAD_MILLI.saturating_add(got(&cost, a)?.max(got(&cost, b)?)),
-            Inner::Pair(a, b) => OVERHEAD_MILLI.saturating_add(got(&cost, a)?).saturating_add(got(&cost, b)?),
-            Inner::Comp(a, b) => OVERHEAD_MILLI
-                .saturating_add(width_capped(&a.arrow().target))
-                .saturating_add(got(&cost, a)?)
-                .saturating_add(got(&cost, b)?),
-        };
-        last = c.min(COST_CAP);
-        cost.insert(key(n), last);
-    }
-    Ok(last)
-}
-
-/// Which nodes of a committed program cannot succeed: a `fail`; a `case`
-/// both of whose arms cannot; any other combinator with a child that cannot.
-/// Decided bottom-up, children before parents.
-fn cannot_succeed(node: &CommitNode) -> Result<HashMap<*const CommitNode, bool>, String> {
-    let mut marks: HashMap<*const CommitNode, bool> = HashMap::new();
-    for item in node.post_order_iter::<InternalSharing>() {
-        charge(1)?;
-        let n = item.node;
-        let cannot = match n.inner() {
-            Inner::Fail(_) => true,
-            Inner::Case(a, b) => got(&marks, a)? && got(&marks, b)?,
-            Inner::InjL(c) | Inner::InjR(c) | Inner::Take(c) | Inner::Drop(c) => got(&marks, c)?,
-            Inner::Comp(a, b) | Inner::Pair(a, b) => got(&marks, a)? || got(&marks, b)?,
-            // A committed hidden arm is a `fail`'s root: it cannot succeed,
-            // so its `case` can only by its visible arm, and it stays.
-            Inner::AssertL(a, _) | Inner::AssertR(_, a) => got(&marks, a)?,
-            _ => false,
-        };
-        marks.insert(key(n), cannot);
-    }
-    Ok(marks)
-}
-
-/// The bound of the cost program: the committed program in which every `case`
-/// with exactly one arm that cannot succeed has that arm replaced by a hidden
-/// node of its root, with the committed program's sharing, its types inferred
-/// again by the library. Its types are no deeper than the committed
-/// program's (an arm taken away only frees variables), and its nodes no
-/// deeper, so the library recurses no deeper than when it decoded it.
-///
-/// # Errors
-/// When the root cannot succeed: there is no cost program.
-pub(crate) fn cost_program_milli(node: &Arc<CommitNode>, inference: u64) -> Result<u64, String> {
-    let program = cost_program(node, inference)?;
-    bound_of(&program)
-}
-
 /// A program's root (hex), its cost bound, and for a committed program its
 /// cost program encoded with the hidden nodes it holds.
 pub type CostFacts = (String, u64, Option<(Vec<u8>, usize)>);
-
-/// The cost program of a committed program (see [`cost_program_milli`]).
-fn cost_program(node: &Arc<CommitNode>, inference: u64) -> Result<Arc<CommitNode>, String> {
-    use simplicityhl::simplicity::node::{
-        ConstructNode, CoreConstructible, JetConstructible, WitnessConstructible,
-    };
-    use simplicityhl::simplicity::types::Context;
-    let marks = cannot_succeed(node)?;
-    if got(&marks, node)? {
-        return Err(
-            "the program cannot succeed: its root cannot succeed, so it has no cost program".into(),
-        );
-    }
-    // A charge for the library's inference of the cost program, as many
-    // steps as this program's own inference took.
-    charge(inference)?;
-    budget::library(|| Context::with_context(|ctx| {
-        let mut built: HashMap<*const CommitNode, Arc<ConstructNode>> = HashMap::new();
-        let mut last = None;
-        for item in node.as_ref().post_order_iter::<InternalSharing>() {
-            charge(1)?;
-            let n = item.node;
-            if marks.get(&key(n)).copied().unwrap_or(true) {
-                continue;
-            }
-            let b = |c: &Arc<CommitNode>| -> Result<Arc<ConstructNode>, String> {
-                built.get(&key(c)).map(Arc::clone).ok_or_else(|| "a node's child was not built before it".to_string())
-            };
-            let cannot = |c: &Arc<CommitNode>| marks.get(&key(c)).copied().unwrap_or(true);
-            let e = |e: simplicityhl::simplicity::types::Error| e.to_string();
-            let new: Arc<ConstructNode> = match n.inner() {
-                Inner::Iden => Arc::<ConstructNode>::iden(&ctx),
-                Inner::Unit => Arc::<ConstructNode>::unit(&ctx),
-                Inner::InjL(c) => Arc::<ConstructNode>::injl(&b(c)?),
-                Inner::InjR(c) => Arc::<ConstructNode>::injr(&b(c)?),
-                Inner::Take(c) => Arc::<ConstructNode>::take(&b(c)?),
-                Inner::Drop(c) => Arc::<ConstructNode>::drop_(&b(c)?),
-                Inner::Comp(x, y) => Arc::<ConstructNode>::comp(&b(x)?, &b(y)?).map_err(e)?,
-                Inner::Pair(x, y) => Arc::<ConstructNode>::pair(&b(x)?, &b(y)?).map_err(e)?,
-                Inner::Case(x, y) => match (cannot(x), cannot(y)) {
-                    (false, false) => Arc::<ConstructNode>::case(&b(x)?, &b(y)?).map_err(e)?,
-                    (true, false) => Arc::<ConstructNode>::assertr(x.cmr(), &b(y)?).map_err(e)?,
-                    (false, true) => Arc::<ConstructNode>::assertl(&b(x)?, y.cmr()).map_err(e)?,
-                    (true, true) => return Err("a case of two arms that cannot succeed cannot".to_string()),
-                },
-                Inner::Witness(_) => Arc::<ConstructNode>::witness(&ctx, None),
-                Inner::Jet(j) => Arc::<ConstructNode>::jet(&ctx, j.as_ref()),
-                Inner::Word(w) => Arc::<ConstructNode>::const_word(&ctx, w.shallow_clone()),
-                Inner::AssertL(x, h) => Arc::<ConstructNode>::assertl(&b(x)?, *h).map_err(e)?,
-                Inner::AssertR(h, y) => Arc::<ConstructNode>::assertr(*h, &b(y)?).map_err(e)?,
-                Inner::Fail(_) | Inner::Disconnect(..) => {
-                    return Err("the program has a node the cost program cannot hold".to_string())
-                }
-            };
-            built.insert(key(n), Arc::clone(&new));
-            last = Some(new);
-        }
-        let root = last.ok_or("an empty program")?;
-        let program = root.finalize_types().map_err(|e| format!("the cost program does not type: {e}"))?;
-        count_library_vars(&ctx);
-        Ok::<_, String>(program)
-    }))
-}
-
-/// Adds the type variables a library inference context holds to the
-/// reading's measure of them: the index the context gives its next variable,
-/// as its `Debug` writes it (the library exposes no count). Not part of the
-/// bound: the tests compare it with the reading's own inference's count.
-fn count_library_vars(ctx: &simplicityhl::simplicity::types::Context<'_>) {
-    let next = format!("{:?}", ctx.alloc_free(String::new()));
-    let n = next
-        .rsplit("index: ")
-        .next()
-        .map(|t| t.chars().take_while(char::is_ascii_digit).collect::<String>())
-        .and_then(|t| t.parse::<u64>().ok())
-        .unwrap_or(u64::MAX);
-    budget::measure(|m| m.library_vars = m.library_vars.saturating_add(n));
-}
 
 /// A program's facts for the parity check against the node's own library
 /// (`parity/check_costs.py`): its root and cost bound, and, for a committed
@@ -2290,173 +2192,54 @@ pub fn cost_facts(program: &[u8], witness: Option<&[u8]>) -> Result<CostFacts, S
         let _term = budget::term(budget::Term::Program);
         match witness {
             Some(w) => {
-                let cost = read_pruned_cost(w, program)?;
-                let (pruned, _, _) = decode_any(program, true)?;
-                Ok((hex(pruned.cmr().as_ref()), cost, None))
+                let undecodable = |e: String| format!("the pruned program does not decode: {e}");
+                if w.len() > MAX_WITNESS_DATA {
+                    return Err(format!(
+                        "the spend's witness data is {} bytes, more than the limit of {MAX_WITNESS_DATA}",
+                        w.len()
+                    ));
+                }
+                let pruned = decode_any(program, true).map_err(undecodable)?;
+                let cost = scan3::bound_of(&pruned)?;
+                read_spend_witness(&pruned, w).map_err(undecodable)?;
+                charge(32)?;
+                Ok((hex(pruned.root_cmr().as_ref()), cost, None))
             }
             None => {
-                let (node, _, inference) = decode_any(program, false)?;
-                let cp = cost_program(&node, inference)?;
-                let hidden = cp
-                    .as_ref()
-                    .post_order_iter::<InternalSharing>()
-                    .filter(|i| matches!(i.node.inner(), Inner::AssertL(..) | Inner::AssertR(..)))
-                    .count();
-                Ok((hex(node.cmr().as_ref()), bound_of(&cp)?, Some((cp.to_vec_without_witness(), hidden))))
+                let decoded = decode_any(program, false)?;
+                let (cost, cp, hidden) = scan3::cost_program_encoded(&decoded)?;
+                charge(32)?;
+                Ok((hex(decoded.root_cmr().as_ref()), cost, Some((cp, hidden))))
             }
         }
     })
 }
 
-/// A decoded program: the library's node, its witness nodes' types in
-/// encoding order, and the steps its own inference took (what the library's
-/// inference of it repeats).
-type Decoded = (Arc<CommitNode>, Vec<Arc<Final>>, u64);
-
 /// Decodes a committed program, or a spend's pruned program (`spend`), without
-/// witness data. The program's own scan and inference come first
-/// ([`crate::scan3`]): its size, its encoding, its node depth, its types, their
-/// depth and its witness nodes' widths are all checked before the library
-/// sees it, so the library's recursion is at most [`MAX_NODE_DEPTH`] node
-/// levels and [`MAX_TYPE_DEPTH`] type levels deep.
-fn decode_any(bytes: &[u8], spend: bool) -> Result<Decoded, String> {
-    let _term = budget::term(budget::Term::Program);
-    let nodes = scan3::scan(bytes, !spend)?;
-    let inferred = scan3::infer(&nodes)?;
-    // A charge for the library's decoding, as many steps as this scan and
-    // inference took; its own work is outside the bound.
-    charge_len(nodes.len())?;
-    charge(inferred.steps)?;
-    // A committed program is decoded with the library's sharing check; a
-    // spend's pruned program by the library's redeem decoder's steps (its
-    // types finalized as encoded), its sharing checked below, without and
-    // then with its witness values.
-    // The library's own decoder of a committed program (`CommitNode::decode`)
-    // is these steps and the sharing check below, in a context of its own;
-    // in ours, its type variables are counted.
-    let node = budget::library(|| simplicityhl::simplicity::types::Context::with_context(|ctx| {
-        let node = simplicityhl::simplicity::node::ConstructNode::decode::<_, Elements>(&ctx, BitIter::from(bytes))
-            .map_err(|e| e.to_string())?
-            .finalize_types()
-            .map_err(|e| e.to_string())?;
-        count_library_vars(&ctx);
-        Ok::<_, String>(node)
-    }))
-    .map_err(|e| format!("the program does not decode: {e}"))?;
-    if !spend
-        && !budget::library(|| {
-            node.as_ref()
-                .is_shared_as::<simplicityhl::simplicity::dag::MaxSharing<simplicityhl::simplicity::node::Commit>>()
-        })
-    {
-        return Err("the program does not decode: its sharing is not maximal".to_string());
-    }
-    let mut witness_types = Vec::new();
-    for item in node.as_ref().post_order_iter::<InternalSharing>() {
-        charge(1)?;
-        if let Inner::Witness(..) = item.node.inner() {
-            witness_types.push(Arc::clone(&item.node.arrow().target));
-        }
-    }
-    if spend {
-        check_sharing(&node, None)?;
-    }
-    Ok((node, witness_types, inferred.steps))
+/// witness data, using the reader's own bounded scan, canonical-order check,
+/// type inference, Merkle roots, witness bit-width checks and sharing check.
+fn decode_any(bytes: &[u8], spend: bool) -> Result<scan3::DecodedProgram, String> {
+    scan3::decode_with_bounds(
+        bytes,
+        !spend,
+        !spend,
+        spend,
+        &scan3::ForeignProgramBounds::DEFAULT,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Reads each witness node's value of a spend's pruned program from its
-/// witness data, in the order the encoding lists the nodes, as the library
-/// reads them but without building a value (typeSkip), and checks the
-/// program's sharing with those values. Returns each witness node's bits, by
-/// node.
+/// witness data, in the order the encoding lists the nodes, without building
+/// a value (typeSkip), and checks the program's sharing with those values.
+/// Returns each witness node's bits, indexed by node position.
 fn read_spend_witness(
-    pruned: &Arc<CommitNode>,
+    pruned: &scan3::DecodedProgram,
     witness: &[u8],
-) -> Result<HashMap<*const CommitNode, Vec<bool>>, String> {
-    let _term = budget::term(budget::Term::Witness);
-    budget::measure(|m| m.witness_bits = m.witness_bits.saturating_add((witness.len() as u64).saturating_mul(8)));
-    let mut bits = BitIter::from(witness);
-    let mut memo = BTreeMap::new();
-    let mut values: HashMap<*const CommitNode, Vec<bool>> = HashMap::new();
-    for item in pruned.as_ref().post_order_iter::<InternalSharing>() {
-        charge(1)?;
-        budget::measure(|m| m.witness_items = m.witness_items.saturating_add(1));
-        if let Inner::Witness(..) = item.node.inner() {
-            let v = read_value_bits(&item.node.arrow().target, &mut bits, &mut memo)?;
-            values.insert(key(item.node), v);
-        }
-    }
-    // The witness data ends with the last value, padded to a whole byte with zeros.
-    let rest: Vec<bool> = bits.take(8).collect();
-    if rest.len() >= 8 {
-        return Err("the witness data has bytes left over".into());
-    }
-    if rest.iter().any(|b| *b) {
-        return Err("the witness data ends in padding that is not zero".into());
-    }
-    check_sharing(pruned, Some(&values))?;
-    Ok(values)
-}
-
-/// Refuses a pruned program in which two nodes are one expression: the same
-/// combinator, jet, word or hidden root, children alike, the same types, and,
-/// once the witness values are known (`values`), for a witness node the same
-/// value. Without values, a witness node and the nodes above it are never
-/// alike another. Each witness value is copied into its key once, charged by
-/// its bits.
-fn check_sharing(
-    pruned: &Arc<CommitNode>,
-    values: Option<&HashMap<*const CommitNode, Vec<bool>>>,
-) -> Result<(), String> {
-    let _term = budget::term(if values.is_some() { budget::Term::Witness } else { budget::Term::Program });
-    type Class = (&'static str, Vec<usize>, Vec<u8>, [u8; 32], [u8; 32]);
-    // Ordered, not hashed: the keys hold the spend's bits, and a hash that
-    // is not keyed (as in wasm) lets chosen inputs collide.
-    let mut classes: BTreeMap<Class, usize> = BTreeMap::new();
-    let mut ids: Vec<usize> = Vec::new();
-    let mut above: Vec<bool> = Vec::new();
-    for item in pruned.as_ref().post_order_iter::<InternalSharing>() {
-        charge(1)?;
-        let n = item.node;
-        let children: Vec<usize> = [item.left_index, item.right_index].into_iter().flatten().collect();
-        let aw = matches!(n.inner(), Inner::Witness(..)) || children.iter().any(|c| above.get(*c).copied().unwrap_or(false));
-        above.push(aw);
-        if aw && values.is_none() {
-            ids.push(usize::MAX.saturating_sub(ids.len()));
-            continue;
-        }
-        let mut kids = Vec::with_capacity(children.len());
-        for c in &children {
-            kids.push(*ids.get(*c).ok_or("a node's child was not seen before it")?);
-        }
-        let payload: Vec<u8> = match n.inner() {
-            Inner::Witness(..) => {
-                let v = values
-                    .and_then(|m| m.get(&key(n)))
-                    .ok_or("a witness node has no value")?;
-                charge_len(v.len())?;
-                v.iter().map(|b| u8::from(*b)).collect()
-            }
-            Inner::Jet(..) | Inner::Word(..) | Inner::Fail(..) | Inner::AssertL(..) | Inner::AssertR(..) => {
-                n.cmr().as_ref().to_vec()
-            }
-            _ => Vec::new(),
-        };
-        let class = (
-            inner_name(n.inner()),
-            kids,
-            payload,
-            n.arrow().source.tmr().to_byte_array(),
-            n.arrow().target.tmr().to_byte_array(),
-        );
-        if classes.contains_key(&class) {
-            return Err("the program's sharing is not maximal".into());
-        }
-        let id = classes.len();
-        classes.insert(class, id);
-        ids.push(id);
-    }
-    Ok(())
+) -> Result<Vec<Option<Vec<bool>>>, String> {
+    scan3::read_witness_and_check_sharing(pruned, witness, budget::ALLOWANCE)
+        .map(|(values, _)| values)
+        .map_err(|e| e.to_string())
 }
 
 /// Decodes a program and reads its root, its witness nodes' types and its
@@ -2467,12 +2250,13 @@ fn check_sharing(
 pub fn read_program(bytes: &[u8]) -> Result<ProgramFacts, String> {
     budget::reading(|| {
         let _term = budget::term(budget::Term::Program);
-        let (node, witness_types, inference) = decode_any(bytes, false)?;
-        let cost_milli = cost_program_milli(&node, inference)?;
-        let fail_at_zero_milli = bound_of(&node)?;
+        let decoded = decode_any(bytes, false)?;
+        let cost_milli = scan3::cost_program_milli(&decoded)?;
+        let fail_at_zero_milli = scan3::bound_of(&decoded)?;
+        let witness_types = decoded.witness_types();
         charge(32)?;
         Ok(ProgramFacts {
-            cmr: hex(node.cmr().as_ref()),
+            cmr: hex(decoded.root_cmr().as_ref()),
             witness_types,
             cost_milli,
             fail_at_zero_milli,
@@ -2488,12 +2272,13 @@ pub fn milli_to_wu(milli: u64) -> u64 {
 
 fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
     // Decode (refusing a node chain or a type too deep or a witness node too
-    // wide, before the library sees it), count the written leaves of the
-    // witness nodes in all, compare the types, and only then cost the program.
+    // wide), count the written leaves of the witness nodes in all, compare
+    // the types, and only then cost the program.
     let _term = budget::term(budget::Term::Program);
-    let (node, witness_types, inference) = decode_any(&leaf.program, false)?;
+    let decoded = decode_any(&leaf.program, false)?;
+    let witness_types = decoded.witness_types();
     charge(32)?;
-    let cmr = hex(node.cmr().as_ref());
+    let cmr = hex(decoded.root_cmr().as_ref());
     if cmr != leaf.cmr {
         return Err(format!(
             "cmr is {}, the program's commitment root is {cmr}",
@@ -2530,15 +2315,15 @@ fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
             ));
         }
     }
-    let mut structures: BTreeMap<&str, Arc<Final>> = BTreeMap::new();
+    let mut structures: BTreeMap<&str, Structure> = BTreeMap::new();
     for (i, (n, ty)) in leaf.witness_nodes.iter().zip(&witness_types).enumerate() {
         charge(1)?;
         let want = match structures.get(n.as_str()) {
-            Some(s) => Arc::clone(s),
+            Some(s) => s.clone(),
             None => {
                 let t = written.get(n.as_str()).map(|x| &x.0).ok_or("a name's type was not read")?;
                 let s = structure_(t)?;
-                structures.insert(n.as_str(), Arc::clone(&s));
+                structures.insert(n.as_str(), s.clone());
                 s
             }
         };
@@ -2561,7 +2346,7 @@ fn check_program(leaf: &SimplicityLeaf3) -> Result<(), String> {
             ));
         }
     }
-    let cost_milli = cost_program_milli(&node, inference)?;
+    let cost_milli = scan3::cost_program_milli(&decoded)?;
     let wu = milli_to_wu(cost_milli);
     if wu != leaf.max_cost_wu {
         return Err(format!(
@@ -3008,6 +2793,20 @@ pub fn walk(leaf: &SimplicityLeaf3, witness: &[u8], program: &[u8]) -> Result<Re
     })
 }
 
+enum CaseArms {
+    Both(usize, usize),
+    AssertL(usize, simplicityhl::simplicity::Cmr),
+    AssertR(simplicityhl::simplicity::Cmr, usize),
+}
+
+fn case_arms(p: &scan3::DecodedProgram, l: usize, r: usize) -> CaseArms {
+    match (p.nodes.get(l), p.nodes.get(r)) {
+        (Some(scan3::Scanned::Hidden(h)), _) => CaseArms::AssertR(*h, r),
+        (_, Some(scan3::Scanned::Hidden(h))) => CaseArms::AssertL(l, *h),
+        _ => CaseArms::Both(l, r),
+    }
+}
+
 /// Cheap checks first: the pruned program is decoded without its witness
 /// data, its root compared with the leaf's, its positions walked against the
 /// template's, each reached witness node's type checked against the written
@@ -3020,106 +2819,135 @@ fn walk_(
     program: &[u8],
     stack: Option<[&[u8]; 4]>,
 ) -> Result<Reading, String> {
+    use scan3::Scanned;
+    use simplicityhl::simplicity::Cmr;
+
     let program_term = budget::term(budget::Term::Program);
-    let (template, _, _) = decode_any(&leaf.program, false)
+    let template = decode_any(&leaf.program, false)
         .map_err(|e| format!("the template's program does not decode: {e}"))?;
-    let (pruned, _, _) = decode_any(program, true).map_err(|e| format!("the pruned program does not decode: {e}"))?;
+    let pruned = decode_any(program, true)
+        .map_err(|e| format!("the pruned program does not decode: {e}"))?;
     charge(64)?;
-    if hex(pruned.cmr().as_ref()) != leaf.cmr {
+    if hex(pruned.root_cmr().as_ref()) != leaf.cmr {
         return Err(format!(
             "the pruned program's root is {}, not the leaf's cmr {}",
-            hex(pruned.cmr().as_ref()),
+            hex(pruned.root_cmr().as_ref()),
             leaf.cmr
         ));
     }
-    // The template's witness nodes, by pointer, in encoding order.
-    let mut index: HashMap<*const CommitNode, usize> = HashMap::new();
-    for item in template.as_ref().post_order_iter::<InternalSharing>() {
+    // The template's witness nodes, by node index, in encoding order.
+    let mut witness_ordinal: Vec<Option<usize>> = vec![None; template.nodes.len()];
+    for (k, &idx) in template.witness_indices.iter().enumerate() {
         charge(1)?;
-        if let Inner::Witness(..) = item.node.inner() {
-            let k = index.len();
-            index.insert(key(item.node), k);
+        if let Some(slot) = witness_ordinal.get_mut(idx) {
+            *slot = Some(k);
         }
     }
-    let mut reached: Vec<(usize, &CommitNode)> = Vec::new();
+    let (Some(t_root), Some(p_root)) = (
+        template.nodes.len().checked_sub(1),
+        pruned.nodes.len().checked_sub(1),
+    ) else {
+        return Err("an empty program".into());
+    };
+    let mut reached: Vec<(usize, usize)> = Vec::new();
     let mut done: BTreeSet<(usize, usize)> = BTreeSet::new();
     // The walk goes down only where the template has a witness node below: a
     // committed program refers once to each such node, so each has one
     // position and one node of the spend, and the pairs are at most the
     // template's nodes. Below no witness there is nothing to read, and the
     // equal roots already make the two alike.
-    let mut above: BTreeSet<usize> = BTreeSet::new();
-    let mut seen_above: Vec<bool> = Vec::new();
-    for item in template.as_ref().post_order_iter::<InternalSharing>() {
+    let mut stack_pairs: Vec<(usize, usize)> = vec![(t_root, p_root)];
+    while let Some((ti, pi)) = stack_pairs.pop() {
         charge(1)?;
-        let aw = matches!(item.node.inner(), Inner::Witness(..))
-            || [item.left_index, item.right_index]
-                .into_iter()
-                .flatten()
-                .any(|c| seen_above.get(c).copied().unwrap_or(false));
-        seen_above.push(aw);
-        if aw {
-            above.insert(item.node as *const CommitNode as usize);
-        }
-    }
-    let mut stack_pairs: Vec<(&CommitNode, &CommitNode)> = vec![(template.as_ref(), pruned.as_ref())];
-    while let Some((t, p)) = stack_pairs.pop() {
-        charge(1)?;
-        let (tk, pk) = (t as *const _ as usize, p as *const _ as usize);
-        if !above.contains(&tk) || !done.insert((tk, pk)) {
+        if !template.above_witness.get(ti).copied().unwrap_or(false) || !done.insert((ti, pi)) {
             continue;
         }
+        let (Some(t), Some(p)) = (template.nodes.get(ti), pruned.nodes.get(pi)) else {
+            return Err("a node index is out of range".into());
+        };
         let mismatch = || {
             format!(
                 "the pruned program differs from the template's at a position ({} where the template has {})",
-                inner_name(p.inner()),
-                inner_name(t.inner())
+                p.name(),
+                t.name()
             )
         };
-        match (t.inner(), p.inner()) {
-            (Inner::Iden, Inner::Iden) | (Inner::Unit, Inner::Unit) => {}
-            (Inner::Fail(a), Inner::Fail(b)) if a == b => {}
-            (Inner::Jet(a), Inner::Jet(b)) if a.cmr() == b.cmr() => {}
-            (Inner::Word(a), Inner::Word(b)) => {
+        match (t, p) {
+            (Scanned::Iden, Scanned::Iden) | (Scanned::Unit, Scanned::Unit) => {}
+            (Scanned::Fail(a), Scanned::Fail(b)) if a == b => {}
+            (Scanned::Jet(a), Scanned::Jet(b)) if Cmr::jet(a) == Cmr::jet(b) => {}
+            (Scanned::Word(a), Scanned::Word(b)) => {
                 // Two words compare bit by bit: charged by their width.
-                charge_len(a.len())?;
+                charge_len(a.len_bits())?;
                 if a != b {
                     return Err(mismatch());
                 }
             }
-            (Inner::InjL(a), Inner::InjL(b))
-            | (Inner::InjR(a), Inner::InjR(b))
-            | (Inner::Take(a), Inner::Take(b))
-            | (Inner::Drop(a), Inner::Drop(b)) => stack_pairs.push((a, b)),
-            (Inner::Comp(a, b), Inner::Comp(c, d))
-            | (Inner::Case(a, b), Inner::Case(c, d))
-            | (Inner::Pair(a, b), Inner::Pair(c, d)) => {
-                stack_pairs.push((a, c));
-                stack_pairs.push((b, d));
+            (Scanned::InjL(a), Scanned::InjL(b))
+            | (Scanned::InjR(a), Scanned::InjR(b))
+            | (Scanned::Take(a), Scanned::Take(b))
+            | (Scanned::Drop(a), Scanned::Drop(b)) => stack_pairs.push((*a, *b)),
+            (Scanned::Comp(a, b), Scanned::Comp(c, d))
+            | (Scanned::Pair(a, b), Scanned::Pair(c, d)) => {
+                stack_pairs.push((*a, *c));
+                stack_pairs.push((*b, *d));
             }
-            (Inner::Case(a, b), Inner::AssertL(c, h)) => {
-                if b.cmr() != *h {
-                    return Err(format!("{} (hidden {} where the template's branch is {})", mismatch(), h, b.cmr()));
+            (Scanned::Case(tl, tr), Scanned::Case(pl, pr)) => {
+                match (case_arms(&template, *tl, *tr), case_arms(&pruned, *pl, *pr)) {
+                    (CaseArms::Both(a, b), CaseArms::Both(c, d)) => {
+                        stack_pairs.push((a, c));
+                        stack_pairs.push((b, d));
+                    }
+                    (CaseArms::Both(a, b), CaseArms::AssertL(c, h)) => {
+                        let b_cmr = template
+                            .cmrs
+                            .get(b)
+                            .copied()
+                            .ok_or("a node's child was not seen before it")?;
+                        if b_cmr != h {
+                            return Err(format!(
+                                "{} (hidden {h} where the template's branch is {b_cmr})",
+                                mismatch()
+                            ));
+                        }
+                        stack_pairs.push((a, c));
+                    }
+                    (CaseArms::Both(a, b), CaseArms::AssertR(h, d)) => {
+                        let a_cmr = template
+                            .cmrs
+                            .get(a)
+                            .copied()
+                            .ok_or("a node's child was not seen before it")?;
+                        if a_cmr != h {
+                            return Err(format!(
+                                "{} (hidden {h} where the template's branch is {a_cmr})",
+                                mismatch()
+                            ));
+                        }
+                        stack_pairs.push((b, d));
+                    }
+                    (CaseArms::AssertL(a, h), CaseArms::AssertL(c, g)) if h == g => {
+                        stack_pairs.push((a, c));
+                    }
+                    (CaseArms::AssertR(h, b), CaseArms::AssertR(g, d)) if h == g => {
+                        stack_pairs.push((b, d));
+                    }
+                    _ => return Err(mismatch()),
                 }
-                stack_pairs.push((a, c));
             }
-            (Inner::Case(a, b), Inner::AssertR(h, d)) => {
-                if a.cmr() != *h {
-                    return Err(format!("{} (hidden {} where the template's branch is {})", mismatch(), h, a.cmr()));
-                }
-                stack_pairs.push((b, d));
-            }
-            (Inner::AssertL(a, h), Inner::AssertL(c, g)) if h == g => stack_pairs.push((a, c)),
-            (Inner::AssertR(h, b), Inner::AssertR(g, d)) if h == g => stack_pairs.push((b, d)),
-            (Inner::Witness(..), Inner::Witness(..)) => {
-                let k = index.get(&key(t)).copied().ok_or("a witness node of the template was not indexed")?;
-                reached.push((k, p));
+            (Scanned::Witness, Scanned::Witness) => {
+                let k = witness_ordinal
+                    .get(ti)
+                    .copied()
+                    .flatten()
+                    .ok_or("a witness node of the template was not indexed")?;
+                reached.push((k, pi));
             }
             _ => return Err(mismatch()),
         }
     }
     charge_len(reached.len())?;
-    reached.sort_by_key(|(k, p)| (*k, *p as *const CommitNode as usize));
+    reached.sort_by_key(|(k, pi)| (*k, *pi));
     // The types, before any value: the walk's own reading.
     drop(program_term);
     let _term = budget::term(budget::Term::Walk);
@@ -3141,15 +2969,15 @@ fn walk_(
     // One reader for the walk: its structures are by written type, its
     // skipped parts by type root, each made once.
     let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
-    for (k, p) in &reached {
+    for (k, pi) in &reached {
         let name = leaf.witness_nodes.get(*k).map(String::as_str).ok_or("a witness node has no name")?;
         let ty = written.get(name).ok_or("a witness's type was not read")?;
         let leaves = leaf_count(ty)?;
         budget::measure(|m| m.walk_items = m.walk_items.saturating_add(leaves.saturating_add(1)));
         let declared_structure = reader.structure(ty)?;
-        let spend = &p.arrow().target;
-        if !narrows(spend, &declared_structure)? {
-            let brief = structure_brief(spend)?;
+        let spend = pruned.target_structure(*pi);
+        if !narrows(&spend, &declared_structure)? {
+            let brief = structure_brief(&spend)?;
             let wty = declared.get(name).and_then(|w| w.ty.as_deref()).unwrap_or("");
             return Err(format!(
                 "witness {name} is of type {brief} in the spend, which does not narrow the structure of {wty}"
@@ -3160,9 +2988,9 @@ fn walk_(
     // name reads its node: the bits read, from the types' widths, before any
     // value is.
     let mut read_bits: u64 = 0;
-    for (_, p) in &reached {
+    for (_, pi) in &reached {
         charge(1)?;
-        read_bits = read_bits.saturating_add(p.arrow().target.bit_width() as u64);
+        read_bits = read_bits.saturating_add(pruned.target_structure(*pi).bit_width());
     }
     budget::measure(|m| m.walk_bits = m.walk_bits.saturating_add(read_bits));
     if read_bits > MAX_WALK_BITS {
@@ -3173,7 +3001,7 @@ fn walk_(
     if let Some(items) = stack {
         let cost = {
             let _term = budget::term(budget::Term::Program);
-            bound_of(&pruned)?
+            scan3::bound_of(&pruned)?
         };
         let sizes = items.map(<[u8]>::len);
         annex_len(&sizes, milli_to_wu(cost)).map_err(|_| {
@@ -3183,15 +3011,20 @@ fn walk_(
             )
         })?;
     }
-    let values = read_spend_witness(&pruned, witness).map_err(|e| format!("the pruned program does not decode: {e}"))?;
+    let values = read_spend_witness(&pruned, witness)
+        .map_err(|e| format!("the pruned program does not decode: {e}"))?;
     let mut out: BTreeMap<String, Value> = BTreeMap::new();
-    for (k, p) in &reached {
+    for (k, pi) in &reached {
         charge(1)?;
         let name = leaf.witness_nodes.get(*k).map(String::as_str).ok_or("a witness node has no name")?;
-        let bits = values.get(&key(p)).ok_or("a reached witness node has no value")?;
+        let bits = values
+            .get(*pi)
+            .and_then(Option::as_ref)
+            .ok_or("a reached witness node has no value")?;
         let ty = written.get(name).ok_or("a witness's type was not read")?;
+        let spend = pruned.target_structure(*pi);
         let mut at = 0;
-        let value = reader.read(ty, &p.arrow().target, bits, &mut at)?;
+        let value = reader.read(ty, &spend, bits, &mut at)?;
         if at != bits.len() {
             return Err(format!("witness {name}'s value is not of its type's width"));
         }
@@ -3203,25 +3036,6 @@ fn walk_(
         out.insert(name.to_string(), merged);
     }
     Ok(out)
-}
-
-fn inner_name<C, X, W>(i: &Inner<C, X, W>) -> &'static str {
-    match i {
-        Inner::Iden => "iden",
-        Inner::Unit => "unit",
-        Inner::InjL(_) => "injl",
-        Inner::InjR(_) => "injr",
-        Inner::Take(_) => "take",
-        Inner::Drop(_) => "drop",
-        Inner::Comp(..) => "comp",
-        Inner::Case(..) | Inner::AssertL(..) | Inner::AssertR(..) => "case",
-        Inner::Pair(..) => "pair",
-        Inner::Disconnect(..) => "disconnect",
-        Inner::Witness(_) => "witness",
-        Inner::Fail(_) => "fail",
-        Inner::Jet(_) => "jet",
-        Inner::Word(_) => "word",
-    }
 }
 
 /// The path a spend took: the one of the leaf's paths whose `select` matches
@@ -3380,24 +3194,23 @@ fn charge_value(v: &Value) -> Result<(), String> {
 ///
 /// # Errors
 /// A refusal by the allowance.
-pub fn narrows(s: &Final, t: &Final) -> Result<bool, String> {
+pub fn narrows(s: &Structure, t: &Structure) -> Result<bool, String> {
     crate::budget::utility(|| {
         // Each pair of parts is looked at once: the types are shared, and walking
         // them as trees could take time exponential in their size.
         // Ordered, as every set keyed by a type's root is: an unkeyed hash
         // could be made to collide.
         let mut seen = BTreeSet::new();
-        let mut stack = vec![(s, t)];
+        let mut stack = vec![(s.clone(), t.clone())];
         while let Some((a, b)) = stack.pop() {
             charge(1)?;
             if a.tmr() == b.tmr() || a.is_unit() || b.is_unit() || !seen.insert((a.tmr(), b.tmr())) {
                 continue;
             }
-            let parts = match (a.as_sum(), b.as_sum(), a.as_product(), b.as_product()) {
+            let ((aa, ab), (ba, bb)) = match (a.as_sum(), b.as_sum(), a.as_product(), b.as_product()) {
                 (Some(x), Some(y), _, _) | (_, _, Some(x), Some(y)) => (x, y),
                 _ => return Ok(false),
             };
-            let ((aa, ab), (ba, bb)) = parts;
             stack.push((ab, bb));
             stack.push((aa, ba));
         }
@@ -3405,96 +3218,30 @@ pub fn narrows(s: &Final, t: &Final) -> Result<bool, String> {
     })
 }
 
-/// The part a value of type `f` is read as, as the library's typeSkip has
-/// it: `None` for a type of no width, a product with a side of no width read
-/// as its other side, any other type itself. Computed for every part of `f`
-/// without recursion, each once (memo by type root).
-fn type_skip(f: &Arc<Final>, memo: &mut BTreeMap<[u8; 32], Option<Arc<Final>>>) -> Result<Option<Arc<Final>>, String> {
-    let k = |x: &Final| -> [u8; 32] { x.tmr().to_byte_array() };
-    let mut stack: Vec<(Arc<Final>, bool)> = vec![(Arc::clone(f), false)];
-    while let Some((x, ready)) = stack.pop() {
-        charge(1)?;
-        let kx = k(&x);
-        if memo.contains_key(&kx) {
-            continue;
-        }
-        let out = if x.bit_width() == 0 {
-            Some(None)
-        } else if let Some((a, b)) = x.as_product() {
-            let a = Arc::clone(a);
-            let b = Arc::clone(b);
-            if a.bit_width() == 0 || b.bit_width() == 0 {
-                let other = if a.bit_width() == 0 { b } else { a };
-                match memo.get(&k(&other)) {
-                    Some(v) => Some(v.clone()),
-                    None if ready => return Err("a type's part was not skipped before it".into()),
-                    None => {
-                        stack.push((x, true));
-                        stack.push((other, false));
-                        None
-                    }
-                }
-            } else {
-                Some(Some(Arc::clone(&x)))
-            }
-        } else {
-            Some(Some(Arc::clone(&x)))
-        };
-        if let Some(v) = out {
-            memo.insert(kx, v);
-        }
-    }
-    memo.get(&k(f)).cloned().ok_or_else(|| "a type was not skipped".to_string())
-}
-
 /// Skips a value of the spend's type `s`, as the decoder reads one: a part
 /// of no width is never visited, and a product with a side of no width is
 /// passed as its other side, so every node visited reads a bit or splits into
 /// two parts that both hold bits.
 fn skip(
-    s: &Arc<Final>,
+    s: &Structure,
     bits: &[bool],
     at: &mut usize,
-    memo: &mut BTreeMap<[u8; 32], Option<Arc<Final>>>,
+    memo: &mut BTreeMap<[u8; 32], Option<Structure>>,
 ) -> Result<(), String> {
-    let mut stack = vec![Arc::clone(s)];
+    let mut stack = vec![s.clone()];
     while let Some(x) = stack.pop() {
         charge(1)?;
-        let Some(x) = type_skip(&x, memo)? else { continue };
+        let Some(x) = scan3::type_skip(&x, memo)? else { continue };
         if let Some((a, b)) = x.as_sum() {
             let bit = *bits.get(*at).ok_or("the bits run out")?;
             *at = at.saturating_add(1);
-            stack.push(Arc::clone(if bit { b } else { a }));
+            stack.push(if bit { b } else { a });
         } else if let Some((a, b)) = x.as_product() {
-            stack.push(Arc::clone(b));
-            stack.push(Arc::clone(a));
+            stack.push(b);
+            stack.push(a);
         }
     }
     Ok(())
-}
-
-/// A value's bits read from witness data, as the library reads them
-/// (typeSkip), without recursion.
-fn read_value_bits(
-    t: &Arc<Final>,
-    bits: &mut impl Iterator<Item = bool>,
-    memo: &mut BTreeMap<[u8; 32], Option<Arc<Final>>>,
-) -> Result<Vec<bool>, String> {
-    let mut out = Vec::new();
-    let mut stack = vec![Arc::clone(t)];
-    while let Some(x) = stack.pop() {
-        charge(1)?;
-        let Some(x) = type_skip(&x, memo)? else { continue };
-        if let Some((a, b)) = x.as_sum() {
-            let bit = bits.next().ok_or("the bits end early")?;
-            out.push(bit);
-            stack.push(Arc::clone(if bit { b } else { a }));
-        } else if let Some((a, b)) = x.as_product() {
-            stack.push(Arc::clone(b));
-            stack.push(Arc::clone(a));
-        }
-    }
-    Ok(out)
 }
 
 /// Reads a witness value of declared type `t` from bits of the spend's type
@@ -3504,7 +3251,7 @@ fn read_value_bits(
 ///
 /// # Errors
 /// When the bits run out, or `s` does not have the shape `t` asks.
-pub fn read_under(t: &Ty, s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<Value, String> {
+pub fn read_under(t: &Ty, s: &Structure, bits: &[bool], at: &mut usize) -> Result<Value, String> {
     budget::reading(|| {
         let mut i = *at;
         let mut reader = Reader { memo: HashMap::new(), skips: BTreeMap::new() };
@@ -3526,16 +3273,16 @@ static UNIT_TY: Ty = Ty::Tuple(Vec::new());
 /// is given lives in the written type (an array's elements are its one
 /// element node) or is [`UNIT_TY`].
 struct Reader {
-    memo: HashMap<*const Ty, Arc<Final>>,
+    memo: HashMap<*const Ty, Structure>,
     /// The parts values are read as (typeSkip), shared by every skip of the walk.
-    skips: BTreeMap<[u8; 32], Option<Arc<Final>>>,
+    skips: BTreeMap<[u8; 32], Option<Structure>>,
 }
 
 impl Reader {
-    fn structure(&mut self, t: &Ty) -> Result<Arc<Final>, String> {
+    fn structure(&mut self, t: &Ty) -> Result<Structure, String> {
         let k = t as *const Ty;
         if let Some(f) = self.memo.get(&k) {
-            return Ok(Arc::clone(f));
+            return Ok(f.clone());
         }
         charge(1)?;
         let _level = if is_container(t) { Some(Deeper::written()?) } else { None };
@@ -3547,19 +3294,19 @@ impl Reader {
                 }
                 fold_structures(&parts)?
             }
-            Ty::Either(a, b) => Final::sum(self.structure(a)?, self.structure(b)?),
-            Ty::Option(a) => Final::sum(Final::unit(), self.structure(a)?),
+            Ty::Either(a, b) => Structure::sum(&self.structure(a)?, &self.structure(b)?),
+            Ty::Option(a) => Structure::sum(&Structure::unit(), &self.structure(a)?),
             Ty::Array(a, n) => {
                 let one = self.structure(a)?;
-                fold_same(&one, *n, &mut BTreeMap::new())?
+                fold_same(&one, *n)?
             }
             _ => structure_(t)?,
         };
-        self.memo.insert(k, Arc::clone(&f));
+        self.memo.insert(k, f.clone());
         Ok(f)
     }
 
-    fn read(&mut self, t: &Ty, s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<Value, String> {
+    fn read(&mut self, t: &Ty, s: &Structure, bits: &[bool], at: &mut usize) -> Result<Value, String> {
         // The structure first (a memo hit once the reading's first call has
         // built it), so the two walks do not both count this level.
         let ts = self.structure(t)?;
@@ -3576,7 +3323,7 @@ impl Reader {
         match t {
             Ty::Word(_) | Ty::Pubkey | Ty::Signature => {
                 if s.tmr() == ts.tmr() {
-                    let width = s.bit_width();
+                    let width = usize::try_from(s.bit_width()).map_err(|_| "the bits run out".to_string())?;
                     let part = take_bits(bits, at, width)?;
                     let mut i = 0;
                     bits_value_(t, part, &mut i)
@@ -3610,7 +3357,7 @@ impl Reader {
         &mut self,
         a: &Ty,
         b: &Ty,
-        s: &Arc<Final>,
+        s: &Structure,
         bits: &[bool],
         at: &mut usize,
     ) -> Result<(bool, Value), String> {
@@ -3619,11 +3366,11 @@ impl Reader {
             .ok_or("the spend's type does not have the shape of the declared sum")?;
         let bit = *bits.get(*at).ok_or("the bits run out")?;
         *at = at.saturating_add(1);
-        let v = if bit { self.read(b, sb, bits, at)? } else { self.read(a, sa, bits, at)? };
+        let v = if bit { self.read(b, &sb, bits, at)? } else { self.read(a, &sa, bits, at)? };
         Ok((bit, v))
     }
 
-    fn fold(&mut self, items: &[&Ty], s: &Arc<Final>, bits: &[bool], at: &mut usize) -> Result<Vec<Value>, String> {
+    fn fold(&mut self, items: &[&Ty], s: &Structure, bits: &[bool], at: &mut usize) -> Result<Vec<Value>, String> {
         charge(1)?;
         if let [one] = items {
             return Ok(vec![self.read(one, s, bits, at)?]);
@@ -3639,8 +3386,8 @@ impl Reader {
         let (sa, sb) = s
             .as_product()
             .ok_or("the spend's type does not have the shape of the declared tuple")?;
-        let mut out = self.fold(a, sa, bits, at)?;
-        out.extend(self.fold(b, sb, bits, at)?);
+        let mut out = self.fold(a, &sa, bits, at)?;
+        out.extend(self.fold(b, &sb, bits, at)?);
         Ok(out)
     }
 }
@@ -3668,10 +3415,10 @@ pub fn read_pruned_cost(witness: &[u8], program: &[u8]) -> Result<u64, String> {
                 witness.len()
             ));
         }
-        let (pruned, _, _) = decode_any(program, true).map_err(undecodable)?;
+        let pruned = decode_any(program, true).map_err(undecodable)?;
         let cost = {
             let _term = budget::term(budget::Term::Program);
-            bound_of(&pruned)?
+            scan3::bound_of(&pruned)?
         };
         read_spend_witness(&pruned, witness).map_err(undecodable)?;
         Ok(cost)

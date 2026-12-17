@@ -714,7 +714,7 @@ mirrors apply the limits of the file's text and of versions 1 and 2.
 | The bits a walk reads | 2^18 in all, a node's bits once for every name that reads it | | |
 | The outputs a follow reads | 10,000 | | |
 | A request to the reader (`api::call`) | 2 MiB | | |
-| A reading's steps | 154,823,968, the allowance (`budget::ALLOWANCE`) | | |
+| A reading's steps | 139,685,152, the allowance (`budget::ALLOWANCE`) | | |
 
 The witness width and the walk's bits are the widest a written type can
 describe within the other limits, 2^18 bits (512 leaves of 512 bits).
@@ -747,7 +747,7 @@ reader holds to that in four ways, each enforced in the code:
   answer or refusal. It counts steps, a step being one counted event (a trip
   of a loop, a byte read, copied or compared), not a unit of time, and is
   refused once its steps pass the allowance, a constant
-  (`budget::ALLOWANCE`, 154,823,968 steps). Every loop and recursion whose
+  (`budget::ALLOWANCE`, 139,685,152 steps). Every loop and recursion whose
   count the input controls is charged before its work, and every public
   function that works on input runs as a reading (`leaf_kind` and
   `readable_form` among them: called on their own, each is a reading of its
@@ -771,18 +771,19 @@ reader holds to that in four ways, each enforced in the code:
   address, each linear in a template or a stack the limits cap; and each lookup in an
   ordered map, at most the logarithm of a capped count of comparisons, each
   over a key of capped length. Compiling a template's sources
-  (`Descriptor::validate`) is the compiler's work, outside the allowance as
-  the library's passes are.
+  (`Descriptor::validate`) is the compiler's work, outside the allowance.
 
 The vectors in `docs/descriptor-vectors/hostile.json` hold an input at each
 limit, one past it, and inputs built to make each pass largest at the limits.
-On them the most steps any reading takes is 4,235,743 (a file of 144 KiB
-holding two programs of 32 KiB), and the longest reading, the library's passes
-included, takes 224 ms natively and 515 ms in the wasm module under node. `tests/hostile.rs` runs every case in a process of its own and
-pins its steps, as `tests/descriptor3.rs` pins the steps of every other
-version 3 vector. The Simplicity library's passes on a program (its decoding
-and type inference, its sharing check, and its inference of each cost
-program) run after the reader's own checks and are outside the allowance.
+On them the most steps any reading takes is 3,020,710 (a spend of a 32 KiB
+program read with the widest written value), and the longest reading takes 60 ms
+natively and 132 ms in the wasm module under node. `tests/hostile.rs` runs every
+case in a process of its own and pins its steps, as `tests/descriptor3.rs` pins
+the steps of every other version 3 vector. Every program pass of a reading (its
+bounded scan, canonical-order check, type inference, Merkle roots, bit-widths,
+sharing check and cost-program bound) runs inside the reader and is charged to
+the allowance; `gate_foreign_program` exposes the same bounded pre-decode gate
+for foreign Simplicity programs.
 
 A spend may merge witness nodes that its template keeps apart: every witness node
 has one commitment root, so the merged program keeps the template's root, and
@@ -801,13 +802,14 @@ template has a witness node below; there is nothing to read anywhere else, and
 equal roots already make the two programs alike.
 
 The reader returns every refusal as an error and never needs a second thread.
-Its JSON reader and its scan and type inference of a program use no
-recursion. Its passes over the tree (reading it, building the model, finding a
-leaf's sibling) recurse at most 32 levels, the tree's depth, which is checked
-as the tree is read; its passes over a written type or a value (counting a
-type's leaves, writing a structure, merging values) and over a program's types
-recurse under a depth gauge of 64 and 512 levels. The library's recursion goes
-at most as deep as the node-depth and type-depth limits allow. A release build
+Its JSON reader and its scan, canonical-order check, type inference, type
+resolution, sharing check and cost bound of a program use no recursion, and
+resolved types live in flat tables so dropping one never recurses. Its passes
+over the tree (reading it, building the model, finding a leaf's sibling) recurse
+at most 32 levels, the tree's depth, which is checked as the tree is read; its
+passes over a written type or a value (counting a type's leaves, writing a
+structure, merging values) and over a program's types recurse under a depth
+gauge of 64 and 512 levels. A release build
 reads every hostile vector with 144 KiB of stack natively and with 256 KiB in
 the `wasm32-unknown-unknown` module; a debug build needs 512 KiB natively, and
 more than 256 KiB in wasm. CI runs every case in a release build on 256 KiB,
@@ -882,8 +884,7 @@ instance's `params` and `slots` (names to hex), `hrp` (the bech32 prefix of the
 caller's network), a spend's `stack` (its items, hex) and a transaction's
 `outputs` (scripts, hex). A request is at most 2 MiB, and the whole call, from
 its first byte to the last byte of its answer or refusal, is one reading under
-one allowance ([How a reading is kept short](#how-a-reading-is-kept-short)); the
-Simplicity library's passes are outside it.
+one allowance ([How a reading is kept short](#how-a-reading-is-kept-short)).
 
 Every answer is two typed parts. `established` holds only values the reader
 derived from the committed bytes (the template's scripts and programs, the

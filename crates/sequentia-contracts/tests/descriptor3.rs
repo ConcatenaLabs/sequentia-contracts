@@ -20,6 +20,7 @@ use serde_json::Value;
 /// `secs` seconds, so that a reader that hangs fails its test rather than
 /// stalling the run.
 fn within<T: Send + 'static>(secs: u64, what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    sequentia_contracts::budget::record_readings(true);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let out = f();
@@ -35,6 +36,7 @@ fn within<T: Send + 'static>(secs: u64, what: &str, f: impl FnOnce() -> T + Send
 }
 
 fn root() -> PathBuf {
+    sequentia_contracts::budget::record_readings(true);
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
@@ -394,6 +396,7 @@ fn the_generator_writes_the_vectors_as_they_are() {
 /// file writes, with `()` for every part the program never reads.
 #[test]
 fn sealing_writes_unit_for_every_part_the_program_never_reads() {
+    sequentia_contracts::budget::record_readings(true);
     let source = "fn main() {
     let t: ((u8, u16), (bool, (u32, u64))) = witness::T;
     let (p, q): ((u8, u16), (bool, (u32, u64))) = t;
@@ -430,18 +433,16 @@ fn sealing_writes_unit_for_every_part_the_program_never_reads() {
 /// skipped without descending. Here, 2^40 units against the 2^40-bit word.
 #[test]
 fn a_shared_type_is_compared_and_skipped_in_time() {
-    use sequentia_contracts::descriptor3::{narrows, read_under};
-    use sequentia_contracts::simplicity::types::Final;
-    use std::sync::Arc;
-    let doubled = |mut f: Arc<Final>| {
+    use sequentia_contracts::descriptor3::{narrows, read_under, Structure};
+    let doubled = |mut f: Structure| {
         for _ in 0..40 {
-            f = Final::product(Arc::clone(&f), Arc::clone(&f));
+            f = Structure::product(&f, &f);
         }
         f
     };
-    let units = doubled(Final::unit());
-    let word = doubled(Final::sum(Final::unit(), Final::unit()));
-    let u = Arc::clone(&units);
+    let units = doubled(Structure::unit());
+    let word = doubled(Structure::sum(&Structure::unit(), &Structure::unit()));
+    let u = units.clone();
     assert!(within(5, "narrows", move || narrows(&u, &word).unwrap()));
     let read = within(5, "read_under", move || {
         let mut at = 0;

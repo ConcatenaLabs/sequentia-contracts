@@ -24,7 +24,6 @@ use simplicityhl::elements::{
 };
 use simplicityhl::simplicity::jet::elements::{ElementsEnv, ElementsUtxo};
 use simplicityhl::simplicity::dag::DagLike;
-use simplicityhl::simplicity::types::Final;
 use simplicityhl::simplicity::{BitMachine, Cmr, CommitNode, RedeemNode, Value as SValue};
 use simplicityhl::{Arguments, WitnessValues};
 
@@ -32,7 +31,7 @@ use crate::descriptor3::{
     annex_for, base64_encode, bits_value, follow_stack, parse_type, read_program,
     read_pruned_cost,
     stack_budget, stack_size, structure, structure_brief, structure_text, value_bits, walk_stack,
-    Descriptor3, Next,
+    Descriptor3, Next, Structure,
 };
 use crate::hex;
 use crate::seal3::{compile3, pretty, seal_value};
@@ -2205,7 +2204,7 @@ fn hostile() -> Result<Value, String> {
         let answer = match read_program(bytes) {
             Ok(f) => json!({
                 "cmr": f.cmr, "cost_milli": f.cost_milli,
-                "witness_nodes": f.witness_types.iter().map(|t| structure_brief(t)).collect::<Result<Vec<_>, _>>()?,
+                "witness_nodes": f.witness_types.iter().map(structure_brief).collect::<Result<Vec<_>, _>>()?,
             }),
             Err(e) => json!({"refused": reason(&e)}),
         };
@@ -2659,9 +2658,9 @@ fn hostile() -> Result<Value, String> {
     }
 
     let mut words = Vec::new();
-    let mut w = Final::sum(Final::unit(), Final::unit());
+    let mut w = Structure::sum(&Structure::unit(), &Structure::unit());
     for log in 1..=40u32 {
-        w = Final::product(Arc::clone(&w), Arc::clone(&w));
+        w = Structure::product(&w, &w);
         if [21, 22, 31, 33, 40].contains(&log) {
             words.push(json!({"log": log, "brief": structure_brief(&w)?}));
         }
@@ -2752,7 +2751,7 @@ pub fn hostile_answer(kind: &str, c: &Value) -> (Value, u64, u64, u64) {
             "programs" => match read_program(&crate::descriptor3::base64_decode(c["program"].as_str().ok_or("no program")?)?) {
                 Ok(f) => json!({
                     "cmr": f.cmr, "cost_milli": f.cost_milli,
-                    "witness_nodes": f.witness_types.iter().map(|t| structure_brief(t)).collect::<Result<Vec<_>, _>>()?,
+                    "witness_nodes": f.witness_types.iter().map(structure_brief).collect::<Result<Vec<_>, _>>()?,
                 }),
                 Err(e) => json!({"refused": e}),
             },
@@ -2792,9 +2791,9 @@ pub fn hostile_answer(kind: &str, c: &Value) -> (Value, u64, u64, u64) {
                 next_json(&follow_stack(&d, &strings(&c["params"]), &strings(&c["slots"]), &hexes_to_bytes(&c["stack"])?, &outputs))
             }
             "words" => {
-                let mut w = Final::sum(Final::unit(), Final::unit());
+                let mut w = Structure::sum(&Structure::unit(), &Structure::unit());
                 for _ in 0..c["log"].as_u64().ok_or("no log")? {
-                    w = Final::product(Arc::clone(&w), Arc::clone(&w));
+                    w = Structure::product(&w, &w);
                 }
                 json!({"brief": structure_brief(&w)?})
             }

@@ -1,17 +1,15 @@
-//! A reading's allowance: the guard on the reader's own work.
+//! A reading's allowance: the guard on the reader's work.
 //!
 //! Every call that reads input (a descriptor parsed, a program read, a spend
-//! walked or followed) is one reading with one allowance of [`ALLOWANCE`]
-//! steps. Every loop of the reader's own passes charges it by its trip count,
-//! to a [`Term`], in what the loop's work scales with: a program node decoded,
-//! a bit read, a byte hexed, hashed, copied or compared, a type node visited,
-//! a value node read or skipped, a JSON element checked. A charge that passes
-//! the allowance is a refusal, returned as a value like every other refusal.
-//! [`bound_terms`] is an estimate of a reading's own steps, by term, for its
-//! measures, which chose the allowance: twice the estimate at the stated
-//! limits (`docs/descriptor.md`, Limits). The library's passes on a program
-//! (its decoding and inference, its sharing check, and its inference of the
-//! cost program) run in [`library`] and are outside the allowance.
+//! walked or followed, a foreign program gated) is one reading with one
+//! allowance of [`ALLOWANCE`] steps. Every loop of the reader's passes charges
+//! it by its trip count, to a [`Term`], in what the loop's work scales with: a
+//! program node decoded, a bit read, a byte hexed, hashed, copied or compared,
+//! a type node visited, a value node read or skipped, a JSON element checked.
+//! A charge that passes the allowance is a refusal, returned as a value like
+//! every other refusal. [`bound_terms`] is an estimate of a reading's steps,
+//! by term, for its measures, which chose the allowance: twice the estimate at
+//! the stated limits (`docs/descriptor.md`, Limits).
 //!
 //! A depth gauge rides with it: each recursive call of a walk over a written
 //! type or a program's type enters it, and a walk nested deeper than the
@@ -64,12 +62,6 @@ pub struct Measures {
     pub programs: u64,
     /// Type variables the inference made (bounded by the programs' bytes).
     pub type_vars: u64,
-    /// Type variables the library's inferences made (its decoding and the
-    /// cost program's): measured, and outside the work bound.
-    pub library_vars: u64,
-    /// Nanoseconds spent in the library's passes, when the host gave a clock
-    /// ([`set_clock`]): measured, and outside the work bound.
-    pub library_nanos: u64,
     /// Bits of witness data read.
     pub witness_bits: u64,
     /// Nodes of the pruned programs whose witness data is read.
@@ -94,8 +86,6 @@ impl Measures {
         program_bytes: 0,
         programs: 0,
         type_vars: 0,
-        library_vars: 0,
-        library_nanos: 0,
         witness_bits: 0,
         witness_items: 0,
         walk_bits: 0,
@@ -116,11 +106,11 @@ pub mod k {
     /// Steps per byte of a request: scanned, its values copied out, and its
     /// hex checked and decoded, once each.
     pub const REQUEST: u64 = 4;
-    /// Steps per byte of program: the scan (4 per node, a node in 4 bits at
-    /// least, and every bit read), the inference's per-node work three times
-    /// (its own, the library's repeat, the cost program's), the sharing, the
-    /// cost and the walk's pairing.
-    pub const PROGRAM: u64 = 170;
+    /// Steps per byte of program: the scan (decoding, canonical order, hidden
+    /// and depth checks, and every bit read), the inference's per-node work
+    /// (its own, and the cost program's when an arm is newly hidden), roots
+    /// and sharing, the cost and the walk's pairing.
+    pub const PROGRAM: u64 = 120;
     /// Steps per program apart from its bytes: the written types' structures
     /// (512 leaves in all on a leaf) and the fixed work.
     pub const PER_PROGRAM: u64 = 12_800;
@@ -132,17 +122,13 @@ pub mod k {
     /// Distinct parts of the jets' types, at most: made into type variables
     /// once per program (the tests count them over every jet).
     pub const JET_VARS: u64 = 160;
-    /// The library's inferences of a reading's programs (its decoding, and
-    /// the cost program's) have made at most this many times the type
-    /// variables the reading's own inference made, in every reading of the
-    /// vectors (`tests/hostile.rs` checks it). A count, not a bound: the
-    /// library's passes are outside the work bound.
-    pub const LIBRARY_VARS: u64 = 2;
-    /// Steps per type variable, three times over: made (1), unified (6), resolved (9).
-    pub const PER_VAR: u64 = 48;
-    /// Times the moves of the union are charged: the inference, the
-    /// library's repeat and the cost program's.
-    pub const MOVES: u64 = 3;
+    /// Steps per type variable, twice over (the program's inference and, when
+    /// a failing arm is newly hidden, the cost program's): made (1), unified
+    /// (6), resolved (9).
+    pub const PER_VAR: u64 = 32;
+    /// Times the moves of the union are charged: the program's inference and
+    /// the cost program's.
+    pub const MOVES: u64 = 2;
     /// Steps per witness bit: read, as typeSkip reads it, and its sharing.
     pub const WITNESS: u64 = 8;
     /// Steps per node of a pruned program whose witness data is read: its
@@ -267,8 +253,6 @@ pub const fn limits() -> Measures {
         program_bytes: (d::MAX_PROGRAMS_BYTES as u64).saturating_add(program.saturating_mul(2)),
         programs: leaves.saturating_add(2),
         type_vars: 0,
-        library_vars: 0,
-        library_nanos: 0,
         witness_bits: (d::MAX_WITNESS_DATA as u64).saturating_mul(8),
         // A node takes four bits at least.
         witness_items: program.saturating_mul(2).saturating_add(1),
@@ -302,6 +286,7 @@ pub static DEEPEST_PROGRAM: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 struct State {
     steps: u64,
+    step_limit: Option<u64>,
     per_term: [u64; TERMS],
     current: Option<Term>,
     measures: Measures,
@@ -433,10 +418,40 @@ pub(crate) fn utility<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, Str
     out
 }
 
+/// Restores the reading's step limit when dropped.
+struct StepLimitGuard(Option<u64>);
+
+impl Drop for StepLimitGuard {
+    fn drop(&mut self) {
+        READING.with(|r| {
+            if let Some(s) = r.borrow_mut().as_mut() {
+                s.step_limit = self.0;
+            }
+        });
+    }
+}
+
+/// Caps `f` to at most `max_steps` additional steps inside the current
+/// reading (starting one if none is active), never loosening an outer cap.
+pub(crate) fn with_step_limit<T>(max_steps: u64, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    reading(|| {
+        let prev = READING.with(|r| {
+            let mut b = r.borrow_mut();
+            let s = b.as_mut()?;
+            let prev = s.step_limit;
+            let target = s.steps.saturating_add(max_steps);
+            s.step_limit = Some(prev.map_or(target, |p| p.min(target)));
+            prev
+        });
+        let _guard = StepLimitGuard(prev);
+        f()
+    })
+}
+
 /// Charges `n` steps to the current reading (none outside one).
 ///
 /// # Errors
-/// When the reading passes its allowance.
+/// When the reading passes its allowance or an active step limit.
 pub(crate) fn charge(n: u64) -> Result<(), String> {
     let over = READING.with(|r| match r.borrow_mut().as_mut() {
         Some(s) => {
@@ -445,21 +460,26 @@ pub(crate) fn charge(n: u64) -> Result<(), String> {
             if let Some(c) = s.per_term.get_mut(t) {
                 *c = c.saturating_add(n);
             }
-            s.steps > TEST_ALLOWANCE.with(std::cell::Cell::get).unwrap_or(ALLOWANCE).min(ALLOWANCE)
+            let base = TEST_ALLOWANCE.with(std::cell::Cell::get).unwrap_or(ALLOWANCE).min(ALLOWANCE);
+            if let Some(scoped) = s.step_limit {
+                if scoped < base && s.steps > scoped {
+                    return Some(scoped);
+                }
+            }
+            (s.steps > base).then_some(ALLOWANCE)
         }
         None => {
             // Every charge belongs to a reading: one outside any is work the
             // allowance would not see.
             debug_assert!(false, "a charge of {n} steps outside a reading");
-            false
+            None
         }
     });
-    if over {
-        Err(format!(
-            "the reading takes more than {ALLOWANCE} steps, over the limit of {ALLOWANCE}"
-        ))
-    } else {
-        Ok(())
+    match over {
+        Some(limit) => Err(format!(
+            "the reading takes more than {limit} steps, over the limit of {limit}"
+        )),
+        None => Ok(()),
     }
 }
 
@@ -590,39 +610,20 @@ pub fn reset_figures() {
     DEEPEST_PROGRAM.store(0, Ordering::Relaxed);
 }
 
-/// A clock in nanoseconds, which a host may give so that a reading measures
-/// the time its library passes take apart from its own ([`library`]).
-static CLOCK: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
-
-/// Gives the reader a clock (once; a later call changes nothing).
-pub fn set_clock(clock: fn() -> u64) {
-    let _ = CLOCK.set(clock);
-}
-
-/// Runs one of the library's passes: the decoding and inference of a
-/// program, or of its cost program. Its work is outside the work bound; with
-/// a clock, its time is added to the reading's `library_nanos`.
-pub(crate) fn library<T>(f: impl FnOnce() -> T) -> T {
-    let Some(clock) = CLOCK.get() else { return f() };
-    let started = clock();
-    let out = f();
-    let took = clock().saturating_sub(started);
-    measure(|m| m.library_nanos = m.library_nanos.saturating_add(took));
-    out
-}
-
 #[cfg(test)]
 // A test may unwrap: a panic is its failure.
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::arithmetic_side_effects)]
 mod tests {
-    use super::{bound, charge, limits, reading, Deeper, ALLOWANCE};
+    use super::{bound, charge, limits, reading, with_step_limit, Deeper, ALLOWANCE};
 
+    #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "outside a reading")]
     fn a_charge_outside_a_reading_stops_a_debug_build() {
         let _ = charge(1);
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "outside a reading")]
     fn a_level_outside_a_reading_stops_a_debug_build() {
@@ -638,5 +639,14 @@ mod tests {
             charge(1)
         });
         assert!(r.unwrap_err().contains("over the limit of"));
+    }
+
+    #[test]
+    fn a_scoped_step_limit_refuses_on_the_step_past_it() {
+        let r = with_step_limit(10, || {
+            charge(10)?;
+            charge(1)
+        });
+        assert!(r.unwrap_err().contains("over the limit of 10"));
     }
 }

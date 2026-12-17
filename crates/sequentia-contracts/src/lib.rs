@@ -27,6 +27,10 @@ pub mod vault;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub use scan3::{
+    gate_foreign_program, ForeignProgramBounds, ForeignProgramError, ForeignProgramSummary,
+    Structure,
+};
 pub use simplicityhl;
 pub use simplicityhl::elements;
 pub use simplicityhl::simplicity;
