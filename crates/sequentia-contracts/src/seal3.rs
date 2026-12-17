@@ -76,7 +76,7 @@ pub fn compile3(text: &str) -> Result<Compiled3, String> {
     }
 
     let decoded = crate::budget::utility(|| {
-        scan3::decode_with_bounds(&program, true, true, &ForeignProgramBounds::DEFAULT)
+        scan3::decode_with_bounds(&program, true, true, false, &ForeignProgramBounds::DEFAULT)
             .map_err(|e| format!("the compiled program does not decode: {e}"))
     })?;
     let mut order: Vec<Option<usize>> = vec![None; decoded.nodes.len()];

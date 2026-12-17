@@ -2219,8 +2219,14 @@ pub fn cost_facts(program: &[u8], witness: Option<&[u8]>) -> Result<CostFacts, S
 /// witness data, using the reader's own bounded scan, canonical-order check,
 /// type inference, Merkle roots, witness bit-width checks and sharing check.
 fn decode_any(bytes: &[u8], spend: bool) -> Result<scan3::DecodedProgram, String> {
-    scan3::decode_with_bounds(bytes, !spend, !spend, &scan3::ForeignProgramBounds::DEFAULT)
-        .map_err(|e| e.to_string())
+    scan3::decode_with_bounds(
+        bytes,
+        !spend,
+        !spend,
+        spend,
+        &scan3::ForeignProgramBounds::DEFAULT,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Reads each witness node's value of a spend's pruned program from its

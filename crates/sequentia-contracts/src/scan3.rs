@@ -579,6 +579,16 @@ impl Default for ForeignProgramBounds {
 
 /// Verified properties of a foreign Simplicity program accepted by
 /// [`gate_foreign_program`].
+///
+/// This summary covers program decoding, canonical post-order, type inference,
+/// maximal sharing, witness bit-width, and the static milli-weight cost bound.
+/// It does not compute the Bit Machine `cellsBound` (`CELLS_MAX`), which
+/// consensus checks separately during execution.
+///
+/// When witness data is supplied to [`gate_foreign_program`], `fail` nodes are
+/// refused (matching consensus spend decoding). `fail` nodes are permitted
+/// only when validating an unpruned committed program (`witness` is `None`)
+/// whose failing arms have not yet been pruned to `Hidden`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignProgramSummary {
     /// Commitment Merkle root of the program.
@@ -794,6 +804,7 @@ pub(crate) fn scan_with_bounds(
     bytes: &[u8],
     committed_fail_only: bool,
     refer_once_witness: bool,
+    forbid_fail: bool,
     bounds: &ForeignProgramBounds,
 ) -> Result<ScannedDag, ForeignProgramError> {
     let chg = |n: u64| charge(n).map_err(|e| map_charge_err(e, bounds.max_steps));
@@ -895,10 +906,17 @@ pub(crate) fn scan_with_bounds(
                 (true, false) => match (bits.read_bit().map_err(early)?, bits.read_bit().map_err(early)?) {
                     (false, false) => Scanned::Iden,
                     (false, true) => Scanned::Unit,
-                    (true, false) => Scanned::Fail(bits.read_fail_entropy().map_err(early)?),
+                    (true, false) => {
+                        if forbid_fail {
+                            return Err(ForeignProgramError::Malformed(
+                                "the program contains a fail node".into(),
+                            ));
+                        }
+                        Scanned::Fail(bits.read_fail_entropy().map_err(early)?)
+                    }
                     (true, true) => {
                         return Err(ForeignProgramError::Malformed(
-                            "the program has a disconnect node".into(),
+                            "the program does not decode: a reserved code".into(),
                         ))
                     }
                 },
@@ -1552,10 +1570,11 @@ pub(crate) fn decode_with_bounds(
     bytes: &[u8],
     committed_fail_only: bool,
     refer_once_witness: bool,
+    forbid_fail: bool,
     bounds: &ForeignProgramBounds,
 ) -> Result<DecodedProgram, ForeignProgramError> {
     let _term = budget::term(budget::Term::Program);
-    let dag = scan_with_bounds(bytes, committed_fail_only, refer_once_witness, bounds)?;
+    let dag = scan_with_bounds(bytes, committed_fail_only, refer_once_witness, forbid_fail, bounds)?;
     let inf = infer_with_bounds(&dag.nodes, bounds, true)?;
     let cmrs = compute_cmrs(&dag.nodes, bounds.max_steps)?;
     let ihrs = compute_non_witness_ihrs_and_check_sharing(
@@ -2246,6 +2265,15 @@ pub(crate) fn cost_program_encoded(p: &DecodedProgram) -> Result<(u64, Vec<u8>, 
 /// explicit resource bounds, without invoking any upstream library decoder or
 /// type-inference pass.
 ///
+/// This gate validates program decoding, canonical post-order, type inference,
+/// maximal sharing, witness bit-width, and the static milli-weight cost bound.
+/// It does not compute the Bit Machine `cellsBound` (`CELLS_MAX`), which
+/// consensus checks separately during execution.
+///
+/// When `witness` is `Some`, `fail` nodes are refused to match consensus spend
+/// decoding. `fail` nodes are permitted only when `witness` is `None` (unpruned
+/// committed programs where failing arms have not yet been pruned to `Hidden`).
+///
 /// Every allocation, bitstream read, canonical-order check, type unification,
 /// type resolution, Merkle root, sharing check and cost computation is charged
 /// to the active [`crate::budget`] reading (or to a reading of its own when
@@ -2289,7 +2317,7 @@ fn gate_inner(
             });
         }
     }
-    let decoded = decode_with_bounds(program, false, witness.is_none(), b)?;
+    let decoded = decode_with_bounds(program, false, witness.is_none(), witness.is_some(), b)?;
     let ih_root = match witness {
         Some(w) => {
             let (_, ihr) = read_witness_and_check_sharing(&decoded, w, b.max_steps)?;

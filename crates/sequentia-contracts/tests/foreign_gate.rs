@@ -1,6 +1,6 @@
-//! Verification of zero library type inference in readings/sealing, cross-checks
-//! against every compiled template and spend vector, and unit/integration tests
-//! for `gate_foreign_program`.
+//! Verification of zero upstream library decoding or type inference in reading
+//! paths, cross-checks against every compiled template and spend vector, and
+//! unit/integration tests for `gate_foreign_program`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use sequentia_contracts::descriptor3::{base64_decode, read_program, Structure};
+use sequentia_contracts::descriptor3::{
+    base64_decode, read_program, read_pruned_cost, Structure,
+};
 use sequentia_contracts::{
     gate_foreign_program, template, zero_arguments, ForeignProgramBounds, ForeignProgramError,
 };
@@ -197,8 +199,12 @@ fn collect_v3_simplicity_leaves(node: &Value, out: &mut Vec<(String, Vec<u8>)>) 
     }
 }
 
+// `seal3.rs` compiles `.simf` sources via `simplicityhl` during authoring and
+// sealing, whereas `scan3.rs`, `descriptor3.rs`, `budget.rs`, `api.rs`, and
+// `seal3.rs`'s reading paths perform zero upstream library decoding or type
+// inference.
 #[test]
-fn zero_library_decode_or_inference_in_readings_and_sealing() {
+fn zero_library_decode_or_inference_in_readings() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let forbidden_reader = [
         "ConstructNode",
@@ -557,7 +563,7 @@ fn malformed_bitstreams_and_non_canonical_dags_are_rejected() {
         Err(ForeignProgramError::Malformed(_))
     ));
 
-    // 7. Disconnect node tag (`00011` with children, and `01011` nullary).
+    // 7. Disconnect node tag (`00011`) and reserved code (`01011` = `0x2c`).
     let disconnect_bin = encode_bits(|w| {
         encode_natural(2, w).unwrap();
         w.write_bits_be(0b01001, 5).unwrap(); // 0: Unit
@@ -567,17 +573,26 @@ fn malformed_bitstreams_and_non_canonical_dags_are_rejected() {
     });
     assert!(matches!(
         gate_foreign_program(&disconnect_bin, None, &bounds),
-        Err(ForeignProgramError::Malformed(m)) if m.contains("disconnect")
+        Err(ForeignProgramError::Malformed(m)) if m == "the program has a disconnect node"
     ));
 
-    let disconnect_nullary = encode_bits(|w| {
+    let reserved_code = encode_bits(|w| {
         encode_natural(1, w).unwrap();
         w.write_bits_be(0b01011, 5).unwrap();
     });
+    assert_eq!(reserved_code, vec![0x2c]);
     assert!(matches!(
-        gate_foreign_program(&disconnect_nullary, None, &bounds),
-        Err(ForeignProgramError::Malformed(m)) if m.contains("disconnect")
+        gate_foreign_program(&reserved_code, None, &bounds),
+        Err(ForeignProgramError::Malformed(m)) if m == "the program does not decode: a reserved code"
     ));
+    assert!(matches!(
+        gate_foreign_program(&reserved_code, Some(&[]), &bounds),
+        Err(ForeignProgramError::Malformed(m)) if m == "the program does not decode: a reserved code"
+    ));
+    let read_reserved_err = read_program(&reserved_code).unwrap_err();
+    assert_eq!(read_reserved_err, "the program does not decode: a reserved code");
+    let read_disconnect_err = read_program(&disconnect_bin).unwrap_err();
+    assert_eq!(read_disconnect_err, "the program has a disconnect node");
 
     // 8. Unreachable dead node (`[Iden, Unit]`: node 0 is never referenced).
     let dead_node = encode_bits(|w| {
@@ -1266,4 +1281,230 @@ fn deep_doubled_product_saturates_cost_like_c_analyse_bounds() {
             })
         );
     }
+}
+
+#[test]
+fn fail_nodes_are_refused_in_spends_and_permitted_in_committed_programs() {
+    let bounds = ForeignProgramBounds::DEFAULT;
+
+    // 1. Bare `fail` program (1 node, 512-bit zero entropy).
+    let bare_fail = encode_bits(|w| {
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b01010, 5).unwrap(); // Fail
+        for _ in 0..64 {
+            w.write_bits_be(0, 8).unwrap();
+        }
+    });
+    assert!(matches!(
+        gate_foreign_program(&bare_fail, Some(&[]), &bounds),
+        Err(ForeignProgramError::Malformed(m)) if m == "the program contains a fail node"
+    ));
+    let pruned_err = read_pruned_cost(&[], &bare_fail).unwrap_err();
+    assert!(
+        pruned_err.contains("the program contains a fail node"),
+        "unexpected read_pruned_cost error: {pruned_err}"
+    );
+
+    // 2. Program with a `case` whose right arm is a `fail` node (0 witnesses):
+    //    0: Unit (1 -> 1)
+    //    1: InjL(0) (1 -> 1 + 1)
+    //    2: Pair(1, 0) (1 -> (1 + 1) * 1)
+    //    3: Unit (1 * 1 -> 1)
+    //    4: Fail(ZERO) (1 * 1 -> 1)
+    //    5: Case(3, 4) ((1 + 1) * 1 -> 1)
+    //    6: Comp(2, 5) (1 -> 1)
+    let case_with_fail = encode_bits(|w| {
+        encode_natural(7, w).unwrap();
+        w.write_bits_be(0b01001, 5).unwrap(); // 0: Unit
+        w.write_bits_be(0b00100, 5).unwrap(); // 1: InjL(0)
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b00010, 5).unwrap(); // 2: Pair(1, 0)
+        encode_natural(1, w).unwrap();
+        encode_natural(2, w).unwrap();
+        w.write_bits_be(0b01001, 5).unwrap(); // 3: Unit
+        w.write_bits_be(0b01010, 5).unwrap(); // 4: Fail(ZERO)
+        for _ in 0..64 {
+            w.write_bits_be(0, 8).unwrap();
+        }
+        w.write_bits_be(0b00001, 5).unwrap(); // 5: Case(3, 4)
+        encode_natural(2, w).unwrap();
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b00000, 5).unwrap(); // 6: Comp(2, 5)
+        encode_natural(4, w).unwrap();
+        encode_natural(1, w).unwrap();
+    });
+
+    // As a spend (witness supplied): refused just like consensus spend decoding.
+    assert!(matches!(
+        gate_foreign_program(&case_with_fail, Some(&[]), &bounds),
+        Err(ForeignProgramError::Malformed(m)) if m == "the program contains a fail node"
+    ));
+    let case_pruned_err = read_pruned_cost(&[], &case_with_fail).unwrap_err();
+    assert!(
+        case_pruned_err.contains("the program contains a fail node"),
+        "unexpected read_pruned_cost error: {case_pruned_err}"
+    );
+
+    // As an unpruned committed program (`witness = None`): accepted and cost-pruned.
+    let summary = gate_foreign_program(&case_with_fail, None, &bounds)
+        .expect("committed program with fail arm is accepted");
+    let facts = read_program(&case_with_fail)
+        .expect("read_program accepts committed program with fail arm");
+    let commit = CommitNode::decode::<_, Elements>(BitIter::from(case_with_fail.as_slice()))
+        .expect("CommitNode decodes committed program with fail arm");
+    assert_eq!(summary.cmr, commit.cmr());
+    assert_eq!(summary.ih_root, commit.ihr());
+    assert_eq!(summary.estimated_cost, facts.cost_milli);
+
+    // 3. Committed program with a witness and a `fail` arm: accepted without witness,
+    //    refused when witness data is supplied.
+    let witness_case_with_fail = encode_bits(|w| {
+        // 0: Witness (1 -> 1 + 1)
+        // 1: Unit (1 -> 1)
+        // 2: Pair(0, 1) (1 -> (1 + 1) * 1)
+        // 3: Unit (1 * 1 -> 1)
+        // 4: Fail(ZERO) (1 * 1 -> 1)
+        // 5: Case(3, 4) ((1 + 1) * 1 -> 1)
+        // 6: Comp(2, 5) (1 -> 1)
+        encode_natural(7, w).unwrap();
+        w.write_bits_be(0b0111, 4).unwrap(); // 0: Witness
+        w.write_bits_be(0b01001, 5).unwrap(); // 1: Unit
+        w.write_bits_be(0b00010, 5).unwrap(); // 2: Pair(0, 1)
+        encode_natural(2, w).unwrap();
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b01001, 5).unwrap(); // 3: Unit
+        w.write_bits_be(0b01010, 5).unwrap(); // 4: Fail(ZERO)
+        for _ in 0..64 {
+            w.write_bits_be(0, 8).unwrap();
+        }
+        w.write_bits_be(0b00001, 5).unwrap(); // 5: Case(3, 4)
+        encode_natural(2, w).unwrap();
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b00000, 5).unwrap(); // 6: Comp(2, 5)
+        encode_natural(4, w).unwrap();
+        encode_natural(1, w).unwrap();
+    });
+    assert!(matches!(
+        gate_foreign_program(&witness_case_with_fail, Some(&[0x00]), &bounds),
+        Err(ForeignProgramError::Malformed(m)) if m == "the program contains a fail node"
+    ));
+    let wit_pruned_err = read_pruned_cost(&[0x00], &witness_case_with_fail).unwrap_err();
+    assert!(
+        wit_pruned_err.contains("the program contains a fail node"),
+        "unexpected read_pruned_cost error: {wit_pruned_err}"
+    );
+    let wit_summary = gate_foreign_program(&witness_case_with_fail, None, &bounds)
+        .expect("committed witness program with fail arm is accepted");
+    let wit_facts = read_program(&witness_case_with_fail)
+        .expect("read_program accepts committed witness program with fail arm");
+    assert_eq!(wit_summary.estimated_cost, wit_facts.cost_milli);
+    assert_eq!(wit_summary.ih_root, None);
+}
+
+/// Builds a canonical DAG containing two distinct `Hidden` nodes (`h1` and `h2`)
+/// under two distinct `Case` parents (`AssertL(Unit, h1)` and `AssertR(h2, Unit)`),
+/// so every non-hidden node has a unique IHR even when `h1 == h2`.
+fn build_two_hidden_cases_program(h1: Cmr, h2: Cmr) -> Vec<u8> {
+    // 0: Unit (1 -> 1)
+    // 1: InjL(0) (1 -> 1 + 1)
+    // 2: Pair(1, 0) (1 -> (1 + 1) * 1)
+    // 3: Unit (1 * 1 -> 1)
+    // 4: Hidden(h1)
+    // 5: Case(3, 4) (AssertL: (1 + 1) * 1 -> 1)
+    // 6: Comp(2, 5) (1 -> 1)
+    // 7: InjR(0) (1 -> 1 + 1)
+    // 8: Pair(7, 0) (1 -> (1 + 1) * 1)
+    // 9: Hidden(h2)
+    // 10: Case(9, 3) (AssertR: (1 + 1) * 1 -> 1)
+    // 11: Comp(8, 10) (1 -> 1)
+    // 12: Pair(6, 11) (1 -> 1 * 1)
+    // 13: Comp(12, 3) (1 -> 1)
+    encode_bits(|w| {
+        encode_natural(14, w).unwrap();
+        w.write_bits_be(0b01001, 5).unwrap(); // 0: Unit
+        w.write_bits_be(0b00100, 5).unwrap(); // 1: InjL(0)
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b00010, 5).unwrap(); // 2: Pair(1, 0)
+        encode_natural(1, w).unwrap();
+        encode_natural(2, w).unwrap();
+        w.write_bits_be(0b01001, 5).unwrap(); // 3: Unit (1*1 -> 1)
+        w.write_bits_be(0b0110, 4).unwrap(); // 4: Hidden(h1)
+        for &b in h1.as_ref() {
+            w.write_bits_be(u64::from(b), 8).unwrap();
+        }
+        w.write_bits_be(0b00001, 5).unwrap(); // 5: Case(3, 4)
+        encode_natural(2, w).unwrap();
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b00000, 5).unwrap(); // 6: Comp(2, 5)
+        encode_natural(4, w).unwrap();
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b00101, 5).unwrap(); // 7: InjR(0)
+        encode_natural(7, w).unwrap();
+        w.write_bits_be(0b00010, 5).unwrap(); // 8: Pair(7, 0)
+        encode_natural(1, w).unwrap();
+        encode_natural(8, w).unwrap();
+        w.write_bits_be(0b0110, 4).unwrap(); // 9: Hidden(h2)
+        for &b in h2.as_ref() {
+            w.write_bits_be(u64::from(b), 8).unwrap();
+        }
+        w.write_bits_be(0b00001, 5).unwrap(); // 10: Case(9, 3)
+        encode_natural(1, w).unwrap();
+        encode_natural(7, w).unwrap();
+        w.write_bits_be(0b00000, 5).unwrap(); // 11: Comp(8, 10)
+        encode_natural(3, w).unwrap();
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b00010, 5).unwrap(); // 12: Pair(6, 11)
+        encode_natural(6, w).unwrap();
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b00000, 5).unwrap(); // 13: Comp(12, 3)
+        encode_natural(1, w).unwrap();
+        encode_natural(10, w).unwrap();
+    })
+}
+
+#[test]
+fn duplicate_hidden_cmr_with_distinct_cases_is_refused() {
+    let bounds = ForeignProgramBounds::DEFAULT;
+    let h1 = Cmr::from_byte_array([0x42; 32]);
+    let h2 = Cmr::from_byte_array([0x43; 32]);
+
+    let dup = build_two_hidden_cases_program(h1, h1);
+    assert!(matches!(
+        gate_foreign_program(&dup, None, &bounds),
+        Err(ForeignProgramError::NonMaximalSharing(_))
+    ));
+    assert!(matches!(
+        gate_foreign_program(&dup, Some(&[]), &bounds),
+        Err(ForeignProgramError::NonMaximalSharing(_))
+    ));
+    assert!(
+        CommitNode::decode::<_, Elements>(BitIter::from(dup.as_slice())).is_err(),
+        "CommitNode refuses duplicate Hidden CMR"
+    );
+    assert!(
+        RedeemNode::decode::<_, _, Elements>(
+            BitIter::from(dup.as_slice()),
+            BitIter::from([].as_slice()),
+        )
+        .is_err(),
+        "RedeemNode refuses duplicate Hidden CMR"
+    );
+
+    // Control with two distinct Hidden CMRs: accepted on both paths and matches library.
+    let ctrl = build_two_hidden_cases_program(h1, h2);
+    let ctrl_commit = gate_foreign_program(&ctrl, None, &bounds)
+        .expect("distinct Hidden CMR control accepted without witness");
+    let ctrl_spend = gate_foreign_program(&ctrl, Some(&[]), &bounds)
+        .expect("distinct Hidden CMR control accepted with empty witness");
+    let lib_commit = CommitNode::decode::<_, Elements>(BitIter::from(ctrl.as_slice()))
+        .expect("CommitNode accepts distinct Hidden CMR control");
+    let lib_redeem = RedeemNode::decode::<_, _, Elements>(
+        BitIter::from(ctrl.as_slice()),
+        BitIter::from([].as_slice()),
+    )
+    .expect("RedeemNode accepts distinct Hidden CMR control");
+    assert_eq!(ctrl_commit.cmr, lib_commit.cmr());
+    assert_eq!(ctrl_commit.ih_root, lib_commit.ihr());
+    assert_eq!(ctrl_spend.cmr, lib_redeem.cmr());
+    assert_eq!(ctrl_spend.ih_root, Some(lib_redeem.ihr()));
 }
