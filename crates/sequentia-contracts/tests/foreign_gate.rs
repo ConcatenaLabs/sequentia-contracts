@@ -465,6 +465,14 @@ fn jet_polish_parser_matches_library_final_types_for_all_elements_jets() {
 
         let summary = gate_foreign_program(&bytes, None, &ForeignProgramBounds::DEFAULT)
             .unwrap_or_else(|e| panic!("jet {jet:?}: gate failed: {e}"));
+        let commit = CommitNode::decode::<_, Elements>(BitIter::from(bytes.as_slice()))
+            .unwrap_or_else(|e| panic!("jet {jet:?}: CommitNode::decode failed: {e}"));
+        assert_eq!(summary.cmr, commit.cmr(), "jet {jet:?}: CMR mismatch");
+        assert_eq!(
+            summary.estimated_cost,
+            library_commit_bound(&commit),
+            "jet {jet:?}: cost mismatch"
+        );
         assert_eq!(summary.witness_types.len(), 3, "jet {jet:?}");
         let want_src = jet.source_ty().to_final();
         let want_tgt = jet.target_ty().to_final();
@@ -1054,4 +1062,208 @@ fn gate_charges_active_budget_reading_and_works_standalone() {
         "expected recorded reading matching summary.steps={}, got {finished:?}",
         summary.steps
     );
+}
+
+#[test]
+fn hostile_child_offsets_and_word_length_bounds() {
+    let bounds = ForeignProgramBounds::DEFAULT;
+
+    // Boundary child back-offsets: wire naturals encode positive integers (>= 1),
+    // so the smallest representable back-offset is 1 (bit `0`); any offset past
+    // the current node index must be rejected immediately as `Malformed`, never
+    // `StepLimitExceeded`.
+    let bad_offset_cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "injl_at_0_back_1",
+            encode_bits(|w| {
+                encode_natural(1, w).unwrap();
+                w.write_bits_be(0b00100, 5).unwrap(); // InjL
+                encode_natural(1, w).unwrap();
+            }),
+        ),
+        (
+            "comp_at_0_back_1_1",
+            encode_bits(|w| {
+                encode_natural(1, w).unwrap();
+                w.write_bits_be(0b00000, 5).unwrap(); // Comp
+                encode_natural(1, w).unwrap();
+                encode_natural(1, w).unwrap();
+            }),
+        ),
+        (
+            "unit_injl_back_2",
+            encode_bits(|w| {
+                encode_natural(2, w).unwrap();
+                w.write_bits_be(0b01001, 5).unwrap(); // 0: Unit
+                w.write_bits_be(0b00100, 5).unwrap(); // 1: InjL
+                encode_natural(2, w).unwrap();
+            }),
+        ),
+        (
+            "unit_comp_back_2_1",
+            encode_bits(|w| {
+                encode_natural(2, w).unwrap();
+                w.write_bits_be(0b01001, 5).unwrap(); // 0: Unit
+                w.write_bits_be(0b00000, 5).unwrap(); // 1: Comp
+                encode_natural(2, w).unwrap();
+                encode_natural(1, w).unwrap();
+            }),
+        ),
+        (
+            "unit_comp_back_1_2",
+            encode_bits(|w| {
+                encode_natural(2, w).unwrap();
+                w.write_bits_be(0b01001, 5).unwrap(); // 0: Unit
+                w.write_bits_be(0b00000, 5).unwrap(); // 1: Comp
+                encode_natural(1, w).unwrap();
+                encode_natural(2, w).unwrap();
+            }),
+        ),
+    ];
+
+    sequentia_contracts::budget::record_readings(true);
+    for (name, bytes) in &bad_offset_cases {
+        let _ = sequentia_contracts::budget::take_finished();
+        let res = gate_foreign_program(bytes, None, &bounds);
+        assert!(
+            matches!(res, Err(ForeignProgramError::Malformed(_))),
+            "{name}: expected Malformed, got {res:?}"
+        );
+        let took: u64 = sequentia_contracts::budget::take_finished()
+            .into_iter()
+            .map(|(terms, _)| terms.iter().sum::<u64>())
+            .sum();
+        assert!(took < 64, "{name}: expected negligible steps, took {took}");
+        assert!(
+            read_program(bytes).is_err(),
+            "{name}: read_program must also refuse"
+        );
+        assert!(
+            CommitNode::decode::<_, Elements>(BitIter::from(bytes.as_slice())).is_err(),
+            "{name}: library decoder must also refuse"
+        );
+    }
+
+    // Word length natural `1` (wire bit `0` -> 1-bit word): accepted and matches library.
+    let word_1bit = encode_bits(|w| {
+        encode_natural(3, w).unwrap();
+        w.write_bits_be(0b10, 2).unwrap(); // 0: Word
+        encode_natural(1, w).unwrap(); // n = 1 -> log = 0 -> 1 bit
+        w.write_bit(true).unwrap(); // payload bit = 1
+        w.write_bits_be(0b01001, 5).unwrap(); // 1: Unit
+        w.write_bits_be(0b00000, 5).unwrap(); // 2: Comp(0, 1)
+        encode_natural(2, w).unwrap();
+        encode_natural(1, w).unwrap();
+    });
+    check_committed_program_against_library("word_1bit", &word_1bit);
+
+    // Word length natural `33` (exceeds max 32 -> log 32): rejected immediately on both paths.
+    let word_too_wide = encode_bits(|w| {
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b10, 2).unwrap(); // Word
+        encode_natural(33, w).unwrap();
+    });
+    let _ = sequentia_contracts::budget::take_finished();
+    assert!(matches!(
+        gate_foreign_program(&word_too_wide, None, &bounds),
+        Err(ForeignProgramError::Malformed(_))
+    ));
+    let took: u64 = sequentia_contracts::budget::take_finished()
+        .into_iter()
+        .map(|(terms, _)| terms.iter().sum::<u64>())
+        .sum();
+    assert!(took < 64, "word_too_wide: expected negligible steps, took {took}");
+    assert!(read_program(&word_too_wide).is_err());
+    assert!(CommitNode::decode::<_, Elements>(BitIter::from(word_too_wide.as_slice())).is_err());
+
+    // Word length natural `4` (`log = 3`, 8-bit payload) with only 7 trailing bits left in the
+    // final byte: rejected immediately as `Malformed` on both paths.
+    let word_truncated = encode_bits(|w| {
+        encode_natural(1, w).unwrap();
+        w.write_bits_be(0b10, 2).unwrap(); // Word
+        encode_natural(4, w).unwrap(); // 6 bits -> 9 bits total (2 bytes), only 7 bits remain < 8
+    });
+    assert!(matches!(
+        gate_foreign_program(&word_truncated, None, &bounds),
+        Err(ForeignProgramError::Malformed(_))
+    ));
+    assert!(read_program(&word_truncated).is_err());
+    assert!(CommitNode::decode::<_, Elements>(BitIter::from(word_truncated.as_slice())).is_err());
+}
+
+/// Builds a canonical maximally-shared DAG producing a 1-bit sum doubled
+/// `doublings` times (`width = 2^doublings`), then discarding it via `Comp(..., Unit)`.
+fn build_doubled_product_program(doublings: usize) -> Vec<u8> {
+    // 0: Unit (1 -> 1)
+    // 1: InjL(0) (1 -> 1 + 1, width = 1, depth = 2)
+    // 2..=doublings+1: Pair(k-1, k-1) (1 -> T_k, width = 2^(k-1), depth = k+1)
+    // doublings+2: Unit (T_doublings -> 1)
+    // doublings+3: Comp(doublings+1, doublings+2) (1 -> 1)
+    let total = doublings + 4;
+    encode_bits(|w| {
+        encode_natural(total, w).unwrap();
+        w.write_bits_be(0b01001, 5).unwrap(); // 0: Unit
+        w.write_bits_be(0b00100, 5).unwrap(); // 1: InjL(0)
+        encode_natural(1, w).unwrap();
+        for _ in 0..doublings {
+            w.write_bits_be(0b00010, 5).unwrap(); // Pair(prev, prev)
+            encode_natural(1, w).unwrap();
+            encode_natural(1, w).unwrap();
+        }
+        w.write_bits_be(0b01001, 5).unwrap(); // doublings+2: Unit (T_d -> 1)
+        w.write_bits_be(0b00000, 5).unwrap(); // doublings+3: Comp(doublings+1, doublings+2)
+        encode_natural(2, w).unwrap();
+        encode_natural(1, w).unwrap();
+    })
+}
+
+#[test]
+fn deep_doubled_product_saturates_cost_like_c_analyse_bounds() {
+    const UBOUNDED_MAX: u64 = 0xffff_ffff;
+
+    // Depth 32 (`2^32` bits, overflows `u32::MAX`) and depth 64 (`2^64` bits,
+    // overflows `u64::MAX`, well within `MAX_TYPE_DEPTH = 512`): C
+    // `simplicity_computeTypeAnalyses` saturates `bitSize` at `UBOUNDED_MAX`
+    // (`0xffff_ffff`), and `simplicity_analyseBounds` saturates cost at `0xffff_ffff`.
+    for doublings in [32usize, 64usize] {
+        let prog = build_doubled_product_program(doublings);
+        let summary = gate_foreign_program(&prog, None, &ForeignProgramBounds::DEFAULT)
+            .unwrap_or_else(|e| panic!("doublings={doublings}: gate failed: {e}"));
+        let facts = read_program(&prog)
+            .unwrap_or_else(|e| panic!("doublings={doublings}: read_program failed: {e}"));
+        let commit = CommitNode::decode::<_, Elements>(BitIter::from(prog.as_slice()))
+            .unwrap_or_else(|e| panic!("doublings={doublings}: CommitNode::decode failed: {e}"));
+
+        assert_eq!(summary.cmr, commit.cmr(), "doublings={doublings}: CMR mismatch");
+        assert_eq!(summary.ih_root, commit.ihr(), "doublings={doublings}: IHR mismatch");
+        assert_eq!(
+            summary.max_type_depth,
+            doublings + 2,
+            "doublings={doublings}: type depth mismatch"
+        );
+        assert_eq!(
+            summary.estimated_cost, UBOUNDED_MAX,
+            "doublings={doublings}: gate cost must saturate at UBOUNDED_MAX"
+        );
+        assert_eq!(
+            facts.cost_milli, UBOUNDED_MAX,
+            "doublings={doublings}: cost_program_milli must saturate at UBOUNDED_MAX"
+        );
+        assert_eq!(
+            facts.fail_at_zero_milli, UBOUNDED_MAX,
+            "doublings={doublings}: bound_of must saturate at UBOUNDED_MAX"
+        );
+
+        let tight = ForeignProgramBounds {
+            max_cost_milli: Some(UBOUNDED_MAX - 1),
+            ..ForeignProgramBounds::DEFAULT
+        };
+        assert_eq!(
+            gate_foreign_program(&prog, None, &tight),
+            Err(ForeignProgramError::CostExceeded {
+                cost_milli: UBOUNDED_MAX,
+                max_cost_milli: UBOUNDED_MAX - 1,
+            })
+        );
+    }
 }

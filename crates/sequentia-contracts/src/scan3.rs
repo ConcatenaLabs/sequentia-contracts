@@ -26,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 use simplicityhl::elements::hashes::{sha256, Hash as _, HashEngine as _};
 use simplicityhl::simplicity::encode::encode_natural;
 use simplicityhl::simplicity::jet::{Elements, Jet};
-use simplicityhl::simplicity::{BitIter, BitWriter, Cmr, FailEntropy, Ihr};
+use simplicityhl::simplicity::{BitIter, BitWriter, Cmr, Cost, FailEntropy, Ihr};
 
 use crate::budget::{self, charge, charge_len};
 
@@ -364,6 +364,8 @@ impl TypeBuilder {
         self.entries.push(TypeEntry {
             kind: TypeKind::Prod(a, b),
             tmr,
+            // Saturates at u64::MAX; cost analysis clamps to COST_CAP (0xffff_ffff),
+            // matching C `simplicity_computeTypeAnalyses` (`bounded_add` on `ubounded`).
             bit_width: ea.bit_width.saturating_add(eb.bit_width),
             depth: ea.depth.max(eb.depth).saturating_add(1),
         });
@@ -684,6 +686,36 @@ fn early<E>(_: E) -> ForeignProgramError {
     ForeignProgramError::Malformed("the program does not decode: the bits end early".to_string())
 }
 
+/// Resolves a node's child back-offset `back` at `index`, requiring
+/// `1 <= back <= index` so the child index is strictly less than `index`.
+fn resolve_back_offset(index: usize, back: usize) -> Result<usize, ForeignProgramError> {
+    if back == 0 {
+        return Err(ForeignProgramError::Malformed(
+            "the program does not decode: a node refers to itself".to_string(),
+        ));
+    }
+    index.checked_sub(back).ok_or_else(|| {
+        ForeignProgramError::Malformed(
+            "the program does not decode: a node refers past the start".to_string(),
+        )
+    })
+}
+
+/// Converts a word length natural `n` (`1..=32`) into its base-2 log (`0..=31`).
+fn word_log_from_natural(n: u32) -> Result<u32, ForeignProgramError> {
+    let log = n.checked_sub(1).ok_or_else(|| {
+        ForeignProgramError::Malformed(
+            "the program does not decode: a word length cannot be zero".to_string(),
+        )
+    })?;
+    if log >= 32 {
+        return Err(ForeignProgramError::Malformed(
+            "the program does not decode: a word is too wide".to_string(),
+        ));
+    }
+    Ok(log)
+}
+
 /// Verifies canonical left-to-right post-order without recursion, matching
 /// `simplicity_verifyCanonicalOrder`.
 fn verify_canonical_order(nodes: &[Scanned], max_steps: u64) -> Result<(), ForeignProgramError> {
@@ -700,6 +732,11 @@ fn verify_canonical_order(nodes: &[Scanned], max_steps: u64) -> Result<(), Forei
         charge(1).map_err(|e| map_charge_err(e, max_steps))?;
         let (a, b) = nodes.get(top).map_or((None, None), Scanned::children);
         if let Some(child) = a {
+            if child >= top {
+                return Err(ForeignProgramError::Malformed(
+                    "the program does not decode: program not in canonical order".into(),
+                ));
+            }
             if bottom < child {
                 if let Some(slot) = aux.get_mut(child) {
                     *slot = top;
@@ -712,6 +749,11 @@ fn verify_canonical_order(nodes: &[Scanned], max_steps: u64) -> Result<(), Forei
             }
         }
         if let Some(child) = b {
+            if child >= top {
+                return Err(ForeignProgramError::Malformed(
+                    "the program does not decode: program not in canonical order".into(),
+                ));
+            }
             if bottom < child {
                 if let Some(slot) = aux.get_mut(child) {
                     *slot = top;
@@ -792,11 +834,7 @@ pub(crate) fn scan_with_bounds(
                     "the program does not decode: a node refers past the start".to_string(),
                 )
             })?;
-            index.checked_sub(back).ok_or_else(|| {
-                ForeignProgramError::Malformed(
-                    "the program does not decode: a node refers past the start".to_string(),
-                )
-            })
+            resolve_back_offset(index, back)
         };
         let node = if bits.read_bit().map_err(early)? {
             if bits.read_bit().map_err(early)? {
@@ -807,7 +845,7 @@ pub(crate) fn scan_with_bounds(
                 let n: u32 = bits.read_natural(Some(32u32)).map_err(|_| {
                     ForeignProgramError::Malformed("the program does not decode: a word is too wide".to_string())
                 })?;
-                let log = n.saturating_sub(1);
+                let log = word_log_from_natural(n)?;
                 let width = 1usize.checked_shl(log).unwrap_or(usize::MAX);
                 if width > bits_left(bytes.len(), bits.n_total_read()) {
                     return Err(ForeignProgramError::Malformed(
@@ -1720,11 +1758,14 @@ fn width_capped(type_dag: &[TypeEntry], idx: usize) -> u64 {
 }
 
 fn jet_cost(j: &Elements) -> Result<u64, String> {
-    let s = format!("{:?}", j.cost());
-    s.trim_start_matches("Cost(")
-        .trim_end_matches(')')
+    let c = j.cost();
+    let raw: u32 = format!("{c}")
         .parse()
-        .map_err(|_| "a jet's cost does not read".to_string())
+        .map_err(|_| "a jet's cost does not read".to_string())?;
+    if Cost::from_milliweight(raw) != c {
+        return Err("a jet's cost does not match".to_string());
+    }
+    Ok(u64::from(raw))
 }
 
 /// Static execution cost bound in milli weight units, matching
@@ -1939,6 +1980,13 @@ fn build_cost_nodes(p: &DecodedProgram, cannot: &[bool]) -> Result<Option<Vec<Sc
 /// Computes the cost bound of a committed program's cost program, in milli
 /// weight units.
 pub(crate) fn cost_program_milli(p: &DecodedProgram) -> Result<u64, String> {
+    cost_program_milli_with_bounds(p, &ForeignProgramBounds::DEFAULT)
+}
+
+fn cost_program_milli_with_bounds(
+    p: &DecodedProgram,
+    bounds: &ForeignProgramBounds,
+) -> Result<u64, String> {
     let cannot = cannot_succeed(&p.nodes)?;
     if cannot.last().copied().unwrap_or(true) {
         return Err(
@@ -1948,7 +1996,12 @@ pub(crate) fn cost_program_milli(p: &DecodedProgram) -> Result<u64, String> {
     let Some(cp_nodes) = build_cost_nodes(p, &cannot)? else {
         return bound_of(p);
     };
-    let inf = infer_with_bounds(&cp_nodes, &ForeignProgramBounds::DEFAULT, false)
+    // `count_in_measures` is false so re-inferring the pruned cost program does
+    // not double-count a program already counted on decode against the reading's
+    // `MAX_TYPE_VARS` cap; this call remains strictly bounded by
+    // `bounds.max_type_vars` (clamped to `MAX_TYPE_VARS`) and the active
+    // reading's step allowance.
+    let inf = infer_with_bounds(&cp_nodes, bounds, false)
         .map_err(|e| format!("the cost program does not type: {e}"))?;
     bound_of_nodes(&cp_nodes, &inf.type_dag, &inf.arrows)
 }
@@ -2162,6 +2215,11 @@ pub(crate) fn cost_program_encoded(p: &DecodedProgram) -> Result<(u64, Vec<u8>, 
             encode_without_witness(&p.nodes, &p.cmrs, &p.above_witness, &p.type_dag, &p.arrows)?;
         return Ok((cost, bytes, hidden));
     };
+    // `count_in_measures` is false so re-inferring the pruned cost program does
+    // not double-count a program already counted on decode against the reading's
+    // `MAX_TYPE_VARS` cap; this call remains strictly bounded by
+    // `ForeignProgramBounds::DEFAULT.max_type_vars` (`MAX_TYPE_VARS`) and the
+    // active reading's step allowance.
     let inf = infer_with_bounds(&cp_nodes, &ForeignProgramBounds::DEFAULT, false)
         .map_err(|e| format!("the cost program does not type: {e}"))?;
     let cost = bound_of_nodes(&cp_nodes, &inf.type_dag, &inf.arrows)?;
@@ -2248,7 +2306,7 @@ fn gate_inner(
             if cannot.last().copied().unwrap_or(true) {
                 bound_of(&decoded)
             } else {
-                cost_program_milli(&decoded)
+                cost_program_milli_with_bounds(&decoded, b)
             }
         };
         cost_res.map_err(|e| map_charge_err(e, b.max_steps))?
@@ -2287,10 +2345,12 @@ mod tests {
     use std::str::FromStr;
 
     use super::{
-        bip340_iv, infer, word_cmr, Scanned, WordBits, IDENTITY_IV, MAX_TYPE_VARS, PROD_TMR_IV,
-        SUM_TMR_IV, UNIT_TMR, WITNESS_IMR_IV,
+        bip340_iv, infer, jet_cost, resolve_back_offset, verify_canonical_order, word_cmr,
+        word_log_from_natural, ForeignProgramBounds, ForeignProgramError, Scanned, WordBits,
+        IDENTITY_IV, MAX_TYPE_VARS, PROD_TMR_IV, SUM_TMR_IV, UNIT_TMR, WITNESS_IMR_IV,
     };
-    use simplicityhl::simplicity::Cmr;
+    use simplicityhl::simplicity::jet::{Elements, Jet};
+    use simplicityhl::simplicity::{Cmr, Cost};
 
     fn vars(nodes: &[Scanned]) -> Result<u64, String> {
         crate::budget::reading(|| {
@@ -2349,5 +2409,93 @@ mod tests {
         });
         assert!(r.unwrap_err().contains("type variables, over the limit"));
         assert!(vars(&one).is_ok(), "each program alone is under the limit");
+    }
+
+    #[test]
+    fn resolve_back_offset_rejects_zero_and_past_start() {
+        assert!(matches!(
+            resolve_back_offset(0, 0),
+            Err(ForeignProgramError::Malformed(_))
+        ));
+        assert!(matches!(
+            resolve_back_offset(1, 0),
+            Err(ForeignProgramError::Malformed(_))
+        ));
+        assert!(matches!(
+            resolve_back_offset(5, 0),
+            Err(ForeignProgramError::Malformed(_))
+        ));
+        assert!(matches!(
+            resolve_back_offset(0, 1),
+            Err(ForeignProgramError::Malformed(_))
+        ));
+        assert!(matches!(
+            resolve_back_offset(1, 2),
+            Err(ForeignProgramError::Malformed(_))
+        ));
+        assert_eq!(resolve_back_offset(1, 1), Ok(0));
+        assert_eq!(resolve_back_offset(5, 1), Ok(4));
+        assert_eq!(resolve_back_offset(5, 5), Ok(0));
+    }
+
+    #[test]
+    fn verify_canonical_order_rejects_self_edges_immediately() {
+        let cases: &[(&str, &[Scanned])] = &[
+            ("injl_self_0", &[Scanned::InjL(0)]),
+            ("unit_injl_self_1", &[Scanned::Unit, Scanned::InjL(1)]),
+            ("comp_self_0_0", &[Scanned::Comp(0, 0)]),
+            ("unit_comp_self_1_0", &[Scanned::Unit, Scanned::Comp(1, 0)]),
+            ("unit_comp_self_0_1", &[Scanned::Unit, Scanned::Comp(0, 1)]),
+            ("unit_injl_oob_2", &[Scanned::Unit, Scanned::InjL(2)]),
+            ("forward_edge", &[Scanned::InjL(1), Scanned::Unit]),
+        ];
+        for (name, dag) in cases {
+            let (res, steps) = crate::budget::reading(|| {
+                let before = crate::budget::steps_taken();
+                let res = verify_canonical_order(dag, ForeignProgramBounds::DEFAULT.max_steps);
+                let took = crate::budget::steps_taken().saturating_sub(before);
+                Ok((res, took))
+            })
+            .unwrap();
+            assert!(
+                matches!(res, Err(ForeignProgramError::Malformed(_))),
+                "{name}: expected Malformed, got {res:?}"
+            );
+            assert!(
+                steps <= 4,
+                "{name}: expected negligible steps, took {steps}"
+            );
+        }
+    }
+
+    #[test]
+    fn word_log_from_natural_rejects_zero_and_overwide() {
+        assert!(matches!(
+            word_log_from_natural(0),
+            Err(ForeignProgramError::Malformed(_))
+        ));
+        assert_eq!(word_log_from_natural(1), Ok(0));
+        assert_eq!(word_log_from_natural(32), Ok(31));
+        assert!(matches!(
+            word_log_from_natural(33),
+            Err(ForeignProgramError::Malformed(_))
+        ));
+        assert!(matches!(
+            word_log_from_natural(u32::MAX),
+            Err(ForeignProgramError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn every_elements_jet_cost_roundtrips() {
+        for j in Elements::ALL {
+            let milli = jet_cost(&j).unwrap_or_else(|e| panic!("jet {j:?}: {e}"));
+            let raw = u32::try_from(milli).unwrap_or_else(|_| panic!("jet {j:?}: cost overflow"));
+            assert_eq!(
+                Cost::from_milliweight(raw),
+                j.cost(),
+                "jet {j:?}: parsed cost does not match j.cost()"
+            );
+        }
     }
 }
