@@ -373,8 +373,19 @@ impl TypeBuilder {
         idx
     }
 
-    pub(crate) fn import(&mut self, s: &Structure) -> usize {
+    /// Imports `s` into this builder, charging its imported entry count via
+    /// `charge_step` before allocating or hashing any entry.
+    pub(crate) fn import_metered<E>(
+        &mut self,
+        s: &Structure,
+        mut charge_step: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<usize, E> {
+        let invalid_root = s.root >= s.nodes.len();
         let end = s.root.saturating_add(1).min(s.nodes.len());
+        let cost = u64::try_from(end)
+            .unwrap_or(u64::MAX)
+            .saturating_add(u64::from(invalid_root));
+        charge_step(cost)?;
         let mut map = Vec::with_capacity(end);
         for i in 0..end {
             let mapped = match s.nodes.get(i).map(|e| e.kind) {
@@ -392,7 +403,14 @@ impl TypeBuilder {
             };
             map.push(mapped);
         }
-        map.get(s.root).copied().unwrap_or_else(|| self.unit())
+        Ok(map.get(s.root).copied().unwrap_or_else(|| self.unit()))
+    }
+
+    pub(crate) fn import(&mut self, s: &Structure) -> usize {
+        match self.import_metered(s, |_| Ok::<(), std::convert::Infallible>(())) {
+            Ok(idx) => idx,
+            Err(never) => match never {},
+        }
     }
 
     pub(crate) fn finish(self, root: usize) -> Structure {
@@ -2374,8 +2392,9 @@ mod tests {
 
     use super::{
         bip340_iv, infer, jet_cost, resolve_back_offset, verify_canonical_order, word_cmr,
-        word_log_from_natural, ForeignProgramBounds, ForeignProgramError, Scanned, WordBits,
-        IDENTITY_IV, MAX_TYPE_VARS, PROD_TMR_IV, SUM_TMR_IV, UNIT_TMR, WITNESS_IMR_IV,
+        word_log_from_natural, ForeignProgramBounds, ForeignProgramError, Scanned, Structure,
+        TypeBuilder, WordBits, IDENTITY_IV, MAX_TYPE_VARS, PROD_TMR_IV, SUM_TMR_IV, UNIT_TMR,
+        WITNESS_IMR_IV,
     };
     use simplicityhl::simplicity::jet::{Elements, Jet};
     use simplicityhl::simplicity::{Cmr, Cost};
@@ -2525,5 +2544,143 @@ mod tests {
                 "jet {j:?}: parsed cost does not match j.cost()"
             );
         }
+    }
+
+    struct AllowanceReset;
+    impl Drop for AllowanceReset {
+        fn drop(&mut self) {
+            crate::budget::set_test_allowance(None);
+        }
+    }
+
+    fn word_structure(bits: u32) -> Structure {
+        let mut w = Structure::sum(&Structure::unit(), &Structure::unit());
+        let mut cur = 1u32;
+        while cur < bits {
+            w = Structure::product(&w, &w);
+            cur *= 2;
+        }
+        w
+    }
+
+    #[test]
+    fn type_builder_import_metered_charges_entry_count_and_preserves_structure() {
+        let w8 = word_structure(8);
+        let w16 = word_structure(16);
+        let sum = Structure::sum(&w8, &w16);
+        let (sub_left, sub_right) = sum.as_sum().unwrap();
+        assert!(sub_left.root + 1 < sub_left.nodes.len());
+        assert!(sub_right.root > sub_left.root);
+
+        // Late-index small child inside a larger shared table with unrelated preceding entries.
+        let nested = Structure::product(&Structure::sum(&word_structure(64), &word_structure(32)), &w8);
+        let (_, late_small) = nested.as_product().unwrap();
+        assert!(late_small.root < late_small.nodes.len());
+        assert!(late_small.nodes.len() > 8);
+
+        let cases = [
+            ("unit", Structure::unit()),
+            ("w8", w8),
+            ("sum_w8_w16", sum),
+            ("sub_left", sub_left),
+            ("sub_right", sub_right),
+            ("late_small", late_small),
+        ];
+
+        for (name, s) in cases {
+            let expected_entries = (s.root + 1).min(s.nodes.len()) as u64;
+            let (rebuilt, took) = crate::budget::reading(|| {
+                let mut b = TypeBuilder::default();
+                let before = crate::budget::steps_taken();
+                let root = b.import_metered(&s, crate::budget::charge)?;
+                let took = crate::budget::steps_taken().saturating_sub(before);
+                Ok((b.finish(root), took))
+            })
+            .unwrap();
+            assert_eq!(took, expected_entries, "{name}: charged step count mismatch");
+            assert_eq!(rebuilt.tmr(), s.tmr(), "{name}: tmr mismatch");
+            assert_eq!(rebuilt.bit_width(), s.bit_width(), "{name}: bit_width mismatch");
+            assert_eq!(rebuilt.depth(), s.depth(), "{name}: depth mismatch");
+        }
+    }
+
+    #[test]
+    fn type_builder_import_metered_refuses_when_allowance_exhausted() {
+        let w256 = word_structure(256);
+        let entries = (w256.root + 1).min(w256.nodes.len()) as u64;
+        assert_eq!(entries, 10);
+
+        // Scoped step limit: one short refuses before mutating builder; exact succeeds.
+        let mut b_short = TypeBuilder::default();
+        let err = crate::budget::with_step_limit(entries - 1, || {
+            b_short.import_metered(&w256, crate::budget::charge)
+        })
+        .unwrap_err();
+        assert!(err.contains("over the limit"), "{err}");
+        assert!(b_short.entries.is_empty(), "refused import must not mutate builder");
+
+        let ok = crate::budget::with_step_limit(entries, || {
+            let mut b = TypeBuilder::default();
+            let root = b.import_metered(&w256, crate::budget::charge)?;
+            Ok(b.finish(root))
+        })
+        .unwrap();
+        assert_eq!(ok.tmr(), w256.tmr());
+
+        // Active reading allowance: refuses cleanly once exhausted.
+        let _reset = AllowanceReset;
+        crate::budget::set_test_allowance(Some(entries - 1));
+        let mut b_allow = TypeBuilder::default();
+        let err = crate::budget::reading(|| {
+            b_allow.import_metered(&w256, crate::budget::charge)
+        })
+        .unwrap_err();
+        assert!(err.contains("over the limit"), "{err}");
+        assert!(b_allow.entries.is_empty(), "refused import must not mutate builder");
+    }
+
+    #[test]
+    fn type_builder_import_metered_charges_malformed_empty_and_out_of_range_roots() {
+        let empty = Structure { nodes: std::sync::Arc::from([]), root: 0 };
+        let mut b_empty = TypeBuilder::default();
+        let err = crate::budget::with_step_limit(0, || {
+            b_empty.import_metered(&empty, crate::budget::charge)
+        })
+        .unwrap_err();
+        assert!(err.contains("over the limit"), "{err}");
+        assert!(b_empty.entries.is_empty(), "refused empty import must not mutate builder");
+
+        let (rebuilt_empty, took_empty) = crate::budget::reading(|| {
+            let mut b = TypeBuilder::default();
+            let before = crate::budget::steps_taken();
+            let root = b.import_metered(&empty, crate::budget::charge)?;
+            let took = crate::budget::steps_taken().saturating_sub(before);
+            Ok((b.finish(root), took))
+        })
+        .unwrap();
+        assert_eq!(took_empty, 1);
+        assert_eq!(rebuilt_empty.tmr(), Structure::unit().tmr());
+
+        let w8 = word_structure(8);
+        let oob = Structure { nodes: std::sync::Arc::clone(&w8.nodes), root: w8.nodes.len() };
+        let expected_oob = (w8.nodes.len() as u64) + 1;
+        let mut b_oob = TypeBuilder::default();
+        let err = crate::budget::with_step_limit(expected_oob - 1, || {
+            b_oob.import_metered(&oob, crate::budget::charge)
+        })
+        .unwrap_err();
+        assert!(err.contains("over the limit"), "{err}");
+        assert!(b_oob.entries.is_empty(), "refused out-of-range import must not mutate builder");
+
+        let (rebuilt_oob, took_oob) = crate::budget::reading(|| {
+            let mut b = TypeBuilder::default();
+            let before = crate::budget::steps_taken();
+            let root = b.import_metered(&oob, crate::budget::charge)?;
+            let took = crate::budget::steps_taken().saturating_sub(before);
+            Ok((b.finish(root), took))
+        })
+        .unwrap();
+        assert_eq!(took_oob, expected_oob);
+        assert_eq!(rebuilt_oob.tmr(), Structure::unit().tmr());
     }
 }
