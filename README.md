@@ -407,6 +407,85 @@ Rust stable and a C compiler (the crate builds the Simplicity C library).
 cargo test
 ```
 
+## Contributing
+
+Pull requests target `main`. Node and consensus conventions live in
+`doc/sequentia/` of the [`Sequentia`](https://github.com/ConcatenaLabs/Sequentia)
+repository.
+
+### Invariants
+
+- **Compiler pinning.** A commitment Merkle root depends on the compiler
+  version, so a version bump can move every address. Change `simplicityhl` only
+  in `crates/sequentia-contracts/Cargo.toml` (pinned with `=`), update
+  `COMPILER_VERSION` in `crates/sequentia-contracts/src/lib.rs`, run the parity
+  gate, and recompile every program to compare its root before merging.
+- **Parity gate.** Never add an entry to `parity/allowlist.txt` for a difference
+  in a jet, a cost, the decoder, type inference, or the budget check: such a
+  difference means programs built here can be refused on the chain. The Rust jet
+  table (names, costs, roots) has no allow-list at all. Update an allow-list
+  entry's content hashes only after reading the diff.
+- **Lints.** Do not add a program that uses `lbtc_asset` or a relative-timelock
+  jet under any spelling (the only exceptions are the reject fixtures in
+  `lints/fixtures/reject/`). For a relative lock, use the pattern in
+  `lints/fixtures/accept/safe_distance.simf`. A program passes only when it
+  compiles so that the compiled layer runs; `--source-only` is for helpers and
+  templates alone, and a program with imports is linted as Simplex builds it
+  (`seqc lint --project` or `--dep`).
+- **Asset byte order.** Asset ids inside a Simplicity program are in internal
+  byte order, the reverse of the hex the node RPC prints.
+- **Published templates and vectors.** A template is immutable once published:
+  its hash is its identity and addresses derived from it are in use. Change a
+  program or template only as a new template (a new directory or a new
+  `version`), then seal it with `seqc descriptor seal` and regenerate its
+  vectors with `seqc descriptor vectors`. Never edit a vector by hand, and
+  verify that the mirrors still agree.
+- **Shared helpers.** Helpers are compiled into every program that includes
+  them, so changing a helper changes the commitment root of every program that
+  includes it. Add a new function rather than modifying one a published template
+  uses, rerun `h1`, and update `docs/helpers.md` with what it measures.
+- **Mirrors.** The Python, JavaScript, and Go mirrors read descriptor versions 1
+  and 2 using only their standard libraries and must remain compiler-free and
+  dependency-free. Version 3 is read by the Rust crate alone; do not add a
+  version 3 path to any mirror.
+- **Cross-reader parity.** Any lexical rule (`docs/descriptor.md`, "The file's
+  text") or version 1 and 2 rule goes into the Rust crate and all three mirrors
+  together, with a case in `mirrors/fixtures/lexical.json` or
+  `mirrors/fixtures/refusals.json` that names the reason; every reader's tests
+  run every case.
+- **Bounded reading and typed answers.** Every loop and recursion whose count
+  the input controls charges before its work, and every public function that
+  works on input runs as a reading (`docs/descriptor.md`, "How a reading is kept
+  short"; a debug build stops at a charge or recursion outside one). Every
+  refusal is built inside the reading and truncated by
+  `descriptor::cut_refusal`; descriptor and vector files enter through
+  `descriptor::read_file`, Simplicity sources through `descriptor::read_source`,
+  and command streams under a size limit; input-keyed sets and maps are ordered,
+  not hashed. The step estimate in `crates/sequentia-contracts/src/budget.rs`
+  chose the allowance and is not a claim of the specification. In `api::call`,
+  every value under `established` has a type from `api::established` built from
+  what derived or checked it (file text stays under `claimed`); add a type there
+  and a schema assertion in `crates/sequentia-contracts/tests/api.rs` for any
+  new field.
+- **Regtest negative tests and activation.** Simplicity is inactive on a custom
+  chain unless the node starts with `-evbparams=simplicity:-1:::` (the form
+  `simplicity:0:::` only activates at height 384, leaving `0xbe` outputs
+  spendable by anyone until then). Every negative test must be refused in a
+  block via `generateblock` (using `reject()`, with a control transaction for
+  failed assertions) and assert its expected refusal reason; never turn a
+  negative test into a probe that records whatever happens.
+
+### Checks before merging
+
+- Run `cargo test`, and with a Sequentia node checkout run
+  `python3 parity/parity_gate.py --node /path/to/Sequentia/src/simplicity`.
+- Whenever a change touches a program, the harness, or `seqc`, run
+  `harness/run.py` locally and commit the updated records in `harness/records/`
+  together with the regenerated `docs/harness-sizes.md` (`harness/compare.py`),
+  since CI keeps harness records only as run artifacts and commits nothing.
+- Each harness test starts and stops its own `sequentiad`; do not leave a node
+  running (`harness/tmp/` holds data directories only for failed tests).
+
 ## License
 
 MIT
