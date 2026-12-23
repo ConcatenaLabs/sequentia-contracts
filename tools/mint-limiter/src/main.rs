@@ -271,6 +271,7 @@ fn instance(a: &Args) -> Res<Instance> {
         Value::String(s) => BlockHash::from_str(s).map_err(e)?,
         _ => return fail(format!("{path}: genesis names the chain: a block hash")),
     };
+    check_genesis(genesis)?;
     let inst = Instance {
         params: strings(&v["params"], "params")?,
         genesis,
@@ -486,7 +487,35 @@ fn contract(
     Ok((tree, derived))
 }
 
+/// Placeholder Sequentia mainnet genesis in the node's chainparams.cpp before
+/// mainnet launch; never silently treat it as a local regtest chain.
+const SEQUENTIA_MAINNET_PLACEHOLDER_GENESIS: &str =
+    "35770fd00f7a4ce6cc550b3682ca9cd5b07e2cff4f0478ac0ecaf29de5638660";
+const BITCOIN_MAINNET_GENESIS: &str =
+    "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
+
+fn check_genesis(genesis: BlockHash) -> Res<()> {
+    let seq_mainnet = BlockHash::from_str(SEQUENTIA_MAINNET_PLACEHOLDER_GENESIS).map_err(e)?;
+    if genesis == seq_mainnet {
+        return fail(
+            "Sequentia mainnet is not supported by this build yet: mainnet key derivation (m/8383h/0h) \
+             and network parameters are not finalised; refusing to treat it as regtest",
+        );
+    }
+    if genesis == SimplicityNetwork::Liquid.genesis_block_hash()
+        || genesis == SimplicityNetwork::LiquidTestnet.genesis_block_hash()
+    {
+        return fail("Liquid networks are not supported by this Sequentia build");
+    }
+    let btc_mainnet = BlockHash::from_str(BITCOIN_MAINNET_GENESIS).map_err(e)?;
+    if genesis == btc_mainnet {
+        return fail("Bitcoin mainnet is not a Sequentia chain");
+    }
+    Ok(())
+}
+
 fn network(inst: &Instance) -> Res<SimplicityNetwork> {
+    check_genesis(inst.genesis)?;
     if inst.genesis == SimplicityNetwork::SequentiaTestnet.genesis_block_hash() {
         return Ok(SimplicityNetwork::SequentiaTestnet);
     }
@@ -1288,6 +1317,7 @@ fn cmd_instance(a: &Args) -> Res<Value> {
         return fail("--token is not the explicit reissuance token of --asset: an explicit mint could never spend it");
     }
     let genesis = BlockHash::from_str(a.get("genesis")?).map_err(e)?;
+    check_genesis(genesis)?;
     let window: u16 = a.get("window")?.parse().map_err(e)?;
     let allowance: u64 = a.get("allowance")?.parse().map_err(e)?;
     let delay: u16 = a.get("recovery-delay")?.parse().map_err(e)?;
@@ -1480,5 +1510,38 @@ mod tests {
         assert_eq!(t.descriptor.template_hash, TEMPLATE_HASH);
         let given = BTreeMap::from([("template".to_string(), dir.display().to_string())]);
         assert_eq!(template(&args(given)).unwrap().sources, t.sources);
+    }
+
+    #[test]
+    fn network_refuses_mainnet_and_liquid_and_accepts_testnet_or_regtest() {
+        let testnet = inst();
+        assert_eq!(network(&testnet).unwrap(), SimplicityNetwork::SequentiaTestnet);
+
+        let mut custom = inst();
+        custom.genesis = BlockHash::from_str(
+            "1111111111111111111111111111111111111111111111111111111111111111",
+        )
+        .unwrap();
+        assert!(matches!(
+            network(&custom).unwrap(),
+            SimplicityNetwork::SequentiaRegtest { genesis_hash, .. } if genesis_hash == custom.genesis
+        ));
+
+        for forbidden in [
+            SEQUENTIA_MAINNET_PLACEHOLDER_GENESIS,
+            BITCOIN_MAINNET_GENESIS,
+        ] {
+            let mut bad = inst();
+            bad.genesis = BlockHash::from_str(forbidden).unwrap();
+            assert!(network(&bad).is_err(), "must refuse {forbidden}");
+        }
+        for liquid in [
+            SimplicityNetwork::Liquid.genesis_block_hash(),
+            SimplicityNetwork::LiquidTestnet.genesis_block_hash(),
+        ] {
+            let mut bad = inst();
+            bad.genesis = liquid;
+            assert!(network(&bad).is_err(), "must refuse Liquid genesis {liquid}");
+        }
     }
 }

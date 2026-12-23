@@ -436,6 +436,7 @@ fn instance_from(v: &Value, t: &Template) -> Res<Instance> {
         Value::String(s) => BlockHash::from_str(s).map_err(e)?,
         _ => return fail("genesis names the chain: a block hash"),
     };
+    check_genesis(genesis)?;
     Ok(Instance {
         params: strings(&v["params"], "params")?,
         genesis,
@@ -529,17 +530,45 @@ fn contract(
     Ok((tree, derived))
 }
 
-fn network(inst: &Instance, any_asset: AssetId) -> SimplicityNetwork {
+/// Placeholder Sequentia mainnet genesis in the node's chainparams.cpp before
+/// mainnet launch; never silently treat it as a local regtest chain.
+const SEQUENTIA_MAINNET_PLACEHOLDER_GENESIS: &str =
+    "35770fd00f7a4ce6cc550b3682ca9cd5b07e2cff4f0478ac0ecaf29de5638660";
+const BITCOIN_MAINNET_GENESIS: &str =
+    "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
+
+fn check_genesis(genesis: BlockHash) -> Res<()> {
+    let seq_mainnet = BlockHash::from_str(SEQUENTIA_MAINNET_PLACEHOLDER_GENESIS).map_err(e)?;
+    if genesis == seq_mainnet {
+        return fail(
+            "Sequentia mainnet is not supported by this build yet: mainnet key derivation (m/8383h/0h) \
+             and network parameters are not finalised; refusing to treat it as regtest",
+        );
+    }
+    if genesis == SimplicityNetwork::Liquid.genesis_block_hash()
+        || genesis == SimplicityNetwork::LiquidTestnet.genesis_block_hash()
+    {
+        return fail("Liquid networks are not supported by this Sequentia build");
+    }
+    let btc_mainnet = BlockHash::from_str(BITCOIN_MAINNET_GENESIS).map_err(e)?;
+    if genesis == btc_mainnet {
+        return fail("Bitcoin mainnet is not a Sequentia chain");
+    }
+    Ok(())
+}
+
+fn network(inst: &Instance, any_asset: AssetId) -> Res<SimplicityNetwork> {
+    check_genesis(inst.genesis)?;
     if inst.genesis == SimplicityNetwork::SequentiaTestnet.genesis_block_hash() {
-        return SimplicityNetwork::SequentiaTestnet;
+        return Ok(SimplicityNetwork::SequentiaTestnet);
     }
     // A local chain. Its policy asset is one fee asset among any, and nothing
     // here pays a fee through the framework, so an asset of the instance
     // stands in.
-    SimplicityNetwork::SequentiaRegtest {
+    Ok(SimplicityNetwork::SequentiaRegtest {
         policy_asset: any_asset,
         genesis_hash: inst.genesis,
-    }
+    })
 }
 
 /// The program's witness values: the parameters and slots by name, `fixed`
@@ -825,6 +854,8 @@ mod cap {
         let (operator, cold) = (a.get("operator-key")?, a.get("cold-key")?);
         check_keys(operator, cold)?;
         let cap: u64 = a.get("cap")?.parse().map_err(e)?;
+        let genesis = BlockHash::from_str(a.get("genesis")?).map_err(e)?;
+        check_genesis(genesis)?;
         let inst = Instance {
             params: strings(
                 &json!({
@@ -833,7 +864,7 @@ mod cap {
                 }),
                 "params",
             )?,
-            genesis: BlockHash::from_str(a.get("genesis")?).map_err(e)?,
+            genesis,
         };
         instance_json(&t, &inst, 0)
     }
@@ -863,7 +894,7 @@ mod cap {
         let inst = instance(a, &t)?;
         let token = param_asset(&inst, "TOKEN")?;
         let asset = param_asset(&inst, "ASSET")?;
-        let net = network(&inst, asset);
+        let net = network(&inst, asset)?;
         let req = read_request()?;
         let path = req["path"].as_str().ok_or("path: mint or rekey")?;
         let path_value = PATHS
@@ -1107,6 +1138,8 @@ mod vt {
         let issuer = a.get("issuer-key")?;
         XOnlyPublicKey::from_str(issuer).map_err(|x| format!("--issuer-key: {x}"))?;
         let verifier = spk_arg(&json!(a.get("verifier")?), "--verifier")?;
+        let genesis = BlockHash::from_str(a.get("genesis")?).map_err(e)?;
+        check_genesis(genesis)?;
         let inst = Instance {
             params: strings(
                 &json!({
@@ -1115,7 +1148,7 @@ mod vt {
                 }),
                 "params",
             )?,
-            genesis: BlockHash::from_str(a.get("genesis")?).map_err(e)?,
+            genesis,
         };
         let mut out = instance_json(&t, &inst, &verifier)?;
         out["verifier_script_pubkey"] = json!(hex(verifier.as_bytes()));
@@ -1172,7 +1205,7 @@ mod vt {
         let v = param_asset(&inst, "VERIFIER_ASSET")?;
         let token = param_asset(&inst, "TOKEN")?;
         let amount = param_u64(&inst, "AMOUNT")?;
-        let net = network(&inst, v);
+        let net = network(&inst, v)?;
         let req = read_request()?;
         match req["path"].as_str() {
             Some("resume") => {}
@@ -1274,7 +1307,7 @@ mod vt {
         let v = param_asset(&inst, "VERIFIER_ASSET")?;
         let token = param_asset(&inst, "TOKEN")?;
         let amount = param_u64(&inst, "AMOUNT")?;
-        let net = network(&inst, v);
+        let net = network(&inst, v)?;
         let req = read_request()?;
         let raw = req["tx"]
             .as_str()
@@ -1536,5 +1569,52 @@ mod tests {
         assert_eq!(a.command, vec!["supply-cap", "build"]);
         assert_eq!(a.get("instance").unwrap(), "i.json");
         assert!(Args::from(vec!["--x".into(), "1".into(), "stray".into()]).is_err());
+    }
+
+    #[test]
+    fn network_refuses_mainnet_and_liquid_and_accepts_testnet_or_regtest() {
+        let asset = AssetId::from_str(
+            "54a2cfc4ecd61c94bc1e51000139ea528f2835365ce123e0e1abd6e1bb3cdb4f",
+        )
+        .unwrap();
+        let make = |genesis: BlockHash| Instance {
+            params: BTreeMap::new(),
+            genesis,
+        };
+
+        assert_eq!(
+            network(
+                &make(SimplicityNetwork::SequentiaTestnet.genesis_block_hash()),
+                asset
+            )
+            .unwrap(),
+            SimplicityNetwork::SequentiaTestnet
+        );
+
+        let custom = BlockHash::from_str(
+            "1111111111111111111111111111111111111111111111111111111111111111",
+        )
+        .unwrap();
+        assert!(matches!(
+            network(&make(custom), asset).unwrap(),
+            SimplicityNetwork::SequentiaRegtest { genesis_hash, .. } if genesis_hash == custom
+        ));
+
+        for forbidden in [
+            SEQUENTIA_MAINNET_PLACEHOLDER_GENESIS,
+            BITCOIN_MAINNET_GENESIS,
+        ] {
+            let g = BlockHash::from_str(forbidden).unwrap();
+            assert!(network(&make(g), asset).is_err(), "must refuse {forbidden}");
+        }
+        for liquid in [
+            SimplicityNetwork::Liquid.genesis_block_hash(),
+            SimplicityNetwork::LiquidTestnet.genesis_block_hash(),
+        ] {
+            assert!(
+                network(&make(liquid), asset).is_err(),
+                "must refuse Liquid genesis {liquid}"
+            );
+        }
     }
 }
