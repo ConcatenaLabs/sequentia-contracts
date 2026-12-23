@@ -395,7 +395,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "elements"
 version = "0.25.3"
-source = "git+https://github.com/ConcatenaLabs/SWK?rev=87a9f5e7f98356a2c00712884019079566aacfec#87a9f5e7f98356a2c00712884019079566aacfec"
+source = "git+https://github.com/ConcatenaLabs/SWK?rev=fec7b47c2d32d422b918ea61d30a3988cf643771#fec7b47c2d32d422b918ea61d30a3988cf643771"
 dependencies = [
  "bech32",
  "bitcoin",
@@ -1040,7 +1040,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "smplx-sdk"
 version = "0.0.12"
-source = "git+https://github.com/ConcatenaLabs/smplx?rev=57dd57f686dd21e47ec8b7af7b6e19d33bef7829#57dd57f686dd21e47ec8b7af7b6e19d33bef7829"
+source = "git+https://github.com/ConcatenaLabs/smplx?rev=1763fd0bdc5b41b4a919b198c5d8c718d4dbc333#1763fd0bdc5b41b4a919b198c5d8c718d4dbc333"
 dependencies = [
  "bip39",
  "bitcoin_hashes",

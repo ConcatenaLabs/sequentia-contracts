@@ -12,4 +12,4 @@ exclude = ["tools"]
 # the fork encodes exactly as upstream does, so crates that depend on this one
 # are unaffected.
 [patch.crates-io]
-elements = { git = "https://github.com/ConcatenaLabs/SWK", rev = "87a9f5e7f98356a2c00712884019079566aacfec" }
+elements = { git = "https://github.com/ConcatenaLabs/SWK", rev = "fec7b47c2d32d422b918ea61d30a3988cf643771" }
