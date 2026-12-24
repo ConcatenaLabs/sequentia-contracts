@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"regexp"
 	"sort"
@@ -75,7 +76,7 @@ func descriptorShape(template map[string]any) map[string]any {
 
 func isInt(n json.Number) bool {
 	s := string(n)
-	if s == "" {
+	if s == "" || len(s) > 16 || (len(s) > 1 && s[0] == '0') {
 		return false
 	}
 	for _, c := range s {
@@ -250,10 +251,14 @@ func CheckHRP(hrp string) error {
 
 // brief is at most n characters of s, for a message.
 func brief(s string, n int) string {
-	if len(s) <= n {
-		return s
+	count := 0
+	for i := range s {
+		if count == n {
+			return s[:i] + "..."
+		}
+		count++
 	}
-	return s[:n] + "..."
+	return s
 }
 
 // checkJSONText is the lexical rule for a descriptor file (docs/descriptor.md,
@@ -500,7 +505,8 @@ func decodeNumbers(raw []byte) (any, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, err
 	}
-	if dec.More() {
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, errors.New("trailing data after the JSON value")
 	}
 	return v, nil

@@ -397,3 +397,11 @@ test('chain and leaf named __proto__ appear in derived maps', () => {
   assert.ok(hasOwn(gotData.leaves, '__proto__'), 'data leaf missing own __proto__');
   assert.deepEqual(gotData.leaves['__proto__'], v.leaves.params);
 });
+
+test('brief does not split a surrogate pair in duplicate field diagnostics', () => {
+  const key = 'a'.repeat(63) + '😀' + 'b';
+  assert.throws(
+    () => parseJson(`{"${key}":1,"${key}":2}`),
+    (err) => err.message.includes('a'.repeat(63) + '😀...') && err.message.includes('appears twice'),
+  );
+});
