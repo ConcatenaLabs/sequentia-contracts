@@ -632,3 +632,21 @@ func TestLeafVectorRefusesNull(t *testing.T) {
 		t.Errorf("vectorsV2 with control_block=null: got err=%v, want 'is not a string'", err)
 	}
 }
+
+func TestBriefPreservesUTF8AndDecodeNumbersRejectsTrailingDelimiter(t *testing.T) {
+	key := strings.Repeat("a", 63) + "😀" + "b"
+	raw := []byte(`{"` + key + `":1,"` + key + `":2}`)
+	_, err := ParseJSON(raw)
+	if err == nil || !strings.Contains(err.Error(), "appears twice") {
+		t.Fatalf("expected duplicate field error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), strings.Repeat("a", 63)+"😀...") {
+		t.Fatalf("brief split a multi-byte rune: %q", err.Error())
+	}
+	if _, err := CanonicalJSON([]byte(`{}}`)); err == nil {
+		t.Fatalf("expected CanonicalJSON to reject trailing delimiter")
+	}
+	if _, err := CanonicalJSON([]byte(`{}`)); err != nil {
+		t.Fatalf("expected CanonicalJSON to accept empty object: %v", err)
+	}
+}

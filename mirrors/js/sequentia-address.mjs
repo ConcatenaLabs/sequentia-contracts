@@ -375,7 +375,10 @@ export function checkDescriptor(d) {
 export const MAX_FILE_BYTES = 512 * 1024;
 
 // At most n characters of s, for a message.
-export const brief = (s, n = 64) => (s.length <= n ? s : `${s.slice(0, n)}...`);
+export const brief = (s, n = 64) => {
+  const chars = [...s];
+  return chars.length <= n ? s : `${chars.slice(0, n).join('')}...`;
+};
 
 // The lexical rule for a descriptor file (docs/descriptor.md, The file's
 // text), checked on its bytes before JSON.parse reads them: at most 512 KiB of
@@ -389,6 +392,10 @@ export const brief = (s, n = 64) => (s.length <= n ? s : `${s.slice(0, n)}...`);
 export function checkJsonText(input) {
   let data;
   if (typeof input === 'string') {
+    const byteLen = Buffer.byteLength(input, 'utf8');
+    if (byteLen > MAX_FILE_BYTES) {
+      throw new Error(`the file is ${byteLen} bytes, more than the limit of ${MAX_FILE_BYTES}`);
+    }
     for (let k = 0; k < input.length; k++) {
       const u = input.charCodeAt(k);
       if (u >= 0xd800 && u <= 0xdbff) {
