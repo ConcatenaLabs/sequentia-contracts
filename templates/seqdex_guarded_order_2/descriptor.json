@@ -1,0 +1,204 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/guarded-order",
+    "params": [
+      {
+        "label": "The asset the order sells, which the coin holds",
+        "name": "ASSET_A",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The asset a fill pays in",
+        "name": "ASSET_B",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Price numerator: RATE_NUM atoms of ASSET_B for every RATE_DEN atoms of ASSET_A",
+        "name": "RATE_NUM",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "Price denominator: RATE_NUM atoms of ASSET_B for every RATE_DEN atoms of ASSET_A",
+        "name": "RATE_DEN",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "Least a fill takes, and least a remainder holds, in ASSET_A",
+        "name": "MIN_LOT",
+        "role": "amount",
+        "type": "u64"
+      },
+      {
+        "label": "The maker's payout script, which every fill pays",
+        "name": "MAKER",
+        "role": "script_hash",
+        "type": "u256"
+      },
+      {
+        "label": "From this lock time the refund key may take the coin back: below 500,000,000 a block height, else a Unix time compared with the median time past",
+        "name": "EXPIRY",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "The key that takes the coin back after EXPIRY",
+        "name": "REFUND_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "The asset input 0 of every spend must hold, explicitly",
+        "name": "GUARD_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "How much of GUARD_ASSET input 0 must hold, exactly",
+        "name": "GUARD_AMOUNT",
+        "role": "amount",
+        "type": "u64"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Fills the order in part: output 2k pays MAKER at least ceil(fill x RATE_NUM / RATE_DEN) of ASSET_B, and output 2k+1 holds the remainder of ASSET_A, at least MIN_LOT, at this same script. The fill is at least MIN_LOT. Input 0 holds exactly GUARD_AMOUNT of GUARD_ASSET; this coin is input k, k at least 1. PATH is Left(true).",
+        "leaf": "order",
+        "name": "fill",
+        "who": "anyone"
+      },
+      {
+        "effect": "Fills the whole order: output 2k pays MAKER at least ceil(coin x RATE_NUM / RATE_DEN) of ASSET_B, and the coin is at least MIN_LOT. Output 2k+1 is the taker's. Input 0 holds exactly GUARD_AMOUNT of GUARD_ASSET; this coin is input k, k at least 1. PATH is Left(false).",
+        "leaf": "order",
+        "name": "fill_whole",
+        "who": "anyone"
+      },
+      {
+        "effect": "Once the transaction's lock time reaches EXPIRY, the refund key takes the coin, signing the whole transaction. PATH is Right(()). Input 0 holds exactly GUARD_AMOUNT of GUARD_ASSET, and this coin is not input 0.",
+        "leaf": "order",
+        "name": "refund",
+        "who": "REFUND_KEY"
+      }
+    ],
+    "slots": [],
+    "summary": "A SeqDEX resting order that moves only beside a guard coin at input 0: anyone fills it in part or in whole by paying the maker at the order's price, the rest resting again at the same script; after expiry the refund key takes it back. Every path needs exactly GUARD_AMOUNT of GUARD_ASSET at input 0, so an asset whose rules a covenant at input 0 enforces can rest in it. No spend carries an annex or an issuance on this input.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "order",
+          "simplicity": {
+            "cmr": "ec8b24a06b0a94803f38d8ec124a0f2458171db0a80461befb76ec77125686e7",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 474,
+            "source": "seqdex_guarded_order_2.simf",
+            "source_sha256": "728702c6c450dcbe848c9c2b922a109bb93de5e3b2934eb25270b37b25a7236c",
+            "witness": [
+              {
+                "name": "ASSET_A",
+                "source": "param:ASSET_A",
+                "type": "u256"
+              },
+              {
+                "name": "ASSET_B",
+                "source": "param:ASSET_B",
+                "type": "u256"
+              },
+              {
+                "name": "RATE_NUM",
+                "source": "param:RATE_NUM",
+                "type": "u64"
+              },
+              {
+                "name": "RATE_DEN",
+                "source": "param:RATE_DEN",
+                "type": "u64"
+              },
+              {
+                "name": "MIN_LOT",
+                "source": "param:MIN_LOT",
+                "type": "u64"
+              },
+              {
+                "name": "MAKER",
+                "source": "param:MAKER",
+                "type": "u256"
+              },
+              {
+                "name": "EXPIRY",
+                "source": "param:EXPIRY",
+                "type": "u32"
+              },
+              {
+                "name": "REFUND_KEY",
+                "source": "param:REFUND_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "GUARD_ASSET",
+                "source": "param:GUARD_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "GUARD_AMOUNT",
+                "source": "param:GUARD_AMOUNT",
+                "type": "u64"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<bool, ()>"
+              },
+              {
+                "name": "REFUND_SIG",
+                "source": "signature:sig_all_hash:REFUND_KEY",
+                "type": "Signature"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "ASSET_A",
+            "ASSET_B",
+            "RATE_NUM",
+            "RATE_DEN",
+            "MIN_LOT",
+            "MAKER",
+            "EXPIRY",
+            "REFUND_KEY",
+            "GUARD_ASSET",
+            "GUARD_AMOUNT"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 2
+  },
+  "template_hash": "2e7b88c810aa2c306975a654fe04c1c2d10d40c19211e0a95f3bc7b3a4df6b63",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

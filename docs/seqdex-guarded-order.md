@@ -1,11 +1,24 @@
 # The guarded SeqDEX order
 
-`templates/seqdex_guarded_order` (`seqdex/guarded-order`) is the SeqDEX order of
+`templates/seqdex_guarded_order_2` (`seqdex/guarded-order` version 2) is the SeqDEX order of
 [`seqdex-order.md`](seqdex-order.md) with a guard: every spend, each fill and the
 refund, needs a coin of a named asset in a named amount at input 0. Everything
 else is the order's: the price, the minimum lot, the remainder at the same
 script, the refund after expiry, one program for every order with the terms as
 data, and spends built with no compiler.
+
+## Versions
+
+| Version | Template | Root | Template hash |
+|---|---|---|---|
+| 2 | `templates/seqdex_guarded_order_2` | `ec8b24a06b0a94803f38d8ec124a0f2458171db0a80461befb76ec77125686e7` | `2e7b88c810aa2c306975a654fe04c1c2d10d40c19211e0a95f3bc7b3a4df6b63` |
+| 1 | `templates/seqdex_guarded_order` | `c676964fbb78174782e24f18b5fb3fdd65a844d7317ca43b84547807461ca659` | `d68cecbf19c501abc78987833bec226e4a081ef19e484c0b060d3033b4239f60` |
+
+Version 2 adds two rules over version 1: no spend carries an annex
+(`jet::current_annex_hash()` is `None`), and no spend carries an
+issuance on the order's input (`unwrap(jet::issuance(jet::current_index()))` is `None`).
+Every new guarded order uses version 2; version 1 coins already resting remain
+spendable under version 1 until filled or refunded.
 
 ## What the guard is for
 
@@ -78,12 +91,12 @@ remainder (output 3), the payment change, the fee change and the fee out.
 
 The witness stack of every spend is `[witness, program, cmr, control block]`:
 
-- `cmr` is the template's root,
-  `c676964fbb78174782e24f18b5fb3fdd65a844d7317ca43b84547807461ca659`;
+- `cmr` is the version's root (above);
 - the control block is the one the address mirrors derive for the leaf `order`;
-- `program` is one of four constants in `templates/seqdex_guarded_order/fills.json`:
-  `fill` (1,286 bytes), `fill_whole` (1,177), and `refund_height` and
-  `refund_time` (731 each);
+- `program` is one of four constants in the version's `fills.json`: version 2's
+  are `fill` (1,331 bytes), `fill_whole` (1,222), and `refund_height` and
+  `refund_time` (774 each); version 1's are `fill` (1,286 bytes), `fill_whole`
+  (1,177), and `refund_height` and `refund_time` (731 each);
 - `witness` is the bit string of the 196 data-leaf bytes, then `PATH` (`01` for
   a partial fill, `00` for a whole one, `1` for the refund), then for the refund
   the 64-byte signature, padded with zero bits to a whole byte. A fill's witness
