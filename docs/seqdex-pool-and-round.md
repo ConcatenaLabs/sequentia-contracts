@@ -3,9 +3,10 @@
 Two templates for SeqDEX's on-chain book beside the resting order of
 [`seqdex-order.md`](seqdex-order.md):
 
-- `templates/seqdex_pool` (`seqdex/pool`): a maker's two coins, one of each
-  asset of a pair, that anyone fills from either side at the pool's bid and ask,
-  never below the reserve the maker states, and that only the maker withdraws;
+- `templates/seqdex_pool_2` (`seqdex/pool` version 2; version 1 is kept in
+  `templates/seqdex_pool`): a maker's two coins, one of each asset of a pair,
+  that anyone fills from either side at the pool's bid and ask, never below the
+  reserve the maker states, and that only the maker withdraws;
 - `templates/seqdex_round_order` (`seqdex/round-order`): an order that fills
   only in a clearing round its clearer signs, at the one price the round
   publishes in its last output, never below its limit.
@@ -17,6 +18,19 @@ derives it with no compiler. Every product is compared at 128 bits, so every
 the clearing output and the digest a clearer signs.
 
 ## The pool
+
+### Pool versions
+
+| Version | Template | Root | Template hash |
+|---|---|---|---|
+| 2 | `templates/seqdex_pool_2` | `a66d00a30013ddc6e0fbefd4f5d6375bccf864dc1a77851be129d0eb21a756d8` | `81e738ca111efce4e5b03e484eeed761958c8fb6b794a651e14eb5cfc8441cb5` |
+| 1 | `templates/seqdex_pool` | `770bbf39eb4505312f6e5ac3ae7d54c79384e8fcd625917b2ca19c2a092771eb` | `ce898f6e75efe7c9755e14536180b39d50ec6d79eefd0ce3e3b60fd05c34474c` |
+
+Version 2 is version 1 with one more rule: no spend carries an issuance on
+either pool input (`unwrap(jet::issuance(jet::current_index()))` is `None` on every
+path, and on a fill `unwrap(jet::issuance(partner))` is also `None`). Every new pool
+uses version 2; version 1 coins already resting remain spendable under version 1
+until withdrawn.
 
 ```
 P2TR(NUMS, TapBranch(TapLeaf_0xbe(pool), H_TapData(terms)))
@@ -157,7 +171,11 @@ The witness stack of every spend is `[witness, program, cmr, control block]`.
 
 | Template | Path | Program | Witness |
 |---|---|---|---|
-| `seqdex/pool` | `sell` | 1,353 B | the terms, then `01` |
+| `seqdex/pool` v2 | `sell` | 1,403 B | the terms, then `01` |
+| | `buy` | 1,404 B | the terms, then `00` |
+| | `pair` | 821 B | the terms, then `10` |
+| | `withdraw` | 598 B | the terms, `11`, the 64-byte signature |
+| `seqdex/pool` v1 | `sell` | 1,353 B | the terms, then `01` |
 | | `buy` | 1,355 B | the terms, then `00` |
 | | `pair` | 791 B | the terms, then `10` |
 | | `withdraw` | 569 B | the terms, `11`, the 64-byte signature |

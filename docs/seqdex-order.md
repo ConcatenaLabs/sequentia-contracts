@@ -1,6 +1,6 @@
 # The SeqDEX order
 
-`templates/seqdex_order_2` (`seqdex/order` version 2) is a resting order on the SeqDEX book:
+`templates/seqdex_order_3` (`seqdex/order` version 3) is a resting order on the SeqDEX book:
 a maker's coin of one asset that any taker fills, in part or in whole, by paying
 the maker in another asset at the order's price, and that the maker takes back
 after the order expires. Nobody but the taker has to be online for a fill.
@@ -15,21 +15,31 @@ tweak, and needs no compiler. The price is checked on 128-bit products, so every
 
 | Version | Template | Root | Template hash |
 |---|---|---|---|
+| 3 | `templates/seqdex_order_3` | `69e4f8aad8a289e611961ad197238cbbff3cc4e785f9f43e18624975a8cf2f2a` | `7903309047348c73235aa213718ce93cabfb7ce1434288715def34b199f4d8e7` |
 | 2 | `templates/seqdex_order_2` | `5f0819996f39cf22adfaa0da711a99dd0e06379e901c585c0db56ecd3d1f1cca` | `5e5a45fe64b85134c8f3706f0f21abfacb871c40cae4f449406ba6f86fa03cdd` |
 | 1 | `templates/seqdex_order` | `f9b42b838b6295f4f376760fbb02eed9cb20f872f07ee4b9df7273d26822ee44` | `322c0e596e9552a4c20f6a7f9ed518013a50076ec8b2b9005fd032077ebcd157` |
 
-Version 2 is version 1 with one more rule: no spend carries an annex. A fill
+Version 3 is version 2 with one more rule: no spend carries an issuance on the
+order's input (`unwrap(jet::issuance(jet::current_index()))` is `None`). Because a fill
+signs nothing, an unauthenticated taker could otherwise attach a new asset
+issuance (or reissuance) to the order's input while filling it. Version 3
+refuses any issuance on every path. Note that `arca/order-3` still lands as
+`seqdex/order` version 2 until a subsequent Arca order template moves to
+version 3.
+
+Version 2 is version 1 with the rule that no spend carries an annex. A fill
 signs nothing, so nothing binds an annex on it, and the node relays an annex of
 up to 100,000 bytes on a Simplicity leaf spend. On version 1, whoever relays a
 fill can therefore attach one: the fill grows to some 26,000 vB, its fee rate
 falls to the relay floor, and the mempool keeps that copy when the honest one
-arrives, since both have the same txid. Version 2 refuses it. No path needs an
-annex for its budget: each path's own witness buys far more than it costs.
+arrives, since both have the same txid. Version 2 and version 3 refuse it. No
+path needs an annex for its budget: each path's own witness buys far more than
+it costs.
 
-Every new order uses version 2. A version 1 coin already resting fills, and is
-refunded, exactly as before until it is gone; an offer names its version by
-its template hash. Everything below holds for both versions except where it
-names one.
+Every new order uses version 3. Version 1 and version 2 coins already resting
+fill, and are refunded, exactly as before until they are gone; an offer names
+its version by its template hash. Everything below holds for all versions except
+where it names one.
 
 ## The output
 
@@ -119,8 +129,9 @@ with no annex:
 - the control block is the one the address mirrors derive for the leaf `order`;
 - `program` is one of four constants, the pruned program of each path, held in
   the version's `fills.json`: `fill`, `fill_whole`, and `refund_height` and
-  `refund_time`, chosen by whether `EXPIRY` is below 500,000,000. Version 2's
-  are 1,105, 994 and 516 bytes (`templates/seqdex_order_2/fills.json`),
+  `refund_time`, chosen by whether `EXPIRY` is below 500,000,000. Version 3's
+  are 1,136, 1,024, 547 and 546 bytes (`templates/seqdex_order_3/fills.json`),
+  version 2's are 1,105, 994 and 516 bytes (`templates/seqdex_order_2/fills.json`),
   version 1's 1,092, 981 and 505 (`templates/seqdex_order/fills.json`);
 - `witness` is the bit string of the 156 data-leaf bytes, then `PATH` (`01` for a
   partial fill, `00` for a whole one, `1` for the refund), then for the refund the

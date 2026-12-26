@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 
 const V1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/seqdex_order");
 const V2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/seqdex_order_2");
+const V3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/seqdex_order_3");
 
 fn unhex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -248,6 +249,11 @@ fn every_order_of_version_2_spends_by_the_constant_programs_of_fills_json() {
     prunes_to_fills_json(V2, "seqdex_order_2.simf");
 }
 
+#[test]
+fn every_order_of_version_3_spends_by_the_constant_programs_of_fills_json() {
+    prunes_to_fills_json(V3, "seqdex_order_3.simf");
+}
+
 fn prunes_to_fills_json(dir: &str, simf: &str) {
     let source = source(dir, simf);
     let descriptor = read(dir, "descriptor.json");
@@ -358,7 +364,7 @@ fn a_fill_with_an_annex_is_refused_by_version_2_and_taken_by_version_1() {
     o.set("MAKER", maker.as_ref());
     o.set("MIN_LOT", &1_000u64.to_be_bytes());
     let long = [vec![0x50u8], vec![0xab; 999]].concat();
-    for (dir, simf) in [(V1, "seqdex_order.simf"), (V2, "seqdex_order_2.simf")] {
+    for (dir, simf) in [(V1, "seqdex_order.simf"), (V2, "seqdex_order_2.simf"), (V3, "seqdex_order_3.simf")] {
         let source = source(dir, simf);
         let spk = unhex(derive(dir, &o)["script_pubkey"].as_str().unwrap());
         for k in [0u32, 1] {
@@ -369,12 +375,71 @@ fn a_fill_with_an_annex_is_refused_by_version_2_and_taken_by_version_1() {
                 assert!(plain.is_ok(), "{simf} {path} k={k}: the fill without an annex is refused: {plain:?}");
                 for annex in [&[0x50u8, 0xaa, 0xbb][..], &long[..]] {
                     let r = run_annexed(dir, &source, &o, tx.clone(), utxos.clone(), k, path, Some(annex));
-                    if dir == V2 {
-                        assert!(r.is_err(), "version 2 {path} k={k}: a fill with a {}-byte annex is taken", annex.len());
-                        eprintln!("version 2 {path} k={k}, {}-byte annex: refused ({})", annex.len(), r.unwrap_err());
+                    if dir != V1 {
+                        assert!(r.is_err(), "{simf} {path} k={k}: a fill with a {}-byte annex is taken", annex.len());
                     } else {
                         assert!(r.is_ok(), "version 1 {path} k={k}: refused {r:?}");
-                        eprintln!("version 1 {path} k={k}, {}-byte annex: taken", annex.len());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fill_with_an_issuance_is_refused_by_version_3_and_taken_by_version_2() {
+    use sequentia_contracts::elements::AssetIssuance;
+
+    let base = Terms(read(V1, "vectors.json")["addresses"][0]["params"].as_object().unwrap().clone());
+    let mut o = base.clone();
+    let maker = sha256::Hash::hash(&[0x51u8, 0x20].iter().copied().chain(h("maker program")).collect::<Vec<u8>>());
+    o.set("MAKER", maker.as_ref());
+    o.set("MIN_LOT", &1_000u64.to_be_bytes());
+    let issuances = [
+        (
+            "new issuance",
+            AssetIssuance {
+                asset_blinding_nonce: sequentia_contracts::elements::secp256k1_zkp::ZERO_TWEAK,
+                asset_entropy: [0x11u8; 32],
+                amount: Amount::Explicit(1_000),
+                inflation_keys: Amount::Null,
+            },
+        ),
+        (
+            "reissuance",
+            AssetIssuance {
+                asset_blinding_nonce: sequentia_contracts::elements::secp256k1_zkp::Tweak::from_slice(&[0x01u8; 32]).unwrap(),
+                asset_entropy: [0x22u8; 32],
+                amount: Amount::Explicit(500),
+                inflation_keys: Amount::Null,
+            },
+        ),
+        (
+            "token-only issuance",
+            AssetIssuance {
+                asset_blinding_nonce: sequentia_contracts::elements::secp256k1_zkp::ZERO_TWEAK,
+                asset_entropy: [0x33u8; 32],
+                amount: Amount::Null,
+                inflation_keys: Amount::Explicit(1),
+            },
+        ),
+    ];
+    for (dir, simf) in [(V2, "seqdex_order_2.simf"), (V3, "seqdex_order_3.simf")] {
+        let source = source(dir, simf);
+        let spk = unhex(derive(dir, &o)["script_pubkey"].as_str().unwrap());
+        for k in [0u32, 1] {
+            for (path, partial) in [("Left(true)", true), ("Left(false)", false)] {
+                let filled = if partial { 4_000_000 } else { 10_000_000 };
+                let (tx, utxos) = fill_tx(&o, &spk, k, 10_000_000, filled, partial);
+                assert!(run_annexed(dir, &source, &o, tx.clone(), utxos.clone(), k, path, None).is_ok());
+                for (label, iss) in &issuances {
+                    let mut bad_tx = tx.clone();
+                    bad_tx.input[k as usize].asset_issuance = *iss;
+                    let r = run_annexed(dir, &source, &o, bad_tx, utxos.clone(), k, path, None);
+                    if dir == V3 {
+                        assert!(r.is_err(), "version 3 {path} k={k}: {label} was taken");
+                    } else {
+                        assert!(r.is_ok(), "version 2 {path} k={k}: {label} refused: {r:?}");
                     }
                 }
             }
