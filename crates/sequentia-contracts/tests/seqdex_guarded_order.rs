@@ -21,14 +21,16 @@ use sequentia_contracts::elements::confidential::{Asset, Nonce, Value as Amount}
 use sequentia_contracts::elements::hashes::{sha256, Hash};
 use sequentia_contracts::elements::taproot::ControlBlock;
 use sequentia_contracts::elements::{
-    AssetId, BlockHash, LockTime, OutPoint, Script, Sequence, Transaction, TxIn, TxOut, Txid,
+    AssetId, AssetIssuance, BlockHash, LockTime, OutPoint, Script, Sequence, Transaction, TxIn,
+    TxOut, Txid,
 };
 use sequentia_contracts::simplicity::jet::elements::{ElementsEnv, ElementsUtxo};
 use sequentia_contracts::simplicity::BitMachine;
 use sequentia_contracts::simplicityhl::WitnessValues;
 use serde_json::{json, Value};
 
-const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/seqdex_guarded_order");
+const V1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/seqdex_guarded_order");
+const V2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/seqdex_guarded_order_2");
 
 fn unhex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -41,8 +43,8 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn read(name: &str) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(format!("{DIR}/{name}")).unwrap()).unwrap()
+fn read(dir: &str, name: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(format!("{dir}/{name}")).unwrap()).unwrap()
 }
 
 fn h(label: &str) -> [u8; 32] {
@@ -101,6 +103,7 @@ fn out(asset: &[u8], value: u64, spk: &[u8]) -> TxOut {
 
 /// (program, witness) of the order's spend at input k of `tx`.
 fn spend(
+    dir: &str,
     source: &str,
     terms: &Terms,
     tx: Transaction,
@@ -111,7 +114,7 @@ fn spend(
 ) -> (Vec<u8>, Vec<u8>) {
     let program = sequentia_contracts::compile(source, Default::default()).unwrap();
     let cmr = program.commit().cmr();
-    let derived = derive(terms);
+    let derived = derive(dir, terms);
     let cb = ControlBlock::from_slice(&unhex(derived["leaves"]["order"]["control_block"].as_str().unwrap())).unwrap();
     assert_eq!(
         hex(&utxos[k as usize].script_pubkey.to_bytes()),
@@ -149,9 +152,9 @@ fn spend(
     (p, w)
 }
 
-fn derive(terms: &Terms) -> Value {
+fn derive(dir: &str, terms: &Terms) -> Value {
     // The descriptor reader of this crate is the address reference.
-    let d = sequentia_contracts::descriptor::Descriptor::load(std::path::Path::new(&format!("{DIR}/descriptor.json")))
+    let d = sequentia_contracts::descriptor::Descriptor::load(std::path::Path::new(&format!("{dir}/descriptor.json")))
         .unwrap();
     let params = terms.0.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect();
     let x = d.model().unwrap().derive(&params, &Default::default()).unwrap();
@@ -248,10 +251,19 @@ fn refund_tx(terms: &Terms, spk: &[u8], lock: u32) -> (Transaction, Vec<TxOut>) 
 
 #[test]
 fn every_guarded_order_spends_by_the_constant_programs_of_fills_json() {
-    let raw = std::fs::read_to_string(format!("{DIR}/seqdex_guarded_order.simf")).unwrap();
+    prunes_to_fills_json(V1, "seqdex_guarded_order.simf");
+}
+
+#[test]
+fn every_guarded_order_v2_spends_by_the_constant_programs_of_fills_json() {
+    prunes_to_fills_json(V2, "seqdex_guarded_order_2.simf");
+}
+
+fn prunes_to_fills_json(dir: &str, simf: &str) {
+    let raw = std::fs::read_to_string(format!("{dir}/{simf}")).unwrap();
     let source = sequentia_contracts::expand(&raw).unwrap();
-    let descriptor = read("descriptor.json");
-    let vectors = read("vectors.json");
+    let descriptor = read(dir, "descriptor.json");
+    let vectors = read(dir, "vectors.json");
     let secp = Secp256k1::new();
     let refund_key = Keypair::from_seckey_slice(&secp, &h("the refund key")).unwrap();
     let maker = sha256::Hash::hash(
@@ -291,12 +303,12 @@ fn every_guarded_order_spends_by_the_constant_programs_of_fills_json() {
 
     let mut got: std::collections::BTreeMap<&str, Vec<u8>> = Default::default();
     for (n, o) in orders.iter().enumerate() {
-        let spk = unhex(derive(o)["script_pubkey"].as_str().unwrap());
+        let spk = unhex(derive(dir, o)["script_pubkey"].as_str().unwrap());
         for k in [1u32, 2, 4] {
             for (name, path, partial) in [("fill", "Left(true)", true), ("fill_whole", "Left(false)", false)] {
                 let filled = if partial { 4_000_000 } else { 10_000_000 };
                 let (tx, utxos) = fill_tx(o, &spk, k, 10_000_000, filled, partial);
-                let (p, _) = spend(&source, o, tx, utxos, k, path, None);
+                let (p, _) = spend(dir, &source, o, tx, utxos, k, path, None);
                 let want = got.entry(name).or_insert_with(|| p.clone());
                 assert_eq!(hex(want), hex(&p), "order {n} at k={k}: the {name} program differs");
             }
@@ -304,7 +316,7 @@ fn every_guarded_order_spends_by_the_constant_programs_of_fills_json() {
         let expiry = o.num("EXPIRY") as u32;
         let name = if expiry < 500_000_000 { "refund_height" } else { "refund_time" };
         let (tx, utxos) = refund_tx(o, &spk, expiry);
-        let (p, _) = spend(&source, o, tx, utxos, 1, "Right(())", Some(&refund_key));
+        let (p, _) = spend(dir, &source, o, tx, utxos, 1, "Right(())", Some(&refund_key));
         let want = got.entry(name).or_insert_with(|| p.clone());
         assert_eq!(hex(want), hex(&p), "order {n}: the {name} program differs");
     }
@@ -326,7 +338,94 @@ fn every_guarded_order_spends_by_the_constant_programs_of_fills_json() {
         }
     });
     if std::env::var("WRITE_FILLS").is_ok() {
-        std::fs::write(format!("{DIR}/fills.json"), serde_json::to_string_pretty(&want).unwrap() + "\n").unwrap();
+        std::fs::write(format!("{dir}/fills.json"), serde_json::to_string_pretty(&want).unwrap() + "\n").unwrap();
     }
-    assert_eq!(read("fills.json"), want, "fills.json differs from what the program prunes to");
+    assert_eq!(read(dir, "fills.json"), want, "{dir}/fills.json differs from what the program prunes to");
+}
+
+fn run_guarded(
+    dir: &str,
+    source: &str,
+    terms: &Terms,
+    mut tx: Transaction,
+    utxos: Vec<TxOut>,
+    k: u32,
+    path: &str,
+    annex: Option<&[u8]>,
+) -> Result<(), String> {
+    let program = sequentia_contracts::compile(source, Default::default()).unwrap();
+    let cmr = program.commit().cmr();
+    let cbb = unhex(derive(dir, terms)["leaves"]["order"]["control_block"].as_str().unwrap());
+    let cb = ControlBlock::from_slice(&cbb).unwrap();
+    if let Some(a) = annex {
+        tx.input[k as usize].witness.script_witness = vec![vec![0], vec![0], cmr.as_ref().to_vec(), cbb.clone(), a.to_vec()];
+    }
+    let tx = Arc::new(tx);
+    let env = ElementsEnv::new(
+        tx.clone(),
+        utxos.into_iter().map(ElementsUtxo::from).collect(),
+        k,
+        cmr,
+        cb,
+        annex.map(|a| a.to_vec()),
+        BlockHash::all_zeros(),
+    );
+    let wv: WitnessValues = serde_json::from_str(&terms.witness(path, &[0u8; 64]).to_string()).unwrap();
+    let satisfied = program.satisfy_with_env(wv, Some(&env)).map_err(|e| e.to_string())?;
+    let node = satisfied.redeem().clone();
+    let mut mac = BitMachine::for_program(&node).map_err(|e| e.to_string())?;
+    mac.exec(&node, &env).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn guarded_order_v2_refuses_issuance_and_annex() {
+    use sequentia_contracts::elements::secp256k1_zkp::{Tweak, ZERO_TWEAK};
+
+    let mut o = Terms(read(V1, "vectors.json")["addresses"][0]["params"].as_object().unwrap().clone());
+    let maker = sha256::Hash::hash(&[0x51u8, 0x20].iter().copied().chain(h("maker program")).collect::<Vec<u8>>());
+    o.set("MAKER", maker.as_ref());
+    o.set("MIN_LOT", &1_000u64.to_be_bytes());
+
+    let new_issuance = AssetIssuance {
+        asset_blinding_nonce: ZERO_TWEAK,
+        asset_entropy: [0x11; 32],
+        amount: Amount::Explicit(1_000),
+        inflation_keys: Amount::Null,
+    };
+    let reissuance = AssetIssuance {
+        asset_blinding_nonce: Tweak::from_slice(&[0x01; 32]).unwrap(),
+        asset_entropy: [0x22; 32],
+        amount: Amount::Explicit(500),
+        inflation_keys: Amount::Null,
+    };
+    let annex = [0x50u8, 0xaa, 0xbb];
+
+    for (dir, simf) in [(V1, "seqdex_guarded_order.simf"), (V2, "seqdex_guarded_order_2.simf")] {
+        let raw = std::fs::read_to_string(format!("{dir}/{simf}")).unwrap();
+        let source = sequentia_contracts::expand(&raw).unwrap();
+        let spk = unhex(derive(dir, &o)["script_pubkey"].as_str().unwrap());
+        for (path, partial) in [("Left(true)", true), ("Left(false)", false)] {
+            let filled = if partial { 4_000_000 } else { 10_000_000 };
+            let (tx, utxos) = fill_tx(&o, &spk, 1, 10_000_000, filled, partial);
+            assert!(run_guarded(dir, &source, &o, tx.clone(), utxos.clone(), 1, path, None).is_ok());
+
+            let r_annex = run_guarded(dir, &source, &o, tx.clone(), utxos.clone(), 1, path, Some(&annex));
+            if dir == V2 {
+                assert!(r_annex.is_err(), "guarded v2 {path} accepted annex");
+            } else {
+                assert!(r_annex.is_ok(), "guarded v1 {path} unexpectedly refused annex: {r_annex:?}");
+            }
+
+            for (label, iss) in [("new issuance", new_issuance), ("reissuance", reissuance)] {
+                let mut bad_tx = tx.clone();
+                bad_tx.input[1].asset_issuance = iss;
+                let r = run_guarded(dir, &source, &o, bad_tx, utxos.clone(), 1, path, None);
+                if dir == V2 {
+                    assert!(r.is_err(), "guarded v2 {path} accepted {label}");
+                } else {
+                    assert!(r.is_ok(), "guarded v1 {path} unexpectedly refused {label}: {r:?}");
+                }
+            }
+        }
+    }
 }

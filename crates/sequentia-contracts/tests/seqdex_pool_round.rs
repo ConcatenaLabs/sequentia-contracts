@@ -164,7 +164,7 @@ impl Template {
         tx: Transaction,
         utxos: Vec<TxOut>,
         k: u32,
-        sign: &dyn Fn([u8; 32], [u8; 32]) -> Vec<(&'static str, Value)>,
+        sign: &dyn Fn([u8; 32], Option<[u8; 32]>) -> Vec<(&'static str, Value)>,
     ) -> (Vec<u8>, Vec<u8>) {
         self.try_spend(t, tx, utxos, k, None, sign).unwrap()
     }
@@ -180,7 +180,7 @@ impl Template {
         utxos: Vec<TxOut>,
         k: u32,
         annex: Option<Vec<u8>>,
-        sign: &dyn Fn([u8; 32], [u8; 32]) -> Vec<(&'static str, Value)>,
+        sign: &dyn Fn([u8; 32], Option<[u8; 32]>) -> Vec<(&'static str, Value)>,
     ) -> Result<(Vec<u8>, Vec<u8>), String> {
         let program = sequentia_contracts::compile(&self.source, Default::default()).unwrap();
         let cmr = program.commit().cmr();
@@ -192,7 +192,7 @@ impl Template {
             tx.input[k as usize].witness.script_witness = vec![vec![], item];
         }
         let genesis = BlockHash::all_zeros();
-        let digest = clearing_digest(&genesis.to_byte_array(), &tx, &utxos).unwrap();
+        let digest = clearing_digest(&genesis.to_byte_array(), &tx, &utxos).ok();
         let tx = Arc::new(tx);
         let env = ElementsEnv::new(
             tx.clone(),
@@ -251,10 +251,19 @@ fn record(got: &mut BTreeMap<String, Vec<u8>>, name: &str, p: Vec<u8>, what: &st
 
 #[test]
 fn every_pool_spends_by_the_constant_programs_of_fills_json() {
-    let t = Template::load("seqdex_pool", "pool");
+    pool_prunes_to_fills_json("seqdex_pool");
+}
+
+#[test]
+fn every_pool_v2_spends_by_the_constant_programs_of_fills_json() {
+    pool_prunes_to_fills_json("seqdex_pool_2");
+}
+
+fn pool_prunes_to_fills_json(template_dir: &'static str) {
+    let t = Template::load(template_dir, "pool");
     let secp = Secp256k1::new();
     let maker = Keypair::from_seckey_slice(&secp, &h("the pool maker")).unwrap();
-    let vectors = read("seqdex_pool", "vectors.json");
+    let vectors = read(template_dir, "vectors.json");
     let mut pools: Vec<Terms> = vectors["addresses"]
         .as_array()
         .unwrap()
@@ -436,7 +445,7 @@ fn every_round_order_spends_by_the_constant_programs_of_fills_json() {
                     let tx = Transaction { version: 2, lock_time: LockTime::ZERO, input: inputs, output: outputs };
                     let path = format!("Left(({partial}, ({flip}, ({pn}, {pd}))))");
                     let (prog, w) = t.spend(o, tx, utxos, k, &|_, digest| {
-                        let s = schnorr(&clearer, digest);
+                        let s = schnorr(&clearer, digest.expect("clearing_digest"));
                         vec![
                             ("PATH", json!({"value": path.clone(), "type": "Either<(bool, (bool, (u64, u64))), ()>"})),
                             ("CLEARER_SIG", sig_value(&s)),
@@ -563,10 +572,10 @@ fn every_path_refuses_an_annex() {
         output: vec![out(&base, 9_000, &pspk), out(&quote, 11_100, &pspk), out(&base, 1_000, &[0x51])],
     };
     let pool_utxos = vec![out(&base, 10_000, &pspk), out(&quote, 10_000, &pspk)];
-    let path = |v: &'static str| move |_: [u8; 32], _: [u8; 32]| {
+    let path = |v: &'static str| move |_: [u8; 32], _: Option<[u8; 32]>| {
         vec![("PATH", json!({"value": v, "type": "Either<bool, Either<(), ()>>"})), ("MAKER_SIG", sig_value(&[0; 64]))]
     };
-    let withdraw = move |sighash: [u8; 32], _: [u8; 32]| {
+    let withdraw = move |sighash: [u8; 32], _: Option<[u8; 32]>| {
         vec![
             ("PATH", json!({"value": "Right(Right(()))", "type": "Either<bool, Either<(), ()>>"})),
             ("MAKER_SIG", sig_value(&schnorr(&maker, sighash))),
@@ -593,10 +602,10 @@ fn every_path_refuses_an_annex() {
             out(&a, 0, &clearing_script(a.as_slice().try_into().unwrap(), b.as_slice().try_into().unwrap(), 1, 1)),
         ],
     };
-    let fill = move |_: [u8; 32], digest: [u8; 32]| {
+    let fill = move |_: [u8; 32], digest: Option<[u8; 32]>| {
         vec![
             ("PATH", json!({"value": "Left((false, (false, (1, 1))))", "type": "Either<(bool, (bool, (u64, u64))), ()>"})),
-            ("CLEARER_SIG", sig_value(&schnorr(&clearer, digest))),
+            ("CLEARER_SIG", sig_value(&schnorr(&clearer, digest.expect("clearing_digest")))),
             ("REFUND_SIG", sig_value(&[0; 64])),
         ]
     };
@@ -607,7 +616,7 @@ fn every_path_refuses_an_annex() {
         input: vec![input(0, Sequence::ENABLE_LOCKTIME_NO_RBF)],
         output: vec![out(&a, 1_000, &[0x51])],
     };
-    let refund = move |sighash: [u8; 32], _: [u8; 32]| {
+    let refund = move |sighash: [u8; 32], _: Option<[u8; 32]>| {
         vec![
             ("PATH", json!({"value": "Right(())", "type": "Either<(bool, (bool, (u64, u64))), ()>"})),
             ("CLEARER_SIG", sig_value(&[0; 64])),
@@ -616,7 +625,7 @@ fn every_path_refuses_an_annex() {
     };
     let sell = path("Left(true)");
     let pair = path("Right(Left(()))");
-    let cases: Vec<(&str, &Template, &Terms, Transaction, Vec<TxOut>, u32, &dyn Fn([u8; 32], [u8; 32]) -> Vec<(&'static str, Value)>)> = vec![
+    let cases: Vec<(&str, &Template, &Terms, Transaction, Vec<TxOut>, u32, &dyn Fn([u8; 32], Option<[u8; 32]>) -> Vec<(&'static str, Value)>)> = vec![
         ("pool sell", &pool_t, &p, sell_tx.clone(), pool_utxos.clone(), 0, &sell),
         ("pool pair", &pool_t, &p, sell_tx, pool_utxos.clone(), 1, &pair),
         ("pool withdrawal", &pool_t, &p, Transaction { version: 2, lock_time: LockTime::ZERO, input: vec![input(0, Sequence::MAX)], output: vec![out(&base, 10_000, &[0x51])] }, vec![pool_utxos[0].clone()], 0, &withdraw),
@@ -628,6 +637,133 @@ fn every_path_refuses_an_annex() {
         for n in [3usize, 1000] {
             let annex = vec![0xab; n - 1];
             assert!(t.try_spend(terms, tx.clone(), utxos.clone(), k, Some(annex), sign).is_err(), "{name} took an annex of {n} bytes");
+        }
+    }
+}
+
+#[test]
+fn pool_v2_refuses_issuance_on_both_pool_inputs_and_withdraw() {
+    use sequentia_contracts::elements::secp256k1_zkp::{Tweak, ZERO_TWEAK};
+    use sequentia_contracts::elements::AssetIssuance;
+
+    let secp = Secp256k1::new();
+    let maker = Keypair::from_seckey_slice(&secp, &h("the pool maker")).unwrap();
+    let new_issuance = AssetIssuance {
+        asset_blinding_nonce: ZERO_TWEAK,
+        asset_entropy: [0x11; 32],
+        amount: Amount::Explicit(1_000),
+        inflation_keys: Amount::Null,
+    };
+    let reissuance = AssetIssuance {
+        asset_blinding_nonce: Tweak::from_slice(&[0x01; 32]).unwrap(),
+        asset_entropy: [0x22; 32],
+        amount: Amount::Explicit(500),
+        inflation_keys: Amount::Null,
+    };
+
+    let token_only = AssetIssuance {
+        asset_blinding_nonce: ZERO_TWEAK,
+        asset_entropy: [0x33; 32],
+        amount: Amount::Null,
+        inflation_keys: Amount::Explicit(1),
+    };
+
+    let path = |v: &'static str| move |_: [u8; 32], _: Option<[u8; 32]>| {
+        vec![
+            ("PATH", json!({"value": v, "type": "Either<bool, Either<(), ()>>"})),
+            ("MAKER_SIG", sig_value(&[0; 64])),
+        ]
+    };
+    let withdraw = move |sighash: [u8; 32], _: Option<[u8; 32]>| {
+        vec![
+            ("PATH", json!({"value": "Right(Right(()))", "type": "Either<bool, Either<(), ()>>"})),
+            ("MAKER_SIG", sig_value(&schnorr(&maker, sighash))),
+        ]
+    };
+    let sell = path("Left(true)");
+    let buy = path("Left(false)");
+    let pair = path("Right(Left(()))");
+
+    for dir in ["seqdex_pool", "seqdex_pool_2"] {
+        let pool_t = Template::load(dir, "pool");
+        let mut p = Terms(read(dir, "vectors.json")["addresses"][0]["params"].as_object().unwrap().clone());
+        for (k, v) in [
+            ("BID_NUM", 9u64),
+            ("BID_DEN", 10),
+            ("ASK_NUM", 11),
+            ("ASK_DEN", 10),
+            ("MIN_LOT", 1),
+            ("RESERVE_BASE", 1),
+            ("RESERVE_QUOTE", 1),
+        ] {
+            p.set(k, &v.to_be_bytes());
+        }
+        p.set("MAKER_KEY", &maker.x_only_public_key().0.serialize());
+        let (pspk, _) = pool_t.derive(&p);
+        let (base, quote) = (p.get("BASE"), p.get("QUOTE"));
+        let pool_utxos = vec![out(&base, 10_000, &pspk), out(&quote, 10_000, &pspk)];
+        let sell_tx = Transaction {
+            version: 2,
+            lock_time: LockTime::ZERO,
+            input: vec![input(0, Sequence::MAX), input(1, Sequence::MAX)],
+            output: vec![out(&base, 9_000, &pspk), out(&quote, 11_100, &pspk), out(&base, 1_000, &[0x51])],
+        };
+        let buy_tx = Transaction {
+            version: 2,
+            lock_time: LockTime::ZERO,
+            input: vec![input(0, Sequence::MAX), input(1, Sequence::MAX)],
+            output: vec![out(&base, 11_000, &pspk), out(&quote, 9_100, &pspk), out(&quote, 900, &[0x51])],
+        };
+        let withdraw_tx = Transaction {
+            version: 2,
+            lock_time: LockTime::ZERO,
+            input: vec![input(0, Sequence::MAX)],
+            output: vec![out(&base, 10_000, &[0x51])],
+        };
+
+        // Clean controls succeed on both v1 and v2.
+        pool_t.try_spend(&p, sell_tx.clone(), pool_utxos.clone(), 0, None, &sell).unwrap();
+        pool_t.try_spend(&p, buy_tx.clone(), pool_utxos.clone(), 0, None, &buy).unwrap();
+        pool_t.try_spend(&p, sell_tx.clone(), pool_utxos.clone(), 1, None, &pair).unwrap();
+        pool_t.try_spend(&p, withdraw_tx.clone(), vec![pool_utxos[0].clone()], 0, None, &withdraw).unwrap();
+
+        for (label, iss) in [
+            ("new issuance", new_issuance),
+            ("reissuance", reissuance),
+            ("token-only issuance", token_only),
+        ] {
+            // Issuance on input 0 (BASE) during sell & buy
+            for (kind, tx, sign) in [
+                ("sell", sell_tx.clone(), &sell as &dyn Fn([u8; 32], Option<[u8; 32]>) -> Vec<(&'static str, Value)>),
+                ("buy", buy_tx.clone(), &buy as &dyn Fn([u8; 32], Option<[u8; 32]>) -> Vec<(&'static str, Value)>),
+            ] {
+                let mut bad_self = tx.clone();
+                bad_self.input[0].asset_issuance = iss;
+                let r0 = pool_t.try_spend(&p, bad_self, pool_utxos.clone(), 0, None, sign);
+                // Issuance on input 1 (partner QUOTE) checked by input 0 fill AND input 1 pair
+                let mut bad_partner = tx;
+                bad_partner.input[1].asset_issuance = iss;
+                let r1_fill = pool_t.try_spend(&p, bad_partner.clone(), pool_utxos.clone(), 0, None, sign);
+                let r1_pair = pool_t.try_spend(&p, bad_partner, pool_utxos.clone(), 1, None, &pair);
+                if dir == "seqdex_pool_2" {
+                    assert!(r0.is_err(), "pool v2 {kind} accepted {label} on input 0");
+                    assert!(r1_fill.is_err(), "pool v2 {kind} accepted {label} on partner input 1");
+                    assert!(r1_pair.is_err(), "pool v2 pair accepted {label} on input 1");
+                } else {
+                    assert!(r0.is_ok(), "pool v1 {kind} unexpectedly refused {label}: {r0:?}");
+                    assert!(r1_fill.is_ok(), "pool v1 {kind} unexpectedly refused partner {label}: {r1_fill:?}");
+                    assert!(r1_pair.is_ok(), "pool v1 pair unexpectedly refused {label}: {r1_pair:?}");
+                }
+            }
+            // Issuance on withdraw input 0
+            let mut bad_w = withdraw_tx.clone();
+            bad_w.input[0].asset_issuance = iss;
+            let rw = pool_t.try_spend(&p, bad_w, vec![pool_utxos[0].clone()], 0, None, &withdraw);
+            if dir == "seqdex_pool_2" {
+                assert!(rw.is_err(), "pool v2 withdraw accepted {label}");
+            } else {
+                assert!(rw.is_ok(), "pool v1 withdraw unexpectedly refused {label}: {rw:?}");
+            }
         }
     }
 }
