@@ -1,0 +1,306 @@
+{
+  "descriptor": 3,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "pignus/vault",
+    "params": [
+      {
+        "label": "Collateral asset",
+        "name": "COLL",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Debt asset",
+        "name": "DEBT_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Oracle key, whose format-2 attestations price the collateral in the debt asset",
+        "name": "ORACLE",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "The oracle's beacon asset",
+        "name": "BEACON_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Precision of the oracle's price: price / 10^PRECISION debt atoms per collateral atom",
+        "name": "PRECISION",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "Liquidation threshold: the vault is unhealthy below this collateral ratio, in basis points",
+        "name": "LIQ_BP",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Liquidation target: a liquidation restores the vault at most to this collateral ratio, in basis points",
+        "name": "TARGET_BP",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Liquidation bonus: a liquidator seizes collateral worth at most this share of what it repays, in basis points",
+        "name": "BONUS_BP",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Maturity: from this Unix time anyone may call the loan at an attested price",
+        "name": "MATURITY",
+        "role": "time",
+        "type": "u32"
+      },
+      {
+        "label": "Recovery: from this Unix time anyone may pay the whole collateral to the lender",
+        "name": "RECOVER_AFTER",
+        "role": "time",
+        "type": "u32"
+      },
+      {
+        "label": "Lender's payout script",
+        "name": "LENDER",
+        "role": "script_hash",
+        "type": "u256"
+      },
+      {
+        "label": "Borrower's payout script",
+        "name": "BORROWER",
+        "role": "script_hash",
+        "type": "u256"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Pays the lender at output 2k+1 at least one atom of DEBT_ASSET. Below DEBT_OUT, output 2k is this vault again, holding the same collateral, owing DEBT_OUT less the payment; at or above it, output 2k pays the borrower at least the whole collateral and the vault closes. This coin is input k.",
+        "leaf": "vault",
+        "name": "repay",
+        "select": {
+          "branch": [
+            "left",
+            "left"
+          ],
+          "witness": "PATH"
+        },
+        "who": "anyone"
+      },
+      {
+        "continues": {
+          "slots": {
+            "DEBT_OUT": "same",
+            "LAST_TIME": "same"
+          }
+        },
+        "effect": "Output 2k is this vault again, with its state unchanged, holding more collateral than this coin. This coin is input k.",
+        "leaf": "vault",
+        "name": "top_up",
+        "select": {
+          "branch": [
+            "left",
+            "right"
+          ],
+          "witness": "PATH"
+        },
+        "who": "anyone"
+      },
+      {
+        "effect": "With ORACLE's format-2 attestation of the price of COLL in DEBT_ASSET at PRECISION, newer than LAST_TIME, its time the transaction's lock time, its beacon live at an input of BEACON_ASSET: pays the lender at output 2k+1 and repays r, that payment up to DEBT_OUT. Before MATURITY the vault must be under LIQ_BP at that price and r no more than takes it to TARGET_BP; from MATURITY any r. The liquidator keeps collateral worth at most r * BONUS_BP / 10000 at that price. Below DEBT_OUT, output 2k is this vault again with the rest of the collateral, owing DEBT_OUT less r, LAST_TIME the attestation's time, and at or above LIQ_BP at that price; at DEBT_OUT the vault closes, and output 2k, which must exist and be explicit, counts as returned what it pays the borrower in COLL. This coin is input k.",
+        "leaf": "vault",
+        "name": "liquidate",
+        "select": {
+          "branch": [
+            "right",
+            "left"
+          ],
+          "witness": "PATH"
+        },
+        "who": "anyone"
+      },
+      {
+        "effect": "Once the lock time reaches RECOVER_AFTER, pays the lender at output 2k at least the whole collateral. This coin is input k.",
+        "leaf": "vault",
+        "name": "recover",
+        "select": {
+          "branch": [
+            "right",
+            "right"
+          ],
+          "witness": "PATH"
+        },
+        "who": "anyone"
+      }
+    ],
+    "slots": [
+      {
+        "label": "Debt outstanding, in the debt asset",
+        "name": "DEBT_OUT",
+        "role": "amount",
+        "type": "u64"
+      },
+      {
+        "label": "Time of the newest attestation a liquidation used, or of the loan's start",
+        "name": "LAST_TIME",
+        "role": "time",
+        "type": "u32"
+      }
+    ],
+    "summary": "A loan's collateral in one coin, with its terms and its debt beside the program: repaid in part or whole by anyone, topped up by anyone, liquidated in part under a fresh oracle price only while unhealthy, and recoverable by the lender only long after maturity. No spend carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "vault",
+          "simplicity": {
+            "cmr": "e08b26865728376400c90e2822bccf94cd27c09343f3c4b23c966117eeeb0823",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 1657,
+            "program": "6wgO4odxQLAgUO4odxQLAgUO4oQKHcUIFDuKEChBiBQgw44445AoQYcccgUIMOOOOOQKD8DOOQYcccccccLUPwA/CjhULEbisxAoPwMw5AoNxIcccgUH4xOOOOQKE7OghAoQYgwww4444WlquQIQKDbz7jDDjjjjhaQG5AoNww/CjDjjjjjhaQHC0Cg3FJ+FGHHHHHHHC1AOKUCg3G6DDDDjjjjjjhbGqgQgUG5EIOMMOOOOOOOOFtarQQgUG5NG4EcYcccccccccLaA4EgUG5Vn4jOMOOOOOOOOOOFuAcSIFBuXpuIzjjjjjjjjjhbAHGiBQbmNNxEcccccccccccLaA5CoFBuZ43M4cccccccccccLaA5oUCg3NebmgOOOOOOOOOOOOFuAc2YOAgcRgcagchgOTIHKsDl8BzIAcz4HNaBzdgc5YHOiBzsgc8AHPMBz1kCg3OkboCTDjjjj8yBhxxxwswtw3PCfeKNVwBCBQbnoPwA4VAcyyBQbnv1YggGAGwDghNgAAj4cXghCRQzohnOQs8/+3xpn819ObmnDkhDQn925GJoUwiWnfmwmLm5/AwDADQFuZt0AjAI+HBgcDJKSQGgcCAzAa0/DgYIE6HhBhiBQlQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACDdA2GAZBNCDjDkChKgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEG6GAMAyCaD8BExBQOAgcOA4+IFBug0MN0GhxxxwsgHHYHHSfhQQgUG5/BGlxBCBQgwxMAgWDNoEAcjz9AYZpjiCECg+JsxQgUOgUG4QgUH5lDjjjjjj9FscccccccccccLaP0WBhxxxxxxui4OOFgPyKOOOOON0PZxxxxxxxxxwtg/RbHHHHHHHC0hcMC4pH6O0xAoP0bphxyBQbo6jjjjkCg/R4nHHHHIFBuhQOON0V5xui+FAsRuh7P0YR+i2FAsHw0A6IEhIoQYHnTAwA0BOiKNzfIFCQOb03RrhgGITM3N2cgUJA5ujdIZDAMQmZ9x+ifOO+GoEAc9otYWgDUBwUDh4HF5AoN0ehh+MxQBz7gc+x+j6OMPxyKAOf4Dn9Px/8NIOi8ISKEGB6A4DADQSLIkgPQEAYAZgOgQSKD9J8BAODjdJROMFgP0lUEC4eAouKAGIOMAOTwTjNNmAAAAAAAAAAAIN0mEUacByBAHQVCYgcCBrA5YECg3SbDdDIccccLIBwBAoN0nYw44444443R3HHHHG6SWcccbpIRxwsAtIDjIXAGnAMgQB0Kwt+s3Q+HHHHHHH4pPxeKBcT84GmjIEIFBughMSB0EAqA6B8DobT9KpMFQHJcGwDgQ3RQHHHHHCzC4aT3CwQLoouibF0UgDokxYO4iBAnRSJ+EBBulGCjuIwQgUJ1ZAhAoN0plNiokAIFg1WAhAoN0qI3SoTjhYAOlOIFBulVAdF2CgbAODAcMA4mA4xC5VBclxuk1mAc4iBQbnDP0rgw4WADouwOi6NzSH5pjhVm3IEAdGCbnKPzmHCoDoyAOjHPwgDm1SKAObkWQDm7FuAc3ouDgOb8HEAHEwPL8DmcJFAHOMDmqA6CUDoLgOg2A6D0DoQh+iKOOE6F0XQ0D8bH4xT8OCAgWAWQDnMQKDdMqON0ywUAc5YHR6JFAHPIDUBwUHhYHRNkGIFB+ibOP0SJx+iKOFR+iKOP0zk4444444WkLYP0zo4444444/TQDjjjjjjhaR+iMOQYKhZBcIC4qG6b2YYcgUG6bacYccgUH6cIcYcccgUG6bgYcccccgUH6cKYccccccgUG6csccccccccgUH45OOOOOOOOOQKDdNTOOOON03E4444WQ3TajjjjjdKtMFRumknHHG6VcYKhaBunEmHGH6eYYcYLEbptRxxxxumoHHGCxC1hcFC4mG6c8bpyQoN0m4w43SLTDhYBaB+m5mHH6bKYcLAbig443E5xwsAtAXABuncmG6dcYfpRRgqFkP0kow3TjThUbpv5x+QBwqFkFsJtOAkmjwAPCimvVlylm9pIDVgqlAhw6a4kO1usMoVllSOAhAoSB0IKBQbp7JunsHCoDp6SBQbp8B8hQB09hAoN0+ZNgBAgWADp06BQbp9xuUhxxxxwswHT60Cg3T+T9P3MOOOOOOFpAdP4QKDdQDH6fuYcccccccLUA6gGQKDdQKG6hLMOOOOOOOOOF1Ct1Csbp2ouns9PZQcYK0/T7zDdPxMFQMgNA2swDAWAHAAOBDdPZAoqBwcDhIXEoDpqyBQbqD0/UAxhxxxxxxxxxwtoDqAdAoN1CcfomzjjjjjjjjjjgOKRbgHUA6BQbqGA/RTnHHHHHHHHHHHC3AOoZECg3UOQHTgwUDgwHFIHHYHKUDloBzBAcxwHMuBzPAc0wHNWBzYhc4g/PmcKtjAQkUAdJxBznjdREnHHH6hGOOOFiFzvjdRJpA6QEJ1EsbqJlIHSABUB0f6BQbqKA/UT5wqA6iZQKDdRTgdO4BQNYHAwODj8O+HEYIA6dgLEB068Dp13w4hBoG6dCHp3QHSqQMCRdOmB6d/074EAxIFBuovz8bnCoDp4QHTwUigDpWINQXCAHStAcckigDpXAuQ4DpXQOgzG6f2ccccccJ0KenAcQQB09lPmQIE6FrNuIIA6fAmwEgQLqLFpwCggDp89mAAAAAAAAAAINATqLewEAa1mAEcN5N+CAAANoVCyIMQKDdRhHHG5vxQBwVAoNz2nHzFB9Qq00UEIFB9J+pQzjjjhZNNuQOlWhOlVm6WsDmB6XcKAOkqgdQKm6boKAOl/A0gbR+o6DBUDhAPDwOJAOLQOMgnUeBuM02AQCLMAAAAABfXhAAYBULMBrQKDcfJsAQEWYAAAAAAABOIAwCoWYDgyBQbkSkDoWbMAAAAAAAAAZAUKhZAOIECg3JNNgAgizAAAAAAAAAAoGAVCzAcVoFBugWSB1DAKs20EAdQqm6EYUAdM+BrA4OBxEBxcBx0Fy3AdNFB0b5AoN1I6cccdZAAAAAAOmsBOpJgYECg3Ui5xxxxwGpAoN1IeccccccBwRAoN1I0cccccccccfpCJxxxupkTjjjjhZhbAHTakCg3UZhxxxxxxxxxxxup4RQB01RAoN1DKgUH0HH1nBoGQTQfqfAww444444444444444/SSzjjjjjkgczgqFrG6oNP05gUAc46BQbqDY/UG5wqA5zkCg3TpDj5ig3TqEgdPBFQsWmzIEIFBunYm6hLN1CYcKhYgZgcFA4aBxIQKD9RZHHGHHHHHHHHIFBuMDj8mDjjdUjHHHHHHHHG6pPOOOOOOOFpC4GA4qFwgbkUfkWKECwHwQKDclTjclxQB1AICdNuNyVONyXFAHUBQsmYgQLUzICECg3Kk443Kw4VAdQMgnTgzdR+igDgIsQHAAbgOIgOJgOKQOLQHUppuqiTjkgdDUKgOnxIFB+SBuqkz8hjdVKnHHHHHHC0hawHLAW5pcgcbBOLzdQBH5An5AigWDSZAhAoN1AWfjc4/G5wqFkA1oFBuoFUgdSaCoDqTMDqYE3UChuoFTjdQLnHCwCzC0j82oIBwIDhoHE4HKkDlaBxaPzEicZAc0Juq0TjjjjjhchAuQwDmrFrAcAFwAByYA6mkSKAOolAckguTgDqJc3VKpxxxxxxxxxx3kBAd4HNqP0CBwnNyLm05XAdQmicqzdU1nHHHHHHHHHHHHHHH6a6cccccccccbquA44444444444444444/Tajjjjjjjjjhcz4WwB1CcLiALisB1G4gUH6Dk4443VnwoA6iTQKDdWhn6Dw4445IHRuCoWkB0Dx+cM44/N6cfl4cKhZAOgoFrC5/ef4DnVzACAYgOqIz85hx+gLOOFwILEB0G5+KROGgdB0LABvA6oxE4kA6kgFwEB1JEDi8DjkDlwN1ZcccccccccccLlWFy2C6lR6lKA6BNAoP1JkbqgXOCMgQLBmOQIBoA6liA3BclAHUcYnQAg5sukSC5GhdACA6GYXIjm+A6GgVAcegdUvic3YHUpwNgPFYHNOSKAOpVBc1wDqVYHQ5gdFuB0YQHRqAdHcB0fIHSAwOkHhdKSAdSwC6U2A6liF0qgB1LIDqA4DqBsDqCcDqDIDqDwDqEUDqE0DqFQfqHw/UUJx+p/zhUbq4g4444444443VlJxxxxxxxwtQXBQuFj9MSOA55zdXtG6jxON1HacfpjxwqFkA6mIFqAdSrAdVVpFAHUzYuAgOpnQcGB4zA6i0B6i5A6pYJFAHU0oOqXwOqZQuqbAHU1IOqeAOqfwuqhQHU1oOqkQuqtwHU2AuqwwHU2QOq+gOr+gOsAgHWAwDrAsB1gbA6wQgdYJwOsFoHWDcA=",
+            "source": "pignus_vault_3.simf",
+            "source_sha256": "c02b3c9d622e56829ecc9d86d9cd05efab9de0a4625031a2dcddd0779c17f910",
+            "witness": [
+              {
+                "name": "COLL",
+                "source": "param:COLL",
+                "type": "u256"
+              },
+              {
+                "name": "DEBT_ASSET",
+                "source": "param:DEBT_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "ORACLE",
+                "source": "param:ORACLE",
+                "type": "Pubkey"
+              },
+              {
+                "name": "BEACON_ASSET",
+                "source": "param:BEACON_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "PRECISION",
+                "source": "param:PRECISION",
+                "type": "u8"
+              },
+              {
+                "name": "LIQ_BP",
+                "source": "param:LIQ_BP",
+                "type": "u32"
+              },
+              {
+                "name": "TARGET_BP",
+                "source": "param:TARGET_BP",
+                "type": "u32"
+              },
+              {
+                "name": "BONUS_BP",
+                "source": "param:BONUS_BP",
+                "type": "u32"
+              },
+              {
+                "name": "MATURITY",
+                "source": "param:MATURITY",
+                "type": "u32"
+              },
+              {
+                "name": "RECOVER_AFTER",
+                "source": "param:RECOVER_AFTER",
+                "type": "u32"
+              },
+              {
+                "name": "LENDER",
+                "source": "param:LENDER",
+                "type": "u256"
+              },
+              {
+                "name": "BORROWER",
+                "source": "param:BORROWER",
+                "type": "u256"
+              },
+              {
+                "name": "DEBT_OUT",
+                "source": "slot:DEBT_OUT",
+                "type": "u64"
+              },
+              {
+                "name": "LAST_TIME",
+                "source": "slot:LAST_TIME",
+                "type": "u32"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<Either<(),()>,Either<(u64,u32,u256,Signature,u32,bool),()>>"
+              }
+            ],
+            "witness_nodes": [
+              "COLL",
+              "DEBT_ASSET",
+              "ORACLE",
+              "BEACON_ASSET",
+              "PRECISION",
+              "LIQ_BP",
+              "TARGET_BP",
+              "BONUS_BP",
+              "MATURITY",
+              "RECOVER_AFTER",
+              "LENDER",
+              "BORROWER",
+              "DEBT_OUT",
+              "LAST_TIME",
+              "PATH"
+            ]
+          }
+        },
+        {
+          "data": [
+            "COLL",
+            "DEBT_ASSET",
+            "ORACLE",
+            "BEACON_ASSET",
+            "PRECISION",
+            "LIQ_BP",
+            "TARGET_BP",
+            "BONUS_BP",
+            "MATURITY",
+            "RECOVER_AFTER",
+            "LENDER",
+            "BORROWER",
+            "DEBT_OUT",
+            "LAST_TIME"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 3
+  },
+  "template_hash": "50b7e7de49d1a0f894682af2fa11a017b195cdf3b4d0005b5a80bdf5df30ba4f",
+  "chains": [
+    {
+      "bech32_hrp": "tb",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "name": "sequentia-testnet"
+    },
+    {
+      "bech32_hrp": "ert",
+      "genesis": null,
+      "name": "elementsregtest"
+    }
+  ]
+}

@@ -1,0 +1,226 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "sequentia/mint-limiter",
+    "params": [
+      {
+        "label": "Asset the token mints",
+        "name": "ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Reissuance token held by the covenant",
+        "name": "TOKEN",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Operator key, which signs mints",
+        "name": "OPERATOR_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Cold key, which applies and lifts the brake and recovers",
+        "name": "COLD_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Window, in blocks",
+        "name": "WINDOW",
+        "role": "number",
+        "type": "u16"
+      },
+      {
+        "label": "Most minted in one window, in the asset",
+        "name": "ALLOWANCE",
+        "role": "amount",
+        "type": "u64"
+      },
+      {
+        "label": "Time the brake holds before recovery, in units of 512 seconds",
+        "name": "RECOVERY_DELAY",
+        "role": "number",
+        "type": "u16"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Reissues ASSET on input 0, explicitly, and re-creates the covenant at output 0 with the token's whole amount. The coin must be at least two blocks old, by a relative lock in blocks on its own input, and the brake off. Its age is added to ELAPSED; once ELAPSED reaches WINDOW the mint opens a new window and MINTED restarts from its amount and ELAPSED from zero, else MINTED grows by its amount. MINTED may not exceed ALLOWANCE. Signed by OPERATOR_KEY over the whole transaction.",
+        "leaf": "limiter",
+        "name": "mint",
+        "who": "the holder of OPERATOR_KEY"
+      },
+      {
+        "effect": "Applies the brake: re-creates the covenant at output 0 with ARMED set to 1, MINTED and ELAPSED unchanged and no issuance on input 0, after which no mint is possible. ARM_SIG is COLD_KEY's BIP340 signature over SHA256(T || T || genesis hash || leaf hash || ASSET || TOKEN || OPERATOR_KEY || COLD_KEY || WINDOW || ALLOWANCE || RECOVERY_DELAY), with T = SHA256(\"sequentia/mint-limiter/arm\"); it names no coin and no state, so one signature made in advance applies to whichever coin is current.",
+        "leaf": "limiter",
+        "name": "arm",
+        "who": "anyone holding COLD_KEY's signature over the arm message"
+      },
+      {
+        "effect": "Lifts the brake: re-creates the covenant at output 0 with ARMED set to 0, MINTED and ELAPSED unchanged and no issuance on input 0. Signed by COLD_KEY over the whole transaction.",
+        "leaf": "limiter",
+        "name": "disarm",
+        "who": "the holder of COLD_KEY"
+      },
+      {
+        "effect": "Spends the token into any transaction COLD_KEY signs, once the brake has held for RECOVERY_DELAY units of 512 seconds, a BIP68 relative lock on input 0. Only COLD_KEY can spend a braked coin, so nothing restarts that delay.",
+        "leaf": "limiter",
+        "name": "recover",
+        "who": "the holder of COLD_KEY"
+      }
+    ],
+    "slots": [
+      {
+        "label": "Minted in the current window",
+        "name": "MINTED",
+        "role": "amount",
+        "type": "u64"
+      },
+      {
+        "label": "Blocks of the current window behind this coin",
+        "name": "ELAPSED",
+        "role": "number",
+        "type": "u16"
+      },
+      {
+        "label": "1 while the brake is on, else 0",
+        "name": "ARMED",
+        "role": "number",
+        "type": "u8"
+      }
+    ],
+    "summary": "Holds an asset's reissuance token: the operator mints at most an allowance per window of blocks, and a cold key can apply a brake that stops every mint, lift it, or take the token once the brake has held for a long delay. No spend carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "limiter",
+          "simplicity": {
+            "cmr": "aa4e505a2c637f8161b23e2418a4b9533b8b8408fd523435a1e4f33c272529ea",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 962,
+            "source": "mint_limiter_2.simf",
+            "source_sha256": "7ec996951fe452ffa0ef40382c87586662f21f17f0988f0b56c9ef9f8058e255",
+            "witness": [
+              {
+                "name": "ASSET",
+                "source": "param:ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "TOKEN",
+                "source": "param:TOKEN",
+                "type": "u256"
+              },
+              {
+                "name": "OPERATOR_KEY",
+                "source": "param:OPERATOR_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "COLD_KEY",
+                "source": "param:COLD_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "WINDOW",
+                "source": "param:WINDOW",
+                "type": "u16"
+              },
+              {
+                "name": "ALLOWANCE",
+                "source": "param:ALLOWANCE",
+                "type": "u64"
+              },
+              {
+                "name": "RECOVERY_DELAY",
+                "source": "param:RECOVERY_DELAY",
+                "type": "u16"
+              },
+              {
+                "name": "MINTED",
+                "source": "slot:MINTED",
+                "type": "u64"
+              },
+              {
+                "name": "ELAPSED",
+                "source": "slot:ELAPSED",
+                "type": "u16"
+              },
+              {
+                "name": "ARMED",
+                "source": "slot:ARMED",
+                "type": "u8"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<(), Either<(), Either<(), ()>>>"
+              },
+              {
+                "name": "OPERATOR_SIG",
+                "source": "signature:sig_all_hash:OPERATOR_KEY",
+                "type": "Signature"
+              },
+              {
+                "name": "ARM_SIG",
+                "source": "spender",
+                "type": "Signature"
+              },
+              {
+                "name": "COLD_SIG",
+                "source": "signature:sig_all_hash:COLD_KEY",
+                "type": "Signature"
+              },
+              {
+                "name": "RECOVER_SIG",
+                "source": "signature:sig_all_hash:COLD_KEY",
+                "type": "Signature"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "ASSET",
+            "TOKEN",
+            "OPERATOR_KEY",
+            "COLD_KEY",
+            "WINDOW",
+            "ALLOWANCE",
+            "RECOVERY_DELAY",
+            "MINTED",
+            "ELAPSED",
+            "ARMED"
+          ],
+          "leaf": "state"
+        }
+      ]
+    },
+    "version": 2
+  },
+  "template_hash": "54a80ffa511296310acc2fc23bbec8f62010e7d97750d42c53c9bde282d53295",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

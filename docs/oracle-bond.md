@@ -1,12 +1,28 @@
 # The oracle bond
 
-`templates/oracle_bond` holds coins an oracle puts behind its price
-attestations. Its key can take them back only after giving notice and waiting
-it out, and anyone who shows two of its attestations of one pair, at one
-precision and one time, with different prices, slashes them at once: at least
-half is burned and the rest goes to whoever presented the pair. The descriptor
-is the template; this page says what the program enforces, why, and what a
-bond can and cannot tell a user about an oracle.
+`templates/oracle_bond_2` (`sequentia/oracle-bond` version 2) holds coins an
+oracle puts behind its price attestations. Its key can take them back only
+after giving notice and waiting it out, and anyone who shows two of its
+attestations of one pair, at one precision and one time, with different prices,
+slashes them at once: at least half is burned and the rest goes to whoever
+presented the pair. The descriptor is the template; this page says what the
+program enforces, why, and what a bond can and cannot tell a user about an
+oracle.
+
+## Versions
+
+| Version | Template | Root | Template hash |
+|---|---|---|---|
+| 2 | `templates/oracle_bond_2` | `642ba8f0087bd4fc420fb684490e6b013b48edd41c1c9e32eabbeaf7c19ca645` | `1fa1c7fbf0d0b720bd2ac87f6310d72a3ac99526fcc144341f8b4f8423b6564f` |
+| 1 | `templates/oracle_bond` | `55ef67715810f21dc359f5157f083bb840d3002bff0916c97289c50d209b1a0f` | `36e09201b19cdd4ad589ce35c6f04fc25010c9ccc2a684355d37ee361aed9b96` |
+
+Version 2 adds the rule that no spend carries an annex
+(`jet::current_annex_hash()` is `None`). Neither `slash`, `notice` nor
+`withdraw` signs `sig_all_hash` (`notice` and `withdraw` sign outpoint digests
+tagged `Sequentia/oracle/bond`), so on version 1 a block producer could attach
+an arbitrary annex to any spend; no path needs an annex for its budget. New
+bonds use version 2; coins already bonded under version 1 remain spendable
+under version 1 until withdrawn or slashed.
 
 Attestations are format 2, defined in
 [`sequentia-oracle`](https://github.com/ConcatenaLabs/sequentia-oracle)

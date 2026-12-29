@@ -95,14 +95,18 @@ fn stack(v: &Value) -> Vec<Vec<u8>> {
         .collect()
 }
 
-const CARRIED: [&str; 9] = [
+const CARRIED: [&str; 13] = [
     "one_key",
     "one_key_exit",
     "faucet_drip",
     "pignus_vault",
+    "pignus_vault_3",
     "pignus_offer",
+    "pignus_offer_3",
     "pignus_vault_threshold",
+    "pignus_vault_threshold_2",
     "pignus_offer_threshold",
+    "pignus_offer_threshold_2",
     "capped_sale",
     "subscription_escrow",
 ];

@@ -13,12 +13,35 @@ members) uses this covenant; a pool that pays each delegator in proportion to
 the stake it lent uses the node's own `split` mode instead
 (`doc/sequentia/split-payouts-design.md` in the node repository).
 
-Two templates carry the same rule:
+Two template families carry the same rule:
 
 | Template | Leaves | Rows | Coins per claim |
 |---|---|---|---|
-| `templates/pool_split` (`sequentia/pool-split`) | a Simplicity claim beside its data leaf, and a tapscript follow leaf | 1 to 63 | up to 255 |
+| `templates/pool_split_2` (`sequentia/pool-split` version 2) | a Simplicity claim beside its data leaf, and a tapscript follow leaf | 1 to 63 | up to 63 on 3 rows (batched within input 0's own witness budget; no annex on any pool input) |
+| `templates/pool_split` (`sequentia/pool-split` version 1) | the same tree without the no-annex rule on its pool inputs | 1 to 63 | up to 255 (annex-padded from 64 coins on 3 rows) |
 | `templates/pool_split_tap3` (`sequentia/pool-split-tap3`) | a tapscript claim and the same follow leaf | exactly 3 | up to 8 |
+
+## Versions
+
+| Family | Version | Template | Root | Template hash |
+|---|---|---|---|---|
+| `sequentia/pool-split` | 2 | `templates/pool_split_2` | `a1f59a426cf0d4a180a4b334147e040853f428dbab2afd62bbd4eb00a9671243` | `df4d7d2be315d3c5542b9007562641a8e3a01b1f2ef2bc6df60e8ed76b78931a` |
+| `sequentia/pool-split` | 1 | `templates/pool_split` | `8c96dacbfde0955116e8c46cd96c70bffc6df018d570491c1986b2487c4503e0` | `8808db749829226dfb58e1fd1e36637bde53cab668769b3954367ec6af9f085f` |
+| `sequentia/pool-split-tap3` | 1 | `templates/pool_split_tap3` | tapscript (`0xc4`) | `7c58bcc6c8f89ab83a453075554b2e3bf7dcc05493ed468cf96466cf6d8d489a` |
+
+Version 2 of `sequentia/pool-split` requires both `jet::current_annex_hash()` on
+input 0 and `unwrap(jet::input_annex_hash(idx))` on every pool input `idx` it
+scans to be `None`, so a block producer cannot pad either input 0 or any
+follower pool input with an annex. On a three-row table (P2WPKH, P2TR, P2PKH),
+input 0's own witness stack covers up to **63 coins** per claim (5,511 WU of a
+9,638 WU budget; 64 coins opens the next `for_while` subtree at 10,226 WU
+against 9,586 WU, while larger tables earn a higher witness budget). When more
+mature coins are waiting, `pool_claim.py claim` automatically shrinks its
+default batch by dropping the smallest coins until input 0's witness budget
+covers the cost. Version 1 remains for pools already announced under it.
+Tapscript (`0xc4`) has no opcode that reads the annex, so standalone
+`pool_split_tap3` claims cannot forbid one in script; `tools/pool-claim/pool_claim.py`
+strips any BIP341 annex before reading or counting tapscript witness items.
 
 ```text
 pool-split:      P2TR(NUMS, {{claim (Simplicity), params (TABLE, DENOM, WITHHOLD_CAP_BP)}, follow})
@@ -96,11 +119,14 @@ reproduce every one of them.
 
 ## Using it as a pool
 
-Write the pool's record, a JSON file:
+Write the pool's record, a JSON file (`"version": 2` selects
+`templates/pool_split_2`; omitting `"version"` or setting `"version": 1` keeps
+`templates/pool_split` version 1 for existing records):
 
 ```json
 {"pool_record": 1,
  "template": "sequentia/pool-split",
+ "version": 2,
  "denom": 10000,
  "withhold_cap_bp": 100,
  "rows": [{"label": "pool", "address": "tb1q...", "numerator": 500},
@@ -137,10 +163,13 @@ confirmations on the testnet and mainnet; `--maturity` on a custom chain, whose
 default is 100), and claims one asset's coins in one transaction. It pays the fee
 in that asset at the node's floor (`--fee-rate` sets atoms per vbyte), from what
 it withholds; `--keep` adds an amount for the claimer, and `--keep max` keeps
-whatever the cap leaves beyond the fee. It pads a Simplicity claim with an annex
-when the program costs more than its witness earns. Before broadcasting it
-checks its own claim as `verify` does, then asks the node with
-`testmempoolaccept`.
+whatever the cap leaves beyond the fee. On version 1 it pads a Simplicity claim
+with an annex when the program costs more than its witness earns; on version 2
+an annex is forbidden on every pool input by the program and refused by `build`
+and `verify`, and `claim` automatically drops the smallest coins when a default
+selection would exceed input 0's witness budget.
+Before broadcasting it checks its own claim as `verify` does, then asks the
+node with `testmempoolaccept`.
 
 It refuses, before the chain would, a coin that is not yet mature, a withheld
 amount over the cap, a row whose share would be zero, and an asset the node does

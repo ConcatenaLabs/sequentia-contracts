@@ -1,9 +1,10 @@
 # mint-limiter
 
 Builds and signs spends of the `sequentia/mint-limiter` covenant
-(`templates/mint_limiter`, described in `docs/mint-limiter.md`): the output
-that holds an asset's reissuance token and lets an operator mint at most an
-allowance per window of blocks.
+(`templates/mint_limiter_2` version 2 and `templates/mint_limiter` version 1,
+described in `docs/mint-limiter.md`): the output that holds an asset's
+reissuance token and lets an operator mint at most an allowance per window of
+blocks.
 
 The tool reaches no node and holds no credential. The program that uses it, a
 bridge, reads the chain and its own wallet, hands the tool the coins as the
@@ -27,12 +28,15 @@ or install it from a commit, with no checkout:
 cargo install --locked --git https://github.com/ConcatenaLabs/sequentia-contracts --rev COMMIT mint-limiter
 ```
 
-The template (`templates/mint_limiter` and the helper its source includes) is
-built into the binary, so the tool reads no file of the checkout it was built
-from, which may be moved or deleted. Each run compiles the template with the
-pinned compiler and checks it against its descriptor. `--template DIR` reads a
-directory's copy instead, and the tool refuses any template but the one it
-pins.
+Both versions of the template (`templates/mint_limiter_2` and
+`templates/mint_limiter`, with the helper their sources include) are built
+into the binary, so the tool reads no file of the checkout it was built from,
+which may be moved or deleted. Each run compiles the active version (`instance`
+defaults to `--version 2`, with `--version 1` available for legacy compatibility,
+and every other command selects the version from the instance file's
+`template_hash`) with the pinned compiler and checks it against its descriptor.
+`--template DIR` reads a directory's copy instead, and the tool refuses any
+template whose root or hash differs from the built-in versions.
 
 ## Commands
 
@@ -51,10 +55,11 @@ operator's mnemonic lives on the bridge's host; the cold key's never does.
 
 ```text
 mint-limiter instance --asset A --token T --entropy E --operator-key K --cold-key K \
-    --window BLOCKS --allowance ATOMS --recovery-delay UNITS --genesis HASH
+    --window BLOCKS --allowance ATOMS --recovery-delay UNITS --genesis HASH [--version 1|2]
 ```
 
-An instance: the asset, its reissuance token and its issuance entropy as an RPC
+An instance (version 2 by default; pass `--version 1` only for legacy version 1
+compatibility): the asset, its reissuance token and its issuance entropy as an RPC
 prints them, the two keys, the window in blocks, the allowance in atoms, the
 recovery delay in units of 512 seconds and the chain's genesis hash. The token
 must be the asset's explicit reissuance token, the two keys must differ, the

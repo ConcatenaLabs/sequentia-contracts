@@ -116,7 +116,7 @@ class M2(SimBase, BitcoinTestFramework):
 
         z = node.issueasset(assetamount=Decimal(1) / COIN, tokenamount=1, blind=False, fee_asset=BITCOIN_ASSET)
         self.generate(node, 1)
-        args = ["--asset", z["asset"], "--token", z["token"], "--entropy", z["entropy"], "--operator-key", op,
+        args = ["--version", "1", "--asset", z["asset"], "--token", z["token"], "--entropy", z["entropy"], "--operator-key", op,
                 "--cold-key", cold, "--window", str(WINDOW), "--allowance", str(ALLOWANCE),
                 "--recovery-delay", str(DELAY), "--genesis", node.getblockhash(0)]
         inst = self.tool("instance", *args)

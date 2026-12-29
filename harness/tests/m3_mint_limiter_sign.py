@@ -161,7 +161,7 @@ class M3(M1):
 
         z = self.issue(TOKEN_ATOMS)
         L = Limiter(self, z["asset"], z["token"], z["entropy"], op_pk, cold_pk)
-        inst = self.tool("instance", "--asset", z["asset"], "--token", z["token"], "--entropy", z["entropy"],
+        inst = self.tool("instance", "--version", "1", "--asset", z["asset"], "--token", z["token"], "--entropy", z["entropy"],
                          "--operator-key", op_pk.hex(), "--cold-key", cold_pk.hex(), "--window", str(WINDOW),
                          "--allowance", str(ALLOWANCE), "--recovery-delay", str(RECOVERY_UNITS),
                          "--genesis", node.getblockhash(0))

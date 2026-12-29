@@ -1,11 +1,30 @@
-# The Pignus vault and offer, version 2
+# The Pignus vault and offer
 
-Two templates hold a Pignus loan on Sequentia: `templates/pignus_vault`, the
-loan itself, and `templates/pignus_offer`, a lender's principal waiting to be
-lent. Both are one Simplicity program beside a data leaf, so each program has
-one commitment root for every loan and every offer, and an address is one hash
-per leaf and one curve tweak from its values. The descriptor of each is the
-template; this page says what the programs enforce and why.
+Two templates hold a Pignus loan on Sequentia: `templates/pignus_vault_3`
+(`pignus/vault` version 3), the loan itself, and `templates/pignus_offer_3`
+(`pignus/offer` version 3), a lender's principal waiting to be lent. Both are
+one Simplicity program beside a data leaf, so each program has one commitment
+root for every loan and every offer, and an address is one hash per leaf and
+one curve tweak from its values. The descriptor of each is the template; this
+page says what the programs enforce and why.
+
+## Versions
+
+| Family | Version | Template | Root | Template hash (v2 / v3) |
+|---|---|---|---|---|
+| `pignus/vault` | 3 | `templates/pignus_vault_3` | `e08b26865728376400c90e2822bccf94cd27c09343f3c4b23c966117eeeb0823` | `42bd7b1ecf62b1ab4614fbffea2dba55895e8b490831562be70f6e2c818621ea` / `50b7e7de49d1a0f894682af2fa11a017b195cdf3b4d0005b5a80bdf5df30ba4f` |
+| `pignus/vault` | 2 | `templates/pignus_vault` | `5fbca220e82362f0896b29d49812f244ca0ac30209e3d74429700e75b9ed2649` | `6b17869c4e2abe782fe3d8a3ece4865b8f0aa483028b1d0a815e6bcb4e8939ac` / `89022987c8d3c4166d1c8dda2895e21e1c37f3513a7813ab97047193e16e6871` |
+| `pignus/offer` | 3 | `templates/pignus_offer_3` | `0b5be32b26b4efbcd5f03710d750182b23fe4e6124eb3d29fced02ddeeb8e765` | `b094c23e1132bfd88fb224856c8555c1fb866ee88d7c9fa51d40d2ef5d5b1d31` / `a278df9ae45011b4d673771c6334d77c678f0d66564fe862eb98aa90457df07a` |
+| `pignus/offer` | 2 | `templates/pignus_offer` | `c88d2c4ea79563ad0d6c28e1c9d6b99e1131b0c66ddf48d326618deca0b5d9bc` | `4e999cdc9efa1186c0876ce9ebcc8e6dac60c10885bfb2cb5dce9489840084e7` / `e9f1d4270e8794a728da41097905bce3e66272622224e03908c2f74e66e512e2` |
+
+Version 3 of `pignus/vault` and `pignus/offer` adds the rule that no spend
+carries an annex (`jet::current_annex_hash()` is `None`), and `pignus/offer`
+version 3 pins `pignus_vault_3`'s commitment root so taking an offer opens a
+version 3 vault. Because no path of a vault or an offer checks a transaction
+signature over its own input, a block producer could otherwise pad any spend of
+version 2 with an arbitrary annex; no path needs an annex for its budget. New
+offers and loans use version 3; version 2 coins already resting remain
+spendable under version 2 until closed or refunded.
 
 The vault keeps its terms and its state in the data leaf beside the program
 and reads the collateral from the coin itself. Its health is computed from the
@@ -176,14 +195,14 @@ principal one take draws), `DEBT` (what a vault opened for one lot owes),
 `COLLATERAL` (the least collateral that vault holds) and `EXPIRY`. The offer at
 input `k` owns outputs `2k` and `2k+1`.
 
-**Take** (anyone). Output `2k` is a vault of `templates/pignus_vault` on these
-terms, its borrower's payout script hash given in the witness, owing `DEBT`,
-its `LAST_TIME` the transaction's lock time, holding at least `COLLATERAL` of
-`COLL`. Exactly `LOT` leaves the coin: whatever it holds beyond a lot goes to
-output `2k+1` at this same script. Where the principal goes is the taker's
-business. The vault's program is named by its commitment root, a constant in
-the offer's program, so an offer of this template opens vaults of exactly one
-template.
+**Take** (anyone). Output `2k` is a vault of `templates/pignus_vault_3`
+(`templates/pignus_vault` on a version 2 offer) on these terms, its borrower's
+payout script hash given in the witness, owing `DEBT`, its `LAST_TIME` the
+transaction's lock time, holding at least `COLLATERAL` of `COLL`. Exactly `LOT`
+leaves the coin: whatever it holds beyond a lot goes to output `2k+1` at this
+same script. Where the principal goes is the taker's business. The vault's
+program is named by its commitment root, a constant in the offer's program, so
+an offer of this template opens vaults of exactly one template.
 
 **Refund** (anyone). Once the lock time reaches `EXPIRY`, output `2k` pays the
 lender at least the whole coin.
@@ -236,12 +255,25 @@ figure.
 
 ## Several oracles
 
-`templates/pignus_vault_threshold` and `templates/pignus_offer_threshold` are
+`templates/pignus_vault_threshold_2` (`pignus/vault-threshold` version 2) and
+`templates/pignus_offer_threshold_2` (`pignus/offer-threshold` version 2) are
 the vault and the offer above with one change: a liquidation takes a price
 record that at least `THRESHOLD` of three oracle keys attest, each under its
 own live beacon, in place of one oracle's attestation. Repay, top-up and
-recovery are the same paths, and the health, target, bonus and maturity rules
-are the same; the offer opens vaults of the threshold vault's program only.
+recovery are the same paths, and the health, target, bonus, maturity and
+no-annex rules are the same; the offer opens vaults of the matching threshold
+vault version only.
+
+| Family | Version | Template | Root | Template hash (v2 / v3) |
+|---|---|---|---|---|
+| `pignus/vault-threshold` | 2 | `templates/pignus_vault_threshold_2` | `72006ce6a83fc7718d91e6b1ff02a358b264a157a078d762a6c3e0f43e9d8766` | `8f388ac29cb38140ab1169edd20f7ff504dd55d2ef69c0e955fde3bebb65db14` / `64003f1ec92933d2beec68ca51ff7adb646e3ad6fe637c4a60613eddfa34c655` |
+| `pignus/vault-threshold` | 1 | `templates/pignus_vault_threshold` | `3cac5bd7c27deeae0b7ce06d0d994f31f14ed466fd8d6a6aca9bf19ede8fb731` | `b7fee3aa3dd5f1078204e91384f14bd7c78d7d8a051fc7ace00e9b3bde0e6f75` / `2695f05422c4a4911fa39ef9fbf2e47eef9f61dafdba803decde41335fdb2d89` |
+| `pignus/offer-threshold` | 2 | `templates/pignus_offer_threshold_2` | `bdee3d094f05fa52c17eee56526985e7477e64e906d717c60ad8c3455ae4c522` | `424b3bfcb1c72dcd49731514057126fd80063cf1b6faee28d29944aa798d6fb5` / `2f4804ca245414670a751e55634fd4654d3b2af77d16a4579d1bbbd7084d5cb6` |
+| `pignus/offer-threshold` | 1 | `templates/pignus_offer_threshold` | `1d31ebc5104f93e3c514059cdd1150c539d5ad03d805c4c285d5e650c066c88d` | `c8d981f09b6bd60b52e152a093ed54070e76fe82b305ca02a43c568e81e1e811` / `3741bc484c3a2d17ca6f9a8d8ba6d8713e718aa60dc5e1246d2a1a5a0e40cc92` |
+
+Version 2 adds the no-annex rule (`jet::current_annex_hash()` is `None`) and
+binds `pignus_offer_threshold_2` to `pignus_vault_threshold_2`. Version 1
+remains for threshold offers and vaults already resting under it.
 
 | Terms in place of `ORACLE` and `BEACON_ASSET` | Type | What |
 |---|---|---|

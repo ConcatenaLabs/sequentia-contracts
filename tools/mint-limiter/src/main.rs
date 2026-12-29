@@ -57,15 +57,32 @@ use smplx_sdk::transaction::{
     FinalTransaction, PartialInput, PartialOutput, RequiredSignature, SigMessage, UTXO,
 };
 
-/// The template this tool spends, by its hash: `sequentia/mint-limiter`, version 1.
-const TEMPLATE_HASH: &str = "77218080daacd33cb636f1411920eb5f2d6ee805cb94d8d0651ce1808c0b557b";
+/// The templates this tool spends, by their hashes: `sequentia/mint-limiter`
+/// version 1 and version 2.
+struct Builtin {
+    version: u32,
+    template_hash: &'static str,
+    descriptor: &'static str,
+    source_name: &'static str,
+    source: &'static str,
+}
+
 const LEAF: &str = "limiter";
-/// The template, built into the binary so that an installed tool needs no
-/// checkout beside it: its descriptor, its source and the helpers the source
-/// includes. `template` checks them as it would a directory's.
-const DESCRIPTOR: &str = include_str!("../../../templates/mint_limiter/descriptor.json");
-const SOURCE_NAME: &str = "mint_limiter.simf";
-const SOURCE: &str = include_str!("../../../templates/mint_limiter/mint_limiter.simf");
+const V1: Builtin = Builtin {
+    version: 1,
+    template_hash: "77218080daacd33cb636f1411920eb5f2d6ee805cb94d8d0651ce1808c0b557b",
+    descriptor: include_str!("../../../templates/mint_limiter/descriptor.json"),
+    source_name: "mint_limiter.simf",
+    source: include_str!("../../../templates/mint_limiter/mint_limiter.simf"),
+};
+const V2: Builtin = Builtin {
+    version: 2,
+    template_hash: "54a80ffa511296310acc2fc23bbec8f62010e7d97750d42c53c9bde282d53295",
+    descriptor: include_str!("../../../templates/mint_limiter_2/descriptor.json"),
+    source_name: "mint_limiter_2.simf",
+    source: include_str!("../../../templates/mint_limiter_2/mint_limiter_2.simf"),
+};
+const BUILTINS: [&Builtin; 2] = [&V1, &V2];
 const HELPERS: &[(&str, &str)] = &[(
     "output_reader",
     include_str!("../../../helpers/output_reader.simf"),
@@ -183,40 +200,80 @@ struct Template {
 }
 
 /// The built-in template's sources, expanded from the helpers built in.
-fn builtin_sources() -> Res<BTreeMap<String, String>> {
-    let text = sequentia_contracts::expand_with(SOURCE, &mut |name| {
+fn builtin_sources(b: &Builtin) -> Res<BTreeMap<String, String>> {
+    let text = sequentia_contracts::expand_with(b.source, &mut |name| {
         HELPERS
             .iter()
             .find(|(n, _)| *n == name)
             .map(|(_, t)| t.to_string())
             .ok_or_else(|| format!("no helper {name} is built into this tool"))
     })?;
-    Ok(BTreeMap::from([(SOURCE_NAME.to_string(), text)]))
+    Ok(BTreeMap::from([(b.source_name.to_string(), text)]))
 }
 
-/// The template: the one built in, or with `--template DIR` a directory's
-/// copy, which must be the same template.
+fn builtin_by_hash(hash: &str) -> Option<&'static Builtin> {
+    BUILTINS.into_iter().find(|b| b.template_hash == hash)
+}
+
+fn builtin_by_version(ver: u32) -> Res<&'static Builtin> {
+    BUILTINS
+        .into_iter()
+        .find(|b| b.version == ver)
+        .ok_or_else(|| format!("unsupported mint-limiter version {ver}: expected 1 or 2"))
+}
+
+/// The template: the one built in (matching `--instance` or `--version`,
+/// defaulting to version 2), or with `--template DIR` a directory's copy,
+/// which must be one of the pinned mint-limiter templates.
 fn template(a: &Args) -> Res<Template> {
+    let want_from_inst = match a.opt("instance") {
+        Some(path) => Some(instance_from_path(path)?.template_hash),
+        None => None,
+    };
+    let want_from_ver = match a.opt("version") {
+        Some(v) => Some(
+            builtin_by_version(v.parse::<u32>().map_err(e)?)?
+                .template_hash
+                .to_string(),
+        ),
+        None => None,
+    };
     let (descriptor, sources, at) = match a.opt("template") {
         Some(d) => {
             let dir = PathBuf::from(d);
             let descriptor = Descriptor::load(&dir.join("descriptor.json"))?;
-            let raw = std::fs::read_to_string(dir.join(SOURCE_NAME)).map_err(e)?;
+            let b = builtin_by_hash(&descriptor.template_hash).ok_or_else(|| {
+                format!(
+                    "{}: template {} is not a mint limiter this tool spends",
+                    dir.display(),
+                    descriptor.template_hash
+                )
+            })?;
+            let raw = std::fs::read_to_string(dir.join(b.source_name)).map_err(e)?;
             let sources =
-                BTreeMap::from([(SOURCE_NAME.to_string(), sequentia_contracts::expand(&raw)?)]);
+                BTreeMap::from([(b.source_name.to_string(), sequentia_contracts::expand(&raw)?)]);
             (descriptor, sources, dir.display().to_string())
         }
-        None => (
-            Descriptor::parse(DESCRIPTOR)?,
-            builtin_sources()?,
-            "the built-in template".to_string(),
-        ),
+        None => {
+            let b = match want_from_inst.as_deref().or(want_from_ver.as_deref()) {
+                Some(h) => builtin_by_hash(h)
+                    .ok_or_else(|| format!("template {h} is not a mint limiter this tool spends"))?,
+                None => &V2,
+            };
+            (
+                Descriptor::parse(b.descriptor)?,
+                builtin_sources(b)?,
+                "the built-in template".to_string(),
+            )
+        }
     };
-    if descriptor.template_hash != TEMPLATE_HASH {
-        return fail(format!(
-            "{at}: template {} is not the mint limiter this tool spends, {TEMPLATE_HASH}",
-            descriptor.template_hash
-        ));
+    if let Some(want) = want_from_inst.as_deref().or(want_from_ver.as_deref()) {
+        if descriptor.template_hash != want {
+            return fail(format!(
+                "{at}: template {} does not match expected {want}",
+                descriptor.template_hash
+            ));
+        }
     }
     // Compiles each source with the pinned compiler and checks its source
     // hash, root, lints, witness and cost bound against the descriptor.
@@ -231,6 +288,7 @@ fn template(a: &Args) -> Res<Template> {
 
 #[derive(Clone)]
 struct Instance {
+    template_hash: String,
     params: BTreeMap<String, String>,
     genesis: BlockHash,
 }
@@ -248,8 +306,7 @@ fn strings(v: &Value, at: &str) -> Res<BTreeMap<String, String>> {
         .collect()
 }
 
-fn instance(a: &Args) -> Res<Instance> {
-    let path = a.get("instance")?;
+fn instance_from_path(path: &str) -> Res<Instance> {
     let text = std::fs::read_to_string(path).map_err(|x| format!("{path}: {x}"))?;
     let v = sequentia_contracts::descriptor::parse_json(&text)?;
     let obj = v.as_object().ok_or("an instance is a JSON object")?;
@@ -261,10 +318,13 @@ fn instance(a: &Args) -> Res<Instance> {
     if v["instance"] != json!(2) {
         return fail(format!("{path}: instance is not 2"));
     }
-    if v["template_hash"] != json!(TEMPLATE_HASH) {
+    let th = v["template_hash"]
+        .as_str()
+        .ok_or_else(|| format!("{path}: template_hash is not a string"))?;
+    if builtin_by_hash(th).is_none() {
         return fail(format!(
-            "{path}: the instance is of template {}, not {TEMPLATE_HASH}",
-            v["template_hash"]
+            "{path}: the instance is of template {th}, not {} or {}",
+            V1.template_hash, V2.template_hash
         ));
     }
     let genesis = match &v["genesis"] {
@@ -273,11 +333,16 @@ fn instance(a: &Args) -> Res<Instance> {
     };
     check_genesis(genesis)?;
     let inst = Instance {
+        template_hash: th.to_string(),
         params: strings(&v["params"], "params")?,
         genesis,
     };
     check_params(&inst)?;
     Ok(inst)
+}
+
+fn instance(a: &Args) -> Res<Instance> {
+    instance_from_path(a.get("instance")?)
 }
 
 fn param_hex<'a>(inst: &'a Instance, name: &str) -> Res<&'a str> {
@@ -661,13 +726,17 @@ fn witness(
 }
 
 fn cmd_build(a: &Args) -> Res<Value> {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text).map_err(e)?;
+    let req = sequentia_contracts::descriptor::parse_json(&text)?;
+    build_request(a, &req)
+}
+
+fn build_request(a: &Args, req: &Value) -> Res<Value> {
     a.only(&["instance", "template", "mnemonic-file"])?;
     let t = template(a)?;
     let inst = instance(a)?;
     let net = network(&inst)?;
-    let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text).map_err(e)?;
-    let req = sequentia_contracts::descriptor::parse_json(&text)?;
     let path = req["path"]
         .as_str()
         .ok_or("path: mint, arm, disarm or recover")?;
@@ -996,15 +1065,25 @@ fn covenant_input(
 /// that reissues straight into the outputs it pays: checked as `build`
 /// checks the mints it builds, then signed and satisfied in place.
 fn cmd_sign(a: &Args) -> Res<Value> {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text).map_err(e)?;
+    let req = sequentia_contracts::descriptor::parse_json(&text)?;
+    sign_request(a, &req)
+}
+
+fn sign_request(a: &Args, req: &Value) -> Res<Value> {
     a.only(&["instance", "template", "mnemonic-file"])?;
     let t = template(a)?;
     let inst = instance(a)?;
     let net = network(&inst)?;
-    let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text).map_err(e)?;
-    let req = sequentia_contracts::descriptor::parse_json(&text)?;
     let state = State::from_json(&req["state"])?;
-    let g = given(&req)?;
+    let mut g = given(req)?;
+    if !g.tx.input[0].witness.script_witness.is_empty() {
+        return fail(
+            "input 0 already carries a witness; pass the transaction with its covenant input unsigned",
+        );
+    }
+    g.pst.inputs_mut()[0].final_script_witness = None;
     let (tree, amount) = covenant_input(&t, &inst, state, &g)?;
     let asset = param_asset(&inst, "ASSET")?;
     let token = param_asset(&inst, "TOKEN")?;
@@ -1142,12 +1221,16 @@ fn cmd_sighash(a: &Args) -> Res<Value> {
 
 /// What a transaction that spends the covenant's coin did to it.
 fn cmd_follow(a: &Args) -> Res<Value> {
-    a.only(&["instance", "template"])?;
-    let t = template(a)?;
-    let inst = instance(a)?;
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text).map_err(e)?;
     let req = sequentia_contracts::descriptor::parse_json(&text)?;
+    follow_request(a, &req)
+}
+
+fn follow_request(a: &Args, req: &Value) -> Res<Value> {
+    a.only(&["instance", "template"])?;
+    let t = template(a)?;
+    let inst = instance(a)?;
     let state = State::from_json(&req["state"])?;
     let c = coin(&req["coin"], "coin")?;
     let (tree, _) = contract(&t, &inst, state)?;
@@ -1296,6 +1379,7 @@ fn cmd_key(a: &Args) -> Res<Value> {
 fn cmd_instance(a: &Args) -> Res<Value> {
     a.only(&[
         "template",
+        "version",
         "asset",
         "token",
         "entropy",
@@ -1342,6 +1426,7 @@ fn cmd_instance(a: &Args) -> Res<Value> {
         armed: 0,
     };
     let inst = Instance {
+        template_hash: t.descriptor.template_hash.clone(),
         params: strings(&params, "params")?,
         genesis,
     };
@@ -1349,7 +1434,7 @@ fn cmd_instance(a: &Args) -> Res<Value> {
     // The instance must derive: every value of its width and allowed by its role.
     let derived = t.model.derive(&inst.params, &initial.slots())?;
     Ok(json!({
-        "instance": 2, "template_hash": TEMPLATE_HASH, "params": params,
+        "instance": 2, "template_hash": t.descriptor.template_hash, "params": params,
         "slots": serde_json::to_value(initial.slots()).map_err(e)?, "genesis": genesis.to_string(),
         "address": t.descriptor.addresses(&derived.output_key)?,
     }))
@@ -1394,6 +1479,7 @@ mod tests {
     fn inst() -> Instance {
         let p = |k: &str, v: &str| (k.to_string(), v.to_string());
         Instance {
+            template_hash: V1.template_hash.to_string(),
             params: [
                 p(
                     "ASSET",
@@ -1486,30 +1572,299 @@ mod tests {
 
     #[test]
     fn the_template_is_the_pinned_one() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../templates/mint_limiter");
-        let d = Descriptor::load(&dir.join("descriptor.json")).unwrap();
-        assert_eq!(d.template_hash, TEMPLATE_HASH);
-        d.validate(&dir).unwrap();
+        for (b, rel) in [(&V1, "../../templates/mint_limiter"), (&V2, "../../templates/mint_limiter_2")] {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
+            let d = Descriptor::load(&dir.join("descriptor.json")).unwrap();
+            assert_eq!(d.template_hash, b.template_hash);
+            d.validate(&dir).unwrap();
+        }
     }
 
     #[test]
     fn the_built_in_template_is_the_checkouts() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../templates/mint_limiter");
-        let file = std::fs::read_to_string(dir.join(SOURCE_NAME)).unwrap();
-        let built = builtin_sources().unwrap();
-        assert_eq!(
-            built[SOURCE_NAME],
-            sequentia_contracts::expand(&file).unwrap()
-        );
         let args = |values: BTreeMap<String, String>| Args {
             command: "build".to_string(),
             values,
             flags: Vec::new(),
         };
-        let t = template(&args(BTreeMap::new())).unwrap();
-        assert_eq!(t.descriptor.template_hash, TEMPLATE_HASH);
-        let given = BTreeMap::from([("template".to_string(), dir.display().to_string())]);
-        assert_eq!(template(&args(given)).unwrap().sources, t.sources);
+        for (b, rel) in [(&V1, "../../templates/mint_limiter"), (&V2, "../../templates/mint_limiter_2")] {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
+            let file = std::fs::read_to_string(dir.join(b.source_name)).unwrap();
+            let built = builtin_sources(b).unwrap();
+            assert_eq!(
+                built[b.source_name],
+                sequentia_contracts::expand(&file).unwrap()
+            );
+            let ver_args = BTreeMap::from([("version".to_string(), b.version.to_string())]);
+            let t = template(&args(ver_args)).unwrap();
+            assert_eq!(t.descriptor.template_hash, b.template_hash);
+            let given = BTreeMap::from([("template".to_string(), dir.display().to_string())]);
+            assert_eq!(template(&args(given)).unwrap().sources, t.sources);
+        }
+        assert_eq!(
+            template(&args(BTreeMap::new())).unwrap().descriptor.template_hash,
+            V2.template_hash
+        );
+    }
+
+    #[test]
+    fn v2_default_instance_builds_signs_arms_follows_and_refuses_prepopulated_witness() {
+        use sequentia_contracts::simplicityhl::elements::secp256k1_zkp::Tweak;
+        use sequentia_contracts::simplicityhl::elements::{
+            AssetIssuance, LockTime, TxIn, TxInWitness,
+        };
+
+        let dir = std::env::temp_dir().join(format!("mint-limiter-v2-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let op_path = dir.join("op.words");
+        let cold_path = dir.join("cold.words");
+        let inst_path = dir.join("instance.json");
+
+        let op_key = cmd_key(&Args {
+            command: "key".into(),
+            values: BTreeMap::from([("mnemonic-file".into(), op_path.display().to_string())]),
+            flags: vec!["--new".into()],
+        })
+        .unwrap()["key"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let cold_key = cmd_key(&Args {
+            command: "key".into(),
+            values: BTreeMap::from([("mnemonic-file".into(), cold_path.display().to_string())]),
+            flags: vec!["--new".into()],
+        })
+        .unwrap()["key"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let entropy = sha256::Midstate::from_byte_array([0x42; 32]);
+        let asset = AssetId::from_entropy(entropy);
+        let token = AssetId::reissuance_token_from_entropy(entropy, false);
+        let fee_asset = AssetId::from_entropy(sha256::Midstate::from_byte_array([0x99; 32]));
+        let genesis = SimplicityNetwork::SequentiaTestnet.genesis_block_hash();
+
+        // Omitting --version defaults `instance` to V2.
+        let created = cmd_instance(&Args {
+            command: "instance".into(),
+            values: BTreeMap::from([
+                ("asset".into(), asset.to_string()),
+                ("token".into(), token.to_string()),
+                ("entropy".into(), hex(&entropy.to_byte_array())),
+                ("operator-key".into(), op_key),
+                ("cold-key".into(), cold_key),
+                ("window".into(), "20".into()),
+                ("allowance".into(), "1000".into()),
+                ("recovery-delay".into(), "2".into()),
+                ("genesis".into(), genesis.to_string()),
+            ]),
+            flags: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(created["template_hash"], V2.template_hash);
+        let mut saved = created.clone();
+        saved.as_object_mut().unwrap().remove("address");
+        std::fs::write(&inst_path, serde_json::to_string_pretty(&saved).unwrap()).unwrap();
+
+        let addr0 = cmd_address(&Args {
+            command: "address".into(),
+            values: BTreeMap::from([("instance".into(), inst_path.display().to_string())]),
+            flags: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(addr0["template_hash"], V2.template_hash);
+        let spk0 = Script::from(unhex(addr0["script_pubkey"].as_str().unwrap()).unwrap());
+
+        let mk_out = |a: AssetId, v: u64, spk: Script| TxOut {
+            asset: confidential::Asset::Explicit(a),
+            value: confidential::Value::Explicit(v),
+            nonce: confidential::Nonce::Null,
+            script_pubkey: spk,
+            witness: Default::default(),
+        };
+        let fund_tx = Transaction {
+            version: 2,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![
+                mk_out(token, 1, spk0),
+                mk_out(fee_asset, 10_000, Script::from(vec![0x51])),
+                mk_out(fee_asset, 10_000, Script::from(vec![0x51])),
+            ],
+        };
+        let fund_hex = serialize_hex(&fund_tx);
+
+        // 1. `build` mint on V2 + `follow`.
+        let built_mint = build_request(
+            &Args {
+                command: "build".into(),
+                values: BTreeMap::from([
+                    ("instance".into(), inst_path.display().to_string()),
+                    ("mnemonic-file".into(), op_path.display().to_string()),
+                ]),
+                flags: Vec::new(),
+            },
+            &json!({
+                "path": "mint",
+                "coin": {"tx": fund_hex, "vout": 0},
+                "state": {"minted": "0", "elapsed": 0, "armed": 0},
+                "entropy": hex(&entropy.to_byte_array()),
+                "age": 2,
+                "amount": "400",
+                "mint_to": "51",
+                "fee": {"coins": [{"tx": fund_hex, "vout": 1}], "atoms": "300", "change_to": "51"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(built_mint["next_state"], json!({"minted": "400", "elapsed": 2, "armed": 0}));
+
+        let followed_mint = follow_request(
+            &Args {
+                command: "follow".into(),
+                values: BTreeMap::from([("instance".into(), inst_path.display().to_string())]),
+                flags: Vec::new(),
+            },
+            &json!({
+                "coin": {"tx": fund_hex, "vout": 0},
+                "state": {"minted": "0", "elapsed": 0, "armed": 0},
+                "tx": built_mint["hex"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(followed_mint["path"], "mint");
+        assert_eq!(followed_mint["minted"], "400");
+
+        // 2. `sign` on V2 succeeds cleanly on an unsigned covenant input, and
+        //    refuses a pre-populated witness on input 0 (such as `[0x50]`).
+        let addr_after_sign = cmd_address(&Args {
+            command: "address".into(),
+            values: BTreeMap::from([
+                ("instance".into(), inst_path.display().to_string()),
+                ("state".into(), "400,2,0".into()),
+            ]),
+            flags: Vec::new(),
+        })
+        .unwrap();
+        let spk_next =
+            Script::from(unhex(addr_after_sign["script_pubkey"].as_str().unwrap()).unwrap());
+        let mut ext_tx = Transaction {
+            version: 2,
+            lock_time: LockTime::ZERO,
+            input: vec![
+                TxIn {
+                    previous_output: OutPoint::new(fund_tx.txid(), 0),
+                    is_pegin: false,
+                    script_sig: Script::new(),
+                    sequence: Sequence::from_consensus(2),
+                    asset_issuance: AssetIssuance {
+                        asset_blinding_nonce: Tweak::from_slice(&[1u8; 32]).unwrap(),
+                        asset_entropy: entropy.to_byte_array(),
+                        amount: confidential::Value::Explicit(400),
+                        inflation_keys: confidential::Value::Null,
+                        denomination: 8,
+                    },
+                    witness: TxInWitness::default(),
+                },
+                TxIn {
+                    previous_output: OutPoint::new(fund_tx.txid(), 1),
+                    is_pegin: false,
+                    script_sig: Script::new(),
+                    sequence: Sequence::MAX,
+                    asset_issuance: AssetIssuance::default(),
+                    witness: TxInWitness::default(),
+                },
+            ],
+            output: vec![
+                mk_out(token, 1, spk_next),
+                mk_out(asset, 400, Script::from(vec![0x51])),
+                mk_out(fee_asset, 9_700, Script::from(vec![0x51])),
+                mk_out(fee_asset, 300, Script::new()),
+            ],
+        };
+        let prevouts = json!([
+            serialize_hex(&fund_tx.output[0]),
+            serialize_hex(&fund_tx.output[1]),
+        ]);
+        let sign_args = Args {
+            command: "sign".into(),
+            values: BTreeMap::from([
+                ("instance".into(), inst_path.display().to_string()),
+                ("mnemonic-file".into(), op_path.display().to_string()),
+            ]),
+            flags: Vec::new(),
+        };
+        let signed = sign_request(
+            &sign_args,
+            &json!({
+                "tx": serialize_hex(&ext_tx),
+                "prevouts": prevouts,
+                "state": {"minted": "0", "elapsed": 0, "armed": 0},
+                "entropy": hex(&entropy.to_byte_array()),
+            }),
+        )
+        .unwrap();
+        assert_eq!(signed["witness"].as_array().unwrap().len(), 4);
+
+        ext_tx.input[0].witness.script_witness = vec![vec![0x50, 0xaa]];
+        let err = sign_request(
+            &sign_args,
+            &json!({
+                "tx": serialize_hex(&ext_tx),
+                "prevouts": prevouts,
+                "state": {"minted": "0", "elapsed": 0, "armed": 0},
+                "entropy": hex(&entropy.to_byte_array()),
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("already carries a witness"), "unexpected error: {err}");
+
+        // 3. `arm-signature`, `build` arm, and `follow` arm on V2.
+        let arm_sig = cmd_arm_signature(&Args {
+            command: "arm-signature".into(),
+            values: BTreeMap::from([
+                ("instance".into(), inst_path.display().to_string()),
+                ("mnemonic-file".into(), cold_path.display().to_string()),
+            ]),
+            flags: Vec::new(),
+        })
+        .unwrap()["arm_signature"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let built_arm = build_request(
+            &Args {
+                command: "build".into(),
+                values: BTreeMap::from([("instance".into(), inst_path.display().to_string())]),
+                flags: Vec::new(),
+            },
+            &json!({
+                "path": "arm",
+                "coin": {"tx": built_mint["hex"], "vout": 0},
+                "state": {"minted": "400", "elapsed": 2, "armed": 0},
+                "arm_signature": arm_sig,
+                "fee": {"coins": [{"tx": fund_hex, "vout": 2}], "atoms": "300", "change_to": "51"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(built_arm["next_state"]["armed"], 1);
+        let followed_arm = follow_request(
+            &Args {
+                command: "follow".into(),
+                values: BTreeMap::from([("instance".into(), inst_path.display().to_string())]),
+                flags: Vec::new(),
+            },
+            &json!({
+                "coin": {"tx": built_mint["hex"], "vout": 0},
+                "state": {"minted": "400", "elapsed": 2, "armed": 0},
+                "tx": built_arm["hex"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(followed_arm["path"], "arm");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
