@@ -448,7 +448,9 @@ func TestVectorsCatchMistakes(t *testing.T) {
 				}
 			}
 		}
-		if wrong < 2 || odd == 0 {
+		hasBranch := d.model.tree.kind == "branch"
+		hasInputs := len(d.model.params) > 0 || len(d.model.slots) > 0
+		if (hasBranch && wrong < 2) || (hasInputs && odd == 0) {
 			t.Fatalf("%s: %d vectors catch an unsorted branch, %d have an odd key", dir, wrong, odd)
 		}
 	}

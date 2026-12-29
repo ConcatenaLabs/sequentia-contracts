@@ -268,6 +268,8 @@ class TheVectorsCatchMistakes(unittest.TestCase):
             if d["descriptor"] != 2:
                 continue
             tree = sa.model(d)["tree"]
+            if tree[0] != "branch":
+                continue
             cases = json.loads(read(os.path.join(path, "vectors.json")))["addresses"]
             wrong = sum(unsorted_root(tree, c["leaves"]).hex() != c["merkle_root"] for c in cases)
             self.assertGreaterEqual(wrong, 2, path)
@@ -281,7 +283,8 @@ class TheVectorsCatchMistakes(unittest.TestCase):
                 continue
             cases = json.loads(read(os.path.join(path, "vectors.json")))["addresses"]
             odd = [c for c in cases if c["output_key_parity"] == 1]
-            self.assertTrue(odd, path)
+            if d["template"]["params"] or d["template"]["slots"]:
+                self.assertTrue(odd, path)
             for c in odd:
                 for leaf in c["leaves"].values():
                     if "control_block" in leaf:

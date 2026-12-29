@@ -1,0 +1,51 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/fee-drip",
+    "params": [],
+    "paths": [
+      {
+        "effect": "Aggregates 1 to 16 coins of one explicit asset at this script, each at least 1 block old with no annex, peg-in or issuance, summing to S >= 1 atoms. In a 2-output drip, output 1 pays 1..=ceil(S / 1440) atoms as an explicit Elements fee output and output 0 re-creates this script with the remaining S - V1 >= 1 atoms. When S <= 1440 and every spent input has waited at least S blocks, a 1-output sweep may instead pay all S atoms to output 0 as an explicit Elements fee output.",
+        "leaf": "fee_drip",
+        "name": "drip",
+        "who": "anyone"
+      }
+    ],
+    "slots": [],
+    "summary": "Keyless staker fee drip reserve: one deterministic Taproot script for every explicit asset, releasing at most ceil(S / 1440) per block to explicit Elements fee outputs and sweeping residual dust at or below 1,440 atoms.",
+    "tree": {
+      "leaf": "fee_drip",
+      "simplicity": {
+        "cmr": "2bf03ecf941c34189d816e8f1b3869834e7b0b8bd2bfc401854809efb7c49c45",
+        "compiler": {
+          "name": "simplicityhl",
+          "version": "0.7.2"
+        },
+        "max_cost_wu": 3186,
+        "source": "seqdex_fee_drip.simf",
+        "source_sha256": "693a2f872315b6a8c2de000ba2f97527e9c4080e7e46f1afd5a4d612694bc82e",
+        "witness": []
+      }
+    },
+    "version": 1
+  },
+  "template_hash": "612b7108bf638aa558ab895f430297c85d782be8b33dc09eeee1167b7cf2c7c4",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

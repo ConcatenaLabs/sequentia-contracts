@@ -14,6 +14,7 @@ pub mod budget;
 pub mod bond;
 pub mod descriptor;
 pub mod descriptor3;
+pub mod fee_drip;
 pub mod scan3;
 pub mod seal3;
 pub mod vectors3;

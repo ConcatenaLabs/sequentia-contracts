@@ -244,10 +244,14 @@ test('the vectors catch an unsorted branch and a dropped parity', () => {
       continue;
     }
     const tree = model(d).tree;
-    const wrong = v.addresses.filter((c) => Buffer.from(unsortedRoot(tree, c.leaves)).toString('hex') !== c.merkle_root);
-    assert.ok(wrong.length >= 2, dir);
+    if (tree.kind === 'branch') {
+      const wrong = v.addresses.filter((c) => Buffer.from(unsortedRoot(tree, c.leaves)).toString('hex') !== c.merkle_root);
+      assert.ok(wrong.length >= 2, dir);
+    }
     const odd = v.addresses.filter((c) => c.output_key_parity === 1);
-    assert.ok(odd.length > 0, dir);
+    if (d.template.params.length > 0 || d.template.slots.length > 0) {
+      assert.ok(odd.length > 0, dir);
+    }
     for (const c of odd) {
       for (const leaf of Object.values(c.leaves)) {
         if (leaf.control_block) assert.equal(parseInt(leaf.control_block.slice(0, 2), 16) & 1, 1);
