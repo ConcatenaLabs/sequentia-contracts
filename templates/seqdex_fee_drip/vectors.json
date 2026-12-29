@@ -1,0 +1,26 @@
+{
+  "addresses": [
+    {
+      "address": {
+        "elementsregtest": "ert1pn55z8kcsmsmh8gqshn0xrptml5gvv4m3f4npf3q8p2hajavlgevs049c4p",
+        "sequentia-testnet": "tb1pn55z8kcsmsmh8gqshn0xrptml5gvv4m3f4npf3q8p2hajavlgevsnl8qfl"
+      },
+      "leaves": {
+        "fee_drip": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+          "hash": "9f88f4537e3846d804f551fbc3eaa430389700c46084d4f7bc98db062b4bdd55"
+        }
+      },
+      "merkle_root": "9f88f4537e3846d804f551fbc3eaa430389700c46084d4f7bc98db062b4bdd55",
+      "name": "canonical keyless staker fee drip script (identical across all assets)",
+      "output_key": "9d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659",
+      "output_key_parity": 0,
+      "params": {},
+      "script_pubkey": "51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659",
+      "slots": {},
+      "tweak": "4274eb7af4bbc4d22d8491396eca4b1fd9b92e447f6c2e1b5a32f47a1144b759"
+    }
+  ],
+  "template_hash": "612b7108bf638aa558ab895f430297c85d782be8b33dc09eeee1167b7cf2c7c4",
+  "vectors": 2
+}

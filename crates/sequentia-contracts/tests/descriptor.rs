@@ -357,7 +357,11 @@ fn vectors_cover_every_order_of_every_branch_with_both_parities() {
                 seen.insert((o, a.output_key_parity));
             }
         }
-        let want = 1usize << (branches + 1);
+        let want = if model.params.is_empty() && model.slots.is_empty() {
+            1usize
+        } else {
+            1usize << (branches + 1)
+        };
         assert_eq!(
             seen.len(),
             want,

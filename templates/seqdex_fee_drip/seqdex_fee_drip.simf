@@ -1,0 +1,197 @@
+/* Staker fee drip, `seqdex/fee-drip` version 1: a keyless reserve at one
+ * deterministic address for every explicit asset, which releases at most
+ * ceil(S / 1,440) of its balance per block into an explicit Elements fee
+ * output and rolls the remainder back into the same script.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapLeaf_0xbe(CMR))
+ *
+ * with no data leaf, no parameter, no key path and no recovery key, so every
+ * asset shares one scriptPubKey.
+ *
+ * A spend collects m inputs (1 <= m <= 16), every input of the transaction at
+ * this same script, holding the same explicit asset, waiting at least 1 block
+ * by its own BIP68 sequence (transaction version >= 2), and carrying no annex,
+ * no peg-in and no asset issuance or reissuance. With S the sum of those m
+ * inputs (checked against 64-bit overflow), S >= 1, and min_seq the smallest
+ * BIP68 block-distance lock across the m inputs:
+ *
+ *   DRIP   2 outputs (min_seq >= 1). Output 0 re-creates this script with
+ *          V0 >= 1 atoms of the asset, explicitly and with no nonce. Output 1
+ *          is an explicit Elements fee output (empty scriptPubKey, no nonce)
+ *          of the same asset holding V1 atoms, with 1 <= V1 <= ceil(S / 1,440)
+ *          and V0 + V1 == S.
+ *   SWEEP  1 output, allowed only when 1 <= S <= 1,440 and S <= min_seq (every
+ *          input has waited at least S blocks, bounding dust sweeps to at most
+ *          1 atom per block). Output 0 is an explicit Elements fee output
+ *          (empty scriptPubKey, no nonce) of the asset holding all S atoms, so
+ *          a residual pot sweeps cleanly without leaving dust.
+ *
+ * Neither path takes a witness value, ceil(S / 1,440) and min_16 take no
+ * branch on the values, and the input scan runs through fixed pairs (0..17),
+ * past the 16-input cap, so each path prunes to one constant program whatever
+ * the asset, the input count, the spent input's index or the amounts.
+ */
+// include output_reader
+// include relative_lock
+
+/* a + b; refuses a sum that overflows 64 bits. */
+fn plus(a: u64, b: u64) -> u64 {
+    let (carry, s): (bool, u64) = jet::add_64(a, b);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    s
+}
+
+/* a - b; refuses a difference below zero. */
+fn minus(a: u64, b: u64) -> u64 {
+    let (borrow, d): (bool, u64) = jet::subtract_64(a, b);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    d
+}
+
+/* ceil(total / 1,440) for any 64-bit `total`, with no overflow and no branch:
+ * q = total / 1,440, r = total % 1,440, and q + (1 if r != 0 else 0). */
+fn ceil_div_1440(total: u64) -> u64 {
+    let (q, r): (u64, u64) = jet::div_mod_64(total, 1440);
+    let (carry, hi): (bool, u64) = jet::full_increment_64(jet::some_64(r), q);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    hi
+}
+
+/* Sequence `seq` is an active BIP68 block-distance lock of at least 1 block;
+ * returns its block distance `d` (`1..=65,535`). */
+fn seq_one_block(seq: u32) -> u16 {
+    let d: u16 = match unwrap(jet::parse_sequence(seq)) {
+        Left(distance: u16) => distance,
+        Right(duration: u16) => panic!(),
+    };
+    assert!(jet::le_16(1, d));
+    d
+}
+
+/* Input `i`, while `i < count`, must sit at this script, hold `asset`
+ * explicitly, wait at least 1 block, carry no annex, peg-in or issuance, add
+ * its amount to `sum`, and lower `min_seq` to `min(min_seq, d)`. */
+fn check_input(acc: (u64, u16), ctx: (u256, u256, u32), i: u8) -> (u64, u16) {
+    let (sum, min_seq): (u64, u16) = acc;
+    let (here, asset, count): (u256, u256, u32) = ctx;
+    let idx: u32 = <(u16, u16)>::into((0, <(u8, u8)>::into((0, i))));
+    match jet::lt_32(idx, count) {
+        false => (sum, min_seq),
+        true => {
+            assert!(jet::eq_256(unwrap(jet::input_script_hash(idx)), here));
+            assert!(is_none::<u256>(unwrap(jet::input_annex_hash(idx))));
+            assert!(is_none::<u256>(unwrap(jet::input_pegin(idx))));
+            assert!(is_none::<bool>(unwrap(jet::issuance(idx))));
+            let d: u16 = seq_one_block(unwrap(jet::input_sequence(idx)));
+            let (a, v): (Asset1, Amount1) = unwrap(jet::input_amount(idx));
+            let id: u256 = match a {
+                Left(blinded: (u1, u256)) => panic!(),
+                Right(explicit: u256) => explicit,
+            };
+            let value: u64 = match v {
+                Left(blinded: (u1, u256)) => panic!(),
+                Right(explicit: u64) => explicit,
+            };
+            assert!(jet::eq_256(id, asset));
+            (plus(sum, value), jet::min_16(min_seq, d))
+        },
+    }
+}
+
+/* One step over the inputs checks 2j and 2j+1; the loop ends at j = 8 (inputs
+ * 16 and 17), past the largest allowed count of 16, so both arms of
+ * `check_input` run for every valid input count 1..=16. */
+fn scan_step(acc: (u64, u16), ctx: (u256, u256, u32), j: u4) -> Either<(u64, u16), (u64, u16)> {
+    let i: u8 = <(u4, u4)>::into((0, j));
+    let (c0, even): (bool, u8) = jet::add_8(i, i);
+    let (c1, odd): (bool, u8) = jet::increment_8(even);
+    let acc: (u64, u16) = check_input(acc, ctx, even);
+    let acc: (u64, u16) = check_input(acc, ctx, odd);
+    match jet::eq_8(i, 8) {
+        true => Left(acc),
+        false => Right(acc),
+    }
+}
+
+/* An explicit Elements fee output at `i`, in `asset`, with no nonce and a
+ * positive amount. */
+fn fee_output(i: u32, asset: u256) -> u64 {
+    assert!(unwrap(jet::output_is_fee(i)));
+    let (a, v): (Asset1, Amount1) = unwrap(jet::output_amount(i));
+    let id: u256 = match a {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(explicit: u256) => explicit,
+    };
+    let value: u64 = match v {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(explicit: u64) => explicit,
+    };
+    assert!(jet::eq_256(id, asset));
+    out_no_nonce(i);
+    assert!(jet::lt_64(0, value));
+    value
+}
+
+/* Normal 2-output drip: remainder at output 0, fee drip at output 1. */
+fn drip(asset: u256, total: u64, here: u256) {
+    let max_drip: u64 = ceil_div_1440(total);
+    let v1: u64 = fee_output(1, asset);
+    assert!(jet::le_64(v1, max_drip));
+    let v0: u64 = minus(total, v1);
+    assert!(jet::lt_64(0, v0));
+    out_require(0, asset, v0, here);
+}
+
+/* Dust sweep (1 output): allowed only when 1 <= total <= 1,440 and every
+ * input has waited at least `total` blocks (`total <= min_seq`). */
+fn sweep(asset: u256, total: u64, min_seq: u16) {
+    assert!(jet::le_64(total, 1440));
+    let waited: u64 = <(u32, u32)>::into((0, <(u16, u16)>::into((0, min_seq))));
+    assert!(jet::le_64(total, waited));
+    let v0: u64 = fee_output(0, asset);
+    assert!(jet::eq_64(v0, total));
+}
+
+fn main() {
+    // Keyless single-leaf P2TR(NUMS, TapLeaf_0xbe(CMR)).
+    assert!(is_none::<u256>(jet::tappath(0)));
+    assert!(jet::eq_256(
+        jet::internal_key(),
+        0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0,
+    ));
+
+    // No annex, no issuance, and at least 1 block of relative height lock on
+    // this input (with transaction version >= 2).
+    assert!(is_none::<u256>(jet::current_annex_hash()));
+    assert!(is_none::<bool>(unwrap(jet::issuance(jet::current_index()))));
+    rel_lock_blocks(1);
+
+    // 1..=16 inputs, all at this script and in this coin's explicit asset.
+    let count: u32 = jet::num_inputs();
+    assert!(jet::le_32(1, count));
+    assert!(jet::le_32(count, 16));
+    assert!(jet::lt_32(jet::current_index(), count));
+
+    let (asset, own): (u256, u64) = in_explicit_current();
+    let here: u256 = jet::current_script_hash();
+
+    let (total, min_seq): (u64, u16) =
+        match for_while::<scan_step>((0, 0xffff), (here, asset, count)) {
+            Left(res: (u64, u16)) => res,
+            Right(res: (u64, u16)) => panic!(),
+        };
+    assert!(jet::le_16(1, min_seq));
+    assert!(jet::le_64(own, total));
+    assert!(jet::lt_64(0, total));
+
+    let outs: u32 = jet::num_outputs();
+    match jet::eq_32(outs, 2) {
+        true => drip(asset, total, here),
+        false => {
+            assert!(jet::eq_32(outs, 1));
+            sweep(asset, total, min_seq);
+        },
+    };
+}
