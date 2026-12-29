@@ -1,0 +1,270 @@
+{
+  "addresses": [
+    {
+      "address": {
+        "elementsregtest": "ert1pgvflvznun4sn5a8yp2t3nq0y5zqwmdxsr83yunjqza3ysp4evlvsfny0rh",
+        "sequentia-testnet": "tb1pgvflvznun4sn5a8yp2t3nq0y5zqwmdxsr83yunjqza3ysp4evlvs4exhlf"
+      },
+      "leaves": {
+        "claim": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac033627ef6d658d2338bd69079044cb5602870d7b5e39a64b6f78aa0b668d77fd97883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "hash": "a5ea2db84d97d161015ae4b5521d2bf865c27ea68db3fcd8c812215fd4ac8d8f"
+        },
+        "follow": {
+          "control_block": "c550929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac08f67c05678a1076441be90d66ce11d2ed2ab5e17ce0e9a1e015e34a459d84428",
+          "hash": "7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "script": "cd926900cacdca7b888800c8cdc87b8887"
+        },
+        "params": {
+          "data": "a39aad1d8144b5054ce301e7adbb6fbb017cab396b348fab7eda555b65d74078000f4240000a",
+          "hash": "33627ef6d658d2338bd69079044cb5602870d7b5e39a64b6f78aa0b668d77fd9"
+        }
+      },
+      "merkle_root": "c0032fd2a49ffda000f60e5a4b1e5df56105cd529fff2e4a65d78a825ec6658a",
+      "name": "pool key 1, rows keys 2 and 3, 50000/600000/350000 of 1000000, cap 10 bp",
+      "output_key": "4313f60a7c9d613a74e40a971981e4a080edb4d019e24e4e4017624806b967d9",
+      "output_key_parity": 1,
+      "params": {
+        "DENOM": "000f4240",
+        "TABLE": "a39aad1d8144b5054ce301e7adbb6fbb017cab396b348fab7eda555b65d74078",
+        "WITHHOLD_CAP_BP": "000a"
+      },
+      "script_pubkey": "51204313f60a7c9d613a74e40a971981e4a080edb4d019e24e4e4017624806b967d9",
+      "slots": {},
+      "tweak": "f8409365d91c38f559309203140758b29cbd771281ba17372090bf79ce19b2ca"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1p6gv5cwpzctrhe7phxzxsgsva9rs73ryw9nc5vdlw34cvlhkqsdrqcn8f5y",
+        "sequentia-testnet": "tb1p6gv5cwpzctrhe7phxzxsgsva9rs73ryw9nc5vdlw34cvlhkqsdrqye93g6"
+      },
+      "leaves": {
+        "claim": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0bd3cee078c619927672e6aa20b1f8645aff2382d4d74ab8308a7a34b3d8674db7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "hash": "a5ea2db84d97d161015ae4b5521d2bf865c27ea68db3fcd8c812215fd4ac8d8f"
+        },
+        "follow": {
+          "control_block": "c450929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0f6db19e45d65159d0dcd4f3b85720e4b3ad847df18060fdaa0a394e9dcc2fa97",
+          "hash": "7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "script": "cd926900cacdca7b888800c8cdc87b8887"
+        },
+        "params": {
+          "data": "acb0b12f28f1387b4379bd85f0e1b0b8a2181de0c1747fe723e0d65bde19c168000000640019",
+          "hash": "bd3cee078c619927672e6aa20b1f8645aff2382d4d74ab8308a7a34b3d8674db"
+        }
+      },
+      "merkle_root": "e2dc5615169fe6e377da393f57fe899418a8a41772a1f9c0d98b8b231aa096e5",
+      "name": "pool key 1, rows keys 2 and 3, 10/45/45 of 100, cap 25 bp",
+      "output_key": "d2194c3822c2c77cf837308d04419d28e1e88c8e2cf14637ee8d70cfdec08346",
+      "output_key_parity": 0,
+      "params": {
+        "DENOM": "00000064",
+        "TABLE": "acb0b12f28f1387b4379bd85f0e1b0b8a2181de0c1747fe723e0d65bde19c168",
+        "WITHHOLD_CAP_BP": "0019"
+      },
+      "script_pubkey": "5120d2194c3822c2c77cf837308d04419d28e1e88c8e2cf14637ee8d70cfdec08346",
+      "slots": {},
+      "tweak": "5cf2a7c7f533dc3d750af0a56b6cf8d325b3468b07633cb278e26cf85ffee920"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pfdqtkpfa9uc4k0z8xzlrdd74kwakpe2puqpv4x66tgvj0rv5cjvsj5xrhl",
+        "sequentia-testnet": "tb1pfdqtkpfa9uc4k0z8xzlrdd74kwakpe2puqpv4x66tgvj0rv5cjvsw7ymtp"
+      },
+      "leaves": {
+        "claim": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac01bfc9b854fba2fcc06c77fa94de38a6c76838ba09ba53a9a93d1c54211294c767883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "hash": "a5ea2db84d97d161015ae4b5521d2bf865c27ea68db3fcd8c812215fd4ac8d8f"
+        },
+        "follow": {
+          "control_block": "c450929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac012a1591de620920bd145520742cde498698ad2a8d17b0f2901a3c7dfad203106",
+          "hash": "7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "script": "cd926900cacdca7b888800c8cdc87b8887"
+        },
+        "params": {
+          "data": "4c2ceda82228632371f04d82689482fe6caac08f2355ae68bfd12309871b5491000000030032",
+          "hash": "1bfc9b854fba2fcc06c77fa94de38a6c76838ba09ba53a9a93d1c54211294c76"
+        }
+      },
+      "merkle_root": "c99566d4e794317cf1cf544c3302841e91ea09ba18a10a9145b512bbe430bea5",
+      "name": "pool key 1, rows keys 2 and 5, 1/1/1 of 3, cap 50 bp",
+      "output_key": "4b40bb053d2f315b3c4730be36b7d5b3bb60e541e002ca9b5a5a19278d94c499",
+      "output_key_parity": 0,
+      "params": {
+        "DENOM": "00000003",
+        "TABLE": "4c2ceda82228632371f04d82689482fe6caac08f2355ae68bfd12309871b5491",
+        "WITHHOLD_CAP_BP": "0032"
+      },
+      "script_pubkey": "51204b40bb053d2f315b3c4730be36b7d5b3bb60e541e002ca9b5a5a19278d94c499",
+      "slots": {},
+      "tweak": "c6b4248692d97b7af33fe538445d94c3eb6480d7ffe02921a0aba6abb50825e1"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1p0uw8y4kxjmuz32uz86t0kvec7pwzqed5s4snyptgr35nwvxrprcsx887dg",
+        "sequentia-testnet": "tb1p0uw8y4kxjmuz32uz86t0kvec7pwzqed5s4snyptgr35nwvxrprcs6d9x3k"
+      },
+      "leaves": {
+        "claim": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0dda3e1f015f97b301129dff8268fca59b172f0217e1ac40dcf9d2cdfc847f3e27883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "hash": "a5ea2db84d97d161015ae4b5521d2bf865c27ea68db3fcd8c812215fd4ac8d8f"
+        },
+        "follow": {
+          "control_block": "c550929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0ef050262a9bf42ab1291cd52f5fd7b59eb990a8d9a84d6337f7337689825dc16",
+          "hash": "7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "script": "cd926900cacdca7b888800c8cdc87b8887"
+        },
+        "params": {
+          "data": "803c9385c2904be61bcf697bebf4fc137bcc1a2eeb1ce787ba51a7510405e0c6000f4240000a",
+          "hash": "dda3e1f015f97b301129dff8268fca59b172f0217e1ac40dcf9d2cdfc847f3e2"
+        }
+      },
+      "merkle_root": "6f61cd733e0665221526dcd18a8611fb9a69fe3b974af0761725de967a0216e5",
+      "name": "pool key 1, rows keys 2 and 6, 50000/600000/350000 of 1000000, cap 10 bp",
+      "output_key": "7f1c7256c696f828ab823e96fb3338f05c2065b485613205681c693730c308f1",
+      "output_key_parity": 1,
+      "params": {
+        "DENOM": "000f4240",
+        "TABLE": "803c9385c2904be61bcf697bebf4fc137bcc1a2eeb1ce787ba51a7510405e0c6",
+        "WITHHOLD_CAP_BP": "000a"
+      },
+      "script_pubkey": "51207f1c7256c696f828ab823e96fb3338f05c2065b485613205681c693730c308f1",
+      "slots": {},
+      "tweak": "5d35440445e8a0f5eb156f52556992fd14821b4fefed1010c12a57cc6f053add"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1prh4tl6evj3lp8dwj23e75p7sul8hw799z6qqutm499dpm28krvgqqu4753",
+        "sequentia-testnet": "tb1prh4tl6evj3lp8dwj23e75p7sul8hw799z6qqutm499dpm28krvgqukhxg0"
+      },
+      "leaves": {
+        "claim": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0e69d392a44b8d37521f325363df9f1ff40aff8a47c3300260766b1989d89977f7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "hash": "a5ea2db84d97d161015ae4b5521d2bf865c27ea68db3fcd8c812215fd4ac8d8f"
+        },
+        "follow": {
+          "control_block": "c550929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0746710aeec1208a7d392b5dc6da35de2ad4f1810c2ac7e5dc34646e60fcc7249",
+          "hash": "7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "script": "cd926900cacdca7b888800c8cdc87b8887"
+        },
+        "params": {
+          "data": "95f5fb7c1864d73c9ef91549fa7d027253b5c7c1071eaab71204f6d9aecae241000000030032",
+          "hash": "e69d392a44b8d37521f325363df9f1ff40aff8a47c3300260766b1989d89977f"
+        }
+      },
+      "merkle_root": "5dc9f14aa5083e36e3a881220a3c8493fa734c979e5b39b0f078b60d0bef8241",
+      "name": "pool key 1, rows keys 2 and 3, 1/1/1 of 3, cap 50 bp",
+      "output_key": "1deabfeb2c947e13b5d25473ea07d0e7cf7778a516800e2f75295a1da8f61b10",
+      "output_key_parity": 1,
+      "params": {
+        "DENOM": "00000003",
+        "TABLE": "95f5fb7c1864d73c9ef91549fa7d027253b5c7c1071eaab71204f6d9aecae241",
+        "WITHHOLD_CAP_BP": "0032"
+      },
+      "script_pubkey": "51201deabfeb2c947e13b5d25473ea07d0e7cf7778a516800e2f75295a1da8f61b10",
+      "slots": {},
+      "tweak": "0b899f56623871b5e1f48ec9eee81c5ec7f7cf311801d6fa8eea36e3184a2640"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1phmd3ekwdwem5q4vn0t3ul83frfqdw09zk8f4tmxrk5e36majar5sgcr5hx",
+        "sequentia-testnet": "tb1phmd3ekwdwem5q4vn0t3ul83frfqdw09zk8f4tmxrk5e36majar5s5jpvtc"
+      },
+      "leaves": {
+        "claim": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0dca2c5a278477a44e1022584f3fc93704696892df177761a04d002a56b7ec2037883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "hash": "a5ea2db84d97d161015ae4b5521d2bf865c27ea68db3fcd8c812215fd4ac8d8f"
+        },
+        "follow": {
+          "control_block": "c450929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac070a04057c95b8c6ab189261e007abd3bc8e09971b1af465c33aa5df0e5372fc4",
+          "hash": "7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "script": "cd926900cacdca7b888800c8cdc87b8887"
+        },
+        "params": {
+          "data": "b85c07659c4b1374edc7b00d5b9b74c39fffbec43080f4e2baa9096dbc7e4d7c000000030032",
+          "hash": "dca2c5a278477a44e1022584f3fc93704696892df177761a04d002a56b7ec203"
+        }
+      },
+      "merkle_root": "ad68628d066a04d7b3834c7c02ffb93f59553655c7e6479030bc35d933364ce9",
+      "name": "pool key 1, rows keys 3 and 6, 1/1/1 of 3, cap 50 bp",
+      "output_key": "bedb1cd9cd76774055937ae3cf9e291a40d73ca2b1d355ecc3b5331d6fb2e8e9",
+      "output_key_parity": 0,
+      "params": {
+        "DENOM": "00000003",
+        "TABLE": "b85c07659c4b1374edc7b00d5b9b74c39fffbec43080f4e2baa9096dbc7e4d7c",
+        "WITHHOLD_CAP_BP": "0032"
+      },
+      "script_pubkey": "5120bedb1cd9cd76774055937ae3cf9e291a40d73ca2b1d355ecc3b5331d6fb2e8e9",
+      "slots": {},
+      "tweak": "6b55f4e3ec7dce2a2690adadb3b2264b349ca24d8d26ef97558b1d5ece228fbc"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pflrn6etwmwmslxump0twwy0lnm5wghrlxqkn07cr79njhamcn2qsu9ldfx",
+        "sequentia-testnet": "tb1pflrn6etwmwmslxump0twwy0lnm5wghrlxqkn07cr79njhamcn2qsq0a44c"
+      },
+      "leaves": {
+        "claim": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0993762126b8ace81d43883eb4b985591135f5f89e833b0115e6ae131c3a6c8427883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "hash": "a5ea2db84d97d161015ae4b5521d2bf865c27ea68db3fcd8c812215fd4ac8d8f"
+        },
+        "follow": {
+          "control_block": "c450929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0c75a52f31b3b940ecace8c030ebb498192f2f12a5d4bfeefec59c1c6858bd2b5",
+          "hash": "7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "script": "cd926900cacdca7b888800c8cdc87b8887"
+        },
+        "params": {
+          "data": "a39aad1d8144b5054ce301e7adbb6fbb017cab396b348fab7eda555b65d74078000f42400019",
+          "hash": "993762126b8ace81d43883eb4b985591135f5f89e833b0115e6ae131c3a6c842"
+        }
+      },
+      "merkle_root": "32dae08dc7ad1394062491c3c1c8d4af1355c165b0929f9dc813741642e841a4",
+      "name": "pool key 1, rows keys 2 and 3, 50000/600000/350000 of 1000000, cap 10 bp, denom 1000000, cap 25 bp",
+      "output_key": "4fc73d656edbb70f9b9b0bd6e711ff9ee8e45c7f302d37fb03f1672bf7789a81",
+      "output_key_parity": 0,
+      "params": {
+        "DENOM": "000f4240",
+        "TABLE": "a39aad1d8144b5054ce301e7adbb6fbb017cab396b348fab7eda555b65d74078",
+        "WITHHOLD_CAP_BP": "0019"
+      },
+      "script_pubkey": "51204fc73d656edbb70f9b9b0bd6e711ff9ee8e45c7f302d37fb03f1672bf7789a81",
+      "slots": {},
+      "tweak": "b9ca917583ae61d0759f501b60aacea9b569409d603a93edd0336c5bd5e1b143"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pzkzllm39ypxzz4m7vnp3ywv8mecy5g4ra8v8g557w325kqjujrcq2htzat",
+        "sequentia-testnet": "tb1pzkzllm39ypxzz4m7vnp3ywv8mecy5g4ra8v8g557w325kqjujrcqkaf6p4"
+      },
+      "leaves": {
+        "claim": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac03197aeed686f31ff0b13a3ad30f0bbe84007a3632b52c48727d31b16191fc4fc7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "hash": "a5ea2db84d97d161015ae4b5521d2bf865c27ea68db3fcd8c812215fd4ac8d8f"
+        },
+        "follow": {
+          "control_block": "c550929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac021ed97203e726a2874b894290de18f97e74500dbe70e2325ce2818f382d94060",
+          "hash": "7883688790a3e3d7076d5620a825bbf64df8049012abdeca15f85f3a289c59e1",
+          "script": "cd926900cacdca7b888800c8cdc87b8887"
+        },
+        "params": {
+          "data": "a39aad1d8144b5054ce301e7adbb6fbb017cab396b348fab7eda555b65d74078000f424000fa",
+          "hash": "3197aeed686f31ff0b13a3ad30f0bbe84007a3632b52c48727d31b16191fc4fc"
+        }
+      },
+      "merkle_root": "04eae24dc702d0e046f16aefd097bc80e791ecf23cf8d2ac076aa7bb241d3cae",
+      "name": "pool key 1, rows keys 2 and 3, 50000/600000/350000 of 1000000, cap 10 bp, denom 1000000, cap 250 bp",
+      "output_key": "1585ffee25204c21577e64c3123987de704a22a3e9d874529e74554b025c90f0",
+      "output_key_parity": 1,
+      "params": {
+        "DENOM": "000f4240",
+        "TABLE": "a39aad1d8144b5054ce301e7adbb6fbb017cab396b348fab7eda555b65d74078",
+        "WITHHOLD_CAP_BP": "00fa"
+      },
+      "script_pubkey": "51201585ffee25204c21577e64c3123987de704a22a3e9d874529e74554b025c90f0",
+      "slots": {},
+      "tweak": "5a0d74dfa5cd653142e974e1159a4202564b8b8f968038488e6f0a5c0dde22d1"
+    }
+  ],
+  "template_hash": "df4d7d2be315d3c5542b9007562641a8e3a01b1f2ef2bc6df60e8ed76b78931a",
+  "vectors": 2
+}

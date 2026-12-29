@@ -317,12 +317,12 @@ fn every_compiled_template_agrees_with_library_roots_types_widths_and_costs() {
     }
 
     assert_eq!(
-        simf_count, 26,
-        "expected 26 .simf templates, checked {simf_count}"
+        simf_count, 33,
+        "expected 33 .simf templates, checked {simf_count}"
     );
     assert_eq!(
-        v3_leaf_count, 8,
-        "expected 8 v3 Simplicity leaves, checked {v3_leaf_count}"
+        v3_leaf_count, 12,
+        "expected 12 v3 Simplicity leaves, checked {v3_leaf_count}"
     );
 
     // Also check all valid committed programs without raw Fail nodes in programs.json.

@@ -53,9 +53,11 @@ sys.path.insert(0, os.path.join(ROOT, "mirrors", "python"))
 import sequentia_address as sa  # noqa: E402
 
 TEMPLATES = {
-    "sequentia/pool-split": "pool_split",
-    "sequentia/pool-split-tap3": "pool_split_tap3",
+    ("sequentia/pool-split", 1): "pool_split",
+    ("sequentia/pool-split", 2): "pool_split_2",
+    ("sequentia/pool-split-tap3", 1): "pool_split_tap3",
 }
+TEMPLATE_NAMES = {name for name, _ in TEMPLATES}
 MAX_INPUTS = {"sequentia/pool-split": 255, "sequentia/pool-split-tap3": 8}
 # Coinbase maturity on the chains that pin it; a custom chain takes --maturity.
 CHAIN_MATURITY = {"test": 1000, "sequentia": 1000}
@@ -65,6 +67,10 @@ COIN = 100_000_000
 
 class Refused(Exception):
     """A claim the covenant, or the chain, would refuse."""
+
+
+class BudgetExceeded(Refused):
+    """A version 2 Simplicity claim whose cost exceeds input 0's witness budget."""
 
 
 def sha256(b):
@@ -217,6 +223,17 @@ def wit_bytes(stack):
     return len(compact(len(stack))) + sum(len(varbytes(x)) for x in stack)
 
 
+def has_annex(stack):
+    """Whether a Taproot witness stack carries an annex (BIP341: at least two
+    items, and the last begins with 0x50)."""
+    return len(stack) >= 2 and stack[-1][:1] == b"\x50"
+
+
+def strip_annex(stack):
+    """A Taproot witness stack without its trailing annex, if any."""
+    return stack[:-1] if has_annex(stack) else list(stack)
+
+
 def le8(n):
     return int(n).to_bytes(8, "little")
 
@@ -232,9 +249,16 @@ class Pool:
         if record.get("pool_record") != 1:
             raise ValueError("not a pool record (pool_record: 1)")
         self.template_name = record["template"]
-        if self.template_name not in TEMPLATES:
+        if self.template_name not in TEMPLATE_NAMES:
             raise ValueError("unknown template %s" % self.template_name)
-        tdir = os.path.join(ROOT, "templates", TEMPLATES[self.template_name])
+        raw_ver = record.get("version", 1)
+        if isinstance(raw_ver, bool) or not isinstance(raw_ver, int):
+            raise ValueError("version must be an integer")
+        self.version = raw_ver
+        self.template_dir = TEMPLATES.get((self.template_name, self.version))
+        if self.template_dir is None:
+            raise ValueError("unknown version %d for template %s" % (self.version, self.template_name))
+        tdir = os.path.join(ROOT, "templates", self.template_dir)
         with open(os.path.join(tdir, "descriptor.json")) as f:
             self.descriptor = sa.loads(f.read())
         self.model = sa.model(self.descriptor)
@@ -424,7 +448,8 @@ def seqc_run(seqc, req):
 class Claim:
     """A claim of `coins` (one asset, all at the pool's script) under `pool`."""
 
-    def __init__(self, pool, coins, genesis, withheld_extra=0, claimer_script=None, seqc=None):
+    def __init__(self, pool, coins, genesis, withheld_extra=0, claimer_script=None, seqc=None,
+                 shrink_to_budget=False):
         if not coins:
             raise Refused("no coin to claim")
         assets = {c.txout.asset for c in coins}
@@ -444,49 +469,94 @@ class Claim:
         self.collected = sum(c.txout.value for c in coins)
         # "max": the claimer keeps whatever the cap leaves beyond the fee.
         self.keep_max = withheld_extra == "max"
-        self.keep = pool.cap(self.collected) if self.keep_max else int(withheld_extra)
+        self.keep_fixed = 0 if self.keep_max else int(withheld_extra)
+        self.keep = pool.cap(self.collected) if self.keep_max else self.keep_fixed
         self.claimer_script = claimer_script
-        if self.keep and claimer_script is None:
+        if (self.keep_max or self.keep_fixed) and claimer_script is None:
             raise Refused("an amount kept for the claimer needs the claimer's script")
         self.seqc = seqc or os.path.join(ROOT, "target", "release", "seqc")
+        self.shrink_to_budget = bool(shrink_to_budget)
         self.cost = None
 
-    def build(self, fee, annex_pad=None):
-        """The claim with `fee` paid in the coins' asset, its witnesses set."""
-        withheld = fee + self.keep
-        cap = self.pool.cap(self.collected)
+    def _build_for_coins(self, coins, fee, annex_pad):
+        collected = sum(c.txout.value for c in coins)
+        if self.keep_max:
+            keep = self.pool.cap(collected) - fee
+            if keep < 0:
+                raise Refused("withheld over the cap: the fee alone is %d and the cap allows %d"
+                              % (fee, self.pool.cap(collected)))
+        else:
+            keep = self.keep_fixed
+        withheld = fee + keep
+        cap = self.pool.cap(collected)
         if withheld > cap:
             raise Refused("withheld over the cap: the fee %d and the claimer's %d come to %d of %s, and the cap "
-                          "allows %d of the %d collected (%d bp)" % (fee, self.keep, withheld,
+                          "allows %d of the %d collected (%d bp)" % (fee, keep, withheld,
                                                                     display_asset(self.asset), cap,
-                                                                    self.collected, self.pool.cap_bp))
-        pay = self.pool.payouts(self.collected, withheld)
+                                                                    collected, self.pool.cap_bp))
+        pay = self.pool.payouts(collected, withheld)
         for (script, _, label), amount in zip(self.pool.rows, pay):
             if amount == 0:
-                raise Refused("%s's share of %d is zero: wait for more coins" % (label, self.collected - withheld))
+                raise Refused("%s's share of %d is zero: wait for more coins" % (label, collected - withheld))
         t = Tx()
-        for c in self.coins:
+        for c in coins:
             t.vin.append([c.txid, c.vout, 0xffffffff])
         for (script, _, _), amount in zip(self.pool.rows, pay):
             t.vout.append(TxOut.explicit(self.asset, amount, script))
-        if self.keep:
-            t.vout.append(TxOut.explicit(self.asset, self.keep, self.claimer_script))
+        if keep:
+            t.vout.append(TxOut.explicit(self.asset, keep, self.claimer_script))
         if fee:
             t.vout.append(TxOut.explicit(self.asset, fee, b""))
         t.wit = [[] for _ in t.vin]
         fscript, fcb = self.pool.leaf("follow")
         for i in range(1, len(t.vin)):
             t.wit[i] = [fscript, fcb]
+        cost, budget, pad = self._witness_leader_for(t, coins, withheld, annex_pad)
+        self.coins = list(coins)
+        self.collected = collected
+        self.keep = keep
         self.withheld = withheld
         self.payout = pay
-        self._witness_leader(t, withheld, annex_pad)
+        self.cost = cost
+        self.budget = budget
+        self.annex_pad = pad
         return t
 
-    def _witness_leader(self, t, withheld, annex_pad):
+    def build(self, fee, annex_pad=None):
+        """The claim with `fee` paid in the coins' asset, its witnesses set."""
+        try:
+            return self._build_for_coins(self.coins, fee, annex_pad)
+        except BudgetExceeded:
+            if not (self.shrink_to_budget and self.pool.version >= 2 and annex_pad is None and len(self.coins) > 1):
+                raise
+        orig = list(self.coins)
+        drop_order = sorted(range(len(orig)), key=lambda i: (orig[i].txout.value, -i))
+
+        def subset(k):
+            dropped = set(drop_order[:len(orig) - k])
+            return [c for i, c in enumerate(orig) if i not in dropped]
+
+        lo, hi = 1, len(orig) - 1
+        best_k = None
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            try:
+                self._build_for_coins(subset(mid), fee, None)
+                best_k = mid
+                lo = mid + 1
+            except BudgetExceeded:
+                hi = mid - 1
+            except Refused:
+                lo = mid + 1
+        if best_k is None:
+            return self._build_for_coins(subset(max(1, hi)), fee, None)
+        return self._build_for_coins(subset(best_k), fee, None)
+
+    def _witness_leader_for(self, t, coins, withheld, annex_pad):
         if self.pool.template_name == "sequentia/pool-split-tap3":
             script, cb = self.pool.leaf("claim")
             t.wit[0] = [le8(withheld), script, cb]
-            return
+            return None, None, None
         cb = bytes.fromhex(self.pool.tree["leaves"]["claim"]["control_block"])
         cmr = bytes.fromhex(self.pool.model_leaf_cmr())
         rows = ", ".join("(0x%s, %d)" % (sha256(s).hex(), n) for s, n, _ in self.pool.rows)
@@ -495,23 +565,29 @@ class Claim:
                            "WITHHOLD_CAP_BP": {"value": str(self.pool.cap_bp), "type": "u16"},
                            "WITHHELD": {"value": str(withheld), "type": "u64"},
                            "ROWS": {"value": "list![%s]" % rows, "type": "List<(u256, u32), 64>"}},
-               "tx": t.hex(), "utxos": [c.txout.serialize().hex() for c in self.coins],
+               "tx": t.hex(), "utxos": [c.txout.serialize().hex() for c in coins],
                "index": 0, "control_block": cb.hex(), "genesis": self.genesis, "prune": True}
         r = seqc_run(self.seqc, req)
         if not r.get("executed"):
             raise Refused("the claim program refuses this transaction: %s" % r.get("exec_error"))
         stack = [bytes.fromhex(r["witness_hex"]), bytes.fromhex(r["program_hex"]), cmr, cb]
-        self.cost = (r["cost_milli"] + 999) // 1000
+        cost = (r["cost_milli"] + 999) // 1000
         budget = lambda st: min(BUDGET_PER_BYTE * wit_bytes(st) + BUDGET_OFFSET, BUDGET_MAX)
-        if annex_pad is None and budget(stack) < self.cost:
+        if self.pool.version >= 2:
+            if annex_pad is not None:
+                raise Refused("%s version %d refuses an annex" % (self.pool.template_name, self.pool.version))
+            if budget(stack) < cost:
+                raise BudgetExceeded("the claim's cost (%d WU) exceeds the budget its witness earns (%d WU), and %s "
+                                     "version %d refuses an annex: claim fewer coins at once"
+                                     % (cost, budget(stack), self.pool.template_name, self.pool.version))
+        elif annex_pad is None and budget(stack) < cost:
             annex_pad = 0
-            while budget(stack + [b"\x50" + bytes(annex_pad)]) < self.cost:
+            while budget(stack + [b"\x50" + bytes(annex_pad)]) < cost:
                 annex_pad += 1
         if annex_pad is not None:
             stack.append(b"\x50" + bytes(annex_pad))
-        self.annex_pad = annex_pad
-        self.budget = budget(stack)
         t.wit[0] = stack
+        return cost, budget(stack), annex_pad
 
     def make(self, rpc, rate=None, rounds=4):
         """Build with the fee the transaction's size needs at `rate` (atoms of
@@ -520,11 +596,6 @@ class Claim:
             rate = fee_rate(rpc, self.asset)
         fee = 0
         for _ in range(rounds):
-            if self.keep_max:
-                self.keep = self.pool.cap(self.collected) - fee
-                if self.keep < 0:
-                    raise Refused("withheld over the cap: the fee alone is %d and the cap allows %d"
-                                  % (fee, self.pool.cap(self.collected)))
             t = self.build(fee)
             vsize = rpc("decoderawtransaction", t.hex())["vsize"]
             need = int((Decimal(vsize) * Decimal(rate)).to_integral_value(ROUND_CEILING))
@@ -544,7 +615,7 @@ def _model_leaf_cmr(self):
 def _claim_source(self):
     for (kind, name, body), _ in sa._leaves(self.model["tree"]):
         if kind == "simplicity" and name == "claim":
-            path = os.path.join(ROOT, "templates", TEMPLATES[self.template_name], body["source"])
+            path = os.path.join(ROOT, "templates", self.template_dir, body["source"])
             seqc = os.environ.get("SEQC", os.path.join(ROOT, "target", "release", "seqc"))
             text = subprocess.run([seqc, "expand", path], capture_output=True, check=True).stdout.decode()
             if sha256(text.encode()).hex() != body["source_sha256"]:
@@ -612,9 +683,30 @@ def verify(pool, tx, rpc, maturity):
             raise Refused("wrong share: output %d (%s) pays %d, and the rule gives %d"
                           % (i, pool.rows[i][2], got, w))
     if pool.template_name == "sequentia/pool-split-tap3":
-        st = tx.wit[0]
-        if not st or st[0] != le8(withheld):
+        core = strip_annex(tx.wit[0])
+        script, cb = pool.leaf("claim")
+        if not core or core[0] != le8(withheld):
             raise Refused("the witness states another withheld amount than the outputs leave")
+        if len(core) != 3 or core[1] != script or core[2] != cb:
+            raise Refused("input 0's witness does not spend the claim leaf")
+    else:
+        if pool.version >= 2 and has_annex(tx.wit[0]):
+            raise Refused("input 0 carries an annex, which %s version %d refuses"
+                          % (pool.template_name, pool.version))
+        core = strip_annex(tx.wit[0])
+        _, cb = pool.leaf("claim")
+        cmr = bytes.fromhex(pool.model_leaf_cmr())
+        if len(core) != 4 or core[2] != cmr or core[3] != cb:
+            raise Refused("input 0's witness does not spend the claim leaf")
+    fscript, fcb = pool.leaf("follow")
+    for i in mine[1:]:
+        w = tx.wit[i] if i < len(tx.wit) else []
+        if pool.template_name == "sequentia/pool-split" and pool.version >= 2 and has_annex(w):
+            raise Refused("input %d carries an annex, which %s version %d refuses"
+                          % (i, pool.template_name, pool.version))
+        fcore = strip_annex(w)
+        if len(fcore) != 2 or fcore[0] != fscript or fcore[1] != fcb:
+            raise Refused("input %d's witness does not spend the follow leaf" % i)
     return {"asset": display_asset(asset), "coins": len(mine), "collected": collected, "withheld": withheld,
             "cap": pool.cap(collected), "payouts": [{"row": pool.rows[i][2], "amount": a} for i, a in enumerate(paid)]}
 
@@ -712,7 +804,8 @@ def main(argv=None):
             coins = ready[:MAX_INPUTS[pool.template_name]]
         claimer = bytes.fromhex(rpc("validateaddress", a.claimer)["scriptPubKey"]) if a.claimer else None
         keep = a.keep if a.keep == "max" else int(a.keep)
-        claim = Claim(pool, coins, rpc("getblockhash", 0), keep, claimer, a.seqc)
+        claim = Claim(pool, coins, rpc("getblockhash", 0), keep, claimer, a.seqc,
+                      shrink_to_budget=not bool(a.coin))
         tx = claim.make(rpc, a.fee_rate)
         summary = verify(pool, tx, rpc, maturity)
         test = rpc("testmempoolaccept", [tx.hex()])[0]

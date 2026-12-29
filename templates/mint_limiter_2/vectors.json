@@ -1,0 +1,150 @@
+{
+  "addresses": [
+    {
+      "address": {
+        "elementsregtest": "ert1prhg575ufufvaeedln8n4vmhjaaxa20lu0tgjmwfh6jk66tfk3ekq485d9y",
+        "sequentia-testnet": "tb1prhg575ufufvaeedln8n4vmhjaaxa20lu0tgjmwfh6jk66tfk3ekqfdk4e6"
+      },
+      "leaves": {
+        "limiter": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0035e60143e65b84f3a855fade9f61a68ddb01b80ef08b7abea2b3661731fd969",
+          "hash": "20f2d515c055c7e486a5c6b24ba1e26c2691c8c274dd3c2b21ab6cc75f6cb311"
+        },
+        "state": {
+          "data": "54a2cfc4ecd61c94bc1e51000139ea528f2835365ce123e0e1abd6e1bb3cdb4f3451dc1e07263404995266b7ba2df763bae70984936b6edf7bd149d913d2f87479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee505a00000048c2739500013c70000000000000000000000",
+          "hash": "035e60143e65b84f3a855fade9f61a68ddb01b80ef08b7abea2b3661731fd969"
+        }
+      },
+      "merkle_root": "2752e0acbc41a3573b2e1b0c5ed851f708924a2324608be695882857e19b7d0b",
+      "name": "allowance 50,000 a 1,440-block window, recovery 30 days, operator key 1, cold key 2, minted 0, elapsed 0, unbraked",
+      "output_key": "1dd14f5389e259dce5bf99e7566ef2ef4dd53ffc7ad12db937d4adad2d368e6c",
+      "output_key_parity": 1,
+      "params": {
+        "ALLOWANCE": "0000048c27395000",
+        "ASSET": "54a2cfc4ecd61c94bc1e51000139ea528f2835365ce123e0e1abd6e1bb3cdb4f",
+        "COLD_KEY": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+        "OPERATOR_KEY": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "RECOVERY_DELAY": "13c7",
+        "TOKEN": "3451dc1e07263404995266b7ba2df763bae70984936b6edf7bd149d913d2f874",
+        "WINDOW": "05a0"
+      },
+      "script_pubkey": "51201dd14f5389e259dce5bf99e7566ef2ef4dd53ffc7ad12db937d4adad2d368e6c",
+      "slots": {
+        "ARMED": "00",
+        "ELAPSED": "0000",
+        "MINTED": "0000000000000000"
+      },
+      "tweak": "b8c98bf19e8ae686e516af2dd020e5b166dc06c4845c28d87008966a9819b0dc"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1p36r5qa78fzdw42gvpt2lkmc8f2l3a4l8gxuw7fx7hm8n9s2cca7quhf7e5",
+        "sequentia-testnet": "tb1p36r5qa78fzdw42gvpt2lkmc8f2l3a4l8gxuw7fx7hm8n9s2cca7qqatx92"
+      },
+      "leaves": {
+        "limiter": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0d17ed45ccf0638aec845f2b0f1f0f07ab89f346deff01ff70d9396e3cd958ee2",
+          "hash": "20f2d515c055c7e486a5c6b24ba1e26c2691c8c274dd3c2b21ab6cc75f6cb311"
+        },
+        "state": {
+          "data": "54a2cfc4ecd61c94bc1e51000139ea528f2835365ce123e0e1abd6e1bb3cdb4f3451dc1e07263404995266b7ba2df763bae70984936b6edf7bd149d913d2f87479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee505a00000048c2739500013c70000000005f5e100001100",
+          "hash": "d17ed45ccf0638aec845f2b0f1f0f07ab89f346deff01ff70d9396e3cd958ee2"
+        }
+      },
+      "merkle_root": "55c7dab1f4a6bae15e14c82a5ed36de000ac4d02522f3dd0c5ee8ef9ad13f379",
+      "name": "allowance 50,000 a 1,440-block window, recovery 30 days, operator key 1, cold key 2, minted 100000000, elapsed 17, unbraked",
+      "output_key": "8e874077c7489aeaa90c0ad5fb6f074abf1ed7e741b8ef24debecf32c158c77c",
+      "output_key_parity": 0,
+      "params": {
+        "ALLOWANCE": "0000048c27395000",
+        "ASSET": "54a2cfc4ecd61c94bc1e51000139ea528f2835365ce123e0e1abd6e1bb3cdb4f",
+        "COLD_KEY": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+        "OPERATOR_KEY": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "RECOVERY_DELAY": "13c7",
+        "TOKEN": "3451dc1e07263404995266b7ba2df763bae70984936b6edf7bd149d913d2f874",
+        "WINDOW": "05a0"
+      },
+      "script_pubkey": "51208e874077c7489aeaa90c0ad5fb6f074abf1ed7e741b8ef24debecf32c158c77c",
+      "slots": {
+        "ARMED": "00",
+        "ELAPSED": "0011",
+        "MINTED": "0000000005f5e100"
+      },
+      "tweak": "991b4be5fcb36eb66bf47dd82e44404e12dc708f86698e9c1c001030df5a24e5"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pp98zww2swlfrq3y99e6w6jp7sq7f5g5kwzjkkdxjuar43nahqs0qqq9mxr",
+        "sequentia-testnet": "tb1pp98zww2swlfrq3y99e6w6jp7sq7f5g5kwzjkkdxjuar43nahqs0qu28r6a"
+      },
+      "leaves": {
+        "limiter": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac01eba24e215b1ceb9d588520fc2c42d4b7170fb63d3d3dc4121d01a760263a690",
+          "hash": "20f2d515c055c7e486a5c6b24ba1e26c2691c8c274dd3c2b21ab6cc75f6cb311"
+        },
+        "state": {
+          "data": "54a2cfc4ecd61c94bc1e51000139ea528f2835365ce123e0e1abd6e1bb3cdb4f3451dc1e07263404995266b7ba2df763bae70984936b6edf7bd149d913d2f87479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee505a00000048c2739500013c700000000075bcd15025801",
+          "hash": "1eba24e215b1ceb9d588520fc2c42d4b7170fb63d3d3dc4121d01a760263a690"
+        }
+      },
+      "merkle_root": "8f99de425382686d02c23d2c6cb8a5f8d0f04960cc69dd2a30e7bbb051a7c7a5",
+      "name": "allowance 50,000 a 1,440-block window, recovery 30 days, operator key 1, cold key 2, minted 123456789, elapsed 600, braked",
+      "output_key": "094e27395077d23044852e74ed483e803c9a229670a56b34d2e74758cfb7041e",
+      "output_key_parity": 0,
+      "params": {
+        "ALLOWANCE": "0000048c27395000",
+        "ASSET": "54a2cfc4ecd61c94bc1e51000139ea528f2835365ce123e0e1abd6e1bb3cdb4f",
+        "COLD_KEY": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+        "OPERATOR_KEY": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "RECOVERY_DELAY": "13c7",
+        "TOKEN": "3451dc1e07263404995266b7ba2df763bae70984936b6edf7bd149d913d2f874",
+        "WINDOW": "05a0"
+      },
+      "script_pubkey": "5120094e27395077d23044852e74ed483e803c9a229670a56b34d2e74758cfb7041e",
+      "slots": {
+        "ARMED": "01",
+        "ELAPSED": "0258",
+        "MINTED": "00000000075bcd15"
+      },
+      "tweak": "0aa2be81d5c38fb4b78458e86b578486e2351dcadf082a9b5ecb79b543964a2f"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pyht5dyy40ygttklf0f4dczafvp070z893hnh3r8mwcugn737vnaq7cq84d",
+        "sequentia-testnet": "tb1pyht5dyy40ygttklf0f4dczafvp070z893hnh3r8mwcugn737vnaqzjzlfn"
+      },
+      "leaves": {
+        "limiter": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0ec6490fdaf68dcb06aef2401fead1a43eaefafaa25c8a012396cd20778239430",
+          "hash": "20f2d515c055c7e486a5c6b24ba1e26c2691c8c274dd3c2b21ab6cc75f6cb311"
+        },
+        "state": {
+          "data": "54a2cfc4ecd61c94bc1e51000139ea528f2835365ce123e0e1abd6e1bb3cdb4f3451dc1e07263404995266b7ba2df763bae70984936b6edf7bd149d913d2f87479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f905a00000048c2739500013c70000000005f5e100001100",
+          "hash": "ec6490fdaf68dcb06aef2401fead1a43eaefafaa25c8a012396cd20778239430"
+        }
+      },
+      "merkle_root": "c92ea285aeeccf46e4c66355b72b3fcbfc3dc8723f04327a69d9599af19181cb",
+      "name": "allowance 50,000 a 1,440-block window, recovery 30 days, operator key 1, cold key 3, minted 100000000, elapsed 17, unbraked",
+      "output_key": "25d74690957910b5dbe97a6adc0ba9605fe788e58de7788cfb763889fa3e64fa",
+      "output_key_parity": 1,
+      "params": {
+        "ALLOWANCE": "0000048c27395000",
+        "ASSET": "54a2cfc4ecd61c94bc1e51000139ea528f2835365ce123e0e1abd6e1bb3cdb4f",
+        "COLD_KEY": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+        "OPERATOR_KEY": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "RECOVERY_DELAY": "13c7",
+        "TOKEN": "3451dc1e07263404995266b7ba2df763bae70984936b6edf7bd149d913d2f874",
+        "WINDOW": "05a0"
+      },
+      "script_pubkey": "512025d74690957910b5dbe97a6adc0ba9605fe788e58de7788cfb763889fa3e64fa",
+      "slots": {
+        "ARMED": "00",
+        "ELAPSED": "0011",
+        "MINTED": "0000000005f5e100"
+      },
+      "tweak": "6702b464aba947f1d4b66ee5aaf7ea00174267b67161ca6ebc61e0d6b871f699"
+    }
+  ],
+  "template_hash": "54a80ffa511296310acc2fc23bbec8f62010e7d97750d42c53c9bde282d53295",
+  "vectors": 2
+}

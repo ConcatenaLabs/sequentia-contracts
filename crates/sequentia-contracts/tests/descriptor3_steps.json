@@ -2,7 +2,7 @@
   "a_shared_type_is_compared_and_skipped_in_time": 88,
   "continues": 465044,
   "every_form": 1230460,
-  "every_re_seal_is_read_and_keeps_its_version_2_outputs": 2252813,
+  "every_re_seal_is_read_and_keeps_its_version_2_outputs": 3752648,
   "programs": 36443,
   "sealing_writes_unit_for_every_part_the_program_never_reads": 3071,
   "stacks_and_annexes": 12846,

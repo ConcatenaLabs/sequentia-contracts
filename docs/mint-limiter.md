@@ -1,10 +1,27 @@
 # The mint limiter
 
-`templates/mint_limiter` is a covenant that holds an asset's reissuance token.
-Whoever holds a reissuance token can mint any amount of its asset, so a bridge
-that keeps the token in its hot wallet trusts that wallet's key with the whole
-supply. The limiter takes the token out of the wallet: the operator's hot key
-can mint at most an allowance per window of blocks, and a cold key can stop it.
+`templates/mint_limiter_2` (`sequentia/mint-limiter` version 2) is a covenant
+that holds an asset's reissuance token. Whoever holds a reissuance token can
+mint any amount of its asset, so a bridge that keeps the token in its hot
+wallet trusts that wallet's key with the whole supply. The limiter takes the
+token out of the wallet: the operator's hot key can mint at most an allowance
+per window of blocks, and a cold key can stop it.
+
+## Versions
+
+| Version | Template | Root | Template hash |
+|---|---|---|---|
+| 2 | `templates/mint_limiter_2` | `aa4e505a2c637f8161b23e2418a4b9533b8b8408fd523435a1e4f33c272529ea` | `54a80ffa511296310acc2fc23bbec8f62010e7d97750d42c53c9bde282d53295` |
+| 1 | `templates/mint_limiter` | `1238d68052662f890d4290c9c97d64ca964bf733a5771ba9821425a5473b09b9` | `77218080daacd33cb636f1411920eb5f2d6ee805cb94d8d0651ce1808c0b557b` |
+
+Version 2 adds the rule that no spend carries an annex
+(`jet::current_annex_hash()` is `None`). On version 1, `mint`, `disarm` and
+`recover` sign `sig_all_hash`, which covers an annex, whereas `arm` checks the
+cold key's pre-signed message over the instance's static parameters, leaving an
+`arm` spend open to block-producer annex padding. Version 2 forbids an annex on
+every path; no path needs one for its budget. New instances use version 2 (the
+default of `mint-limiter instance`); version 1 (`--version 1`) remains for
+tokens already resting under it.
 
 | Path | Who | What it does |
 |---|---|---|

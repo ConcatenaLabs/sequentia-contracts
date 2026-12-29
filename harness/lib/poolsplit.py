@@ -71,7 +71,7 @@ def replace_withheld(t, old, new):
     Simplicity witness blob's bits, or the tapscript twin's first item."""
     u = copy.deepcopy(t)
     st = u.wit[0]
-    if len(st) == 3:                     # tapscript: [W, script, cb]
+    if len(pc.strip_annex(st)) == 3:     # tapscript: [W, script, cb] (+ optional annex)
         st[0] = pc.le8(new)
     else:
         st[0] = bit_replace(st[0], old.to_bytes(8, "big"), new.to_bytes(8, "big"))

@@ -351,6 +351,7 @@ fn run_guarded(
     utxos: Vec<TxOut>,
     k: u32,
     path: &str,
+    key: Option<&Keypair>,
     annex: Option<&[u8]>,
 ) -> Result<(), String> {
     let program = sequentia_contracts::compile(source, Default::default()).unwrap();
@@ -358,7 +359,9 @@ fn run_guarded(
     let cbb = unhex(derive(dir, terms)["leaves"]["order"]["control_block"].as_str().unwrap());
     let cb = ControlBlock::from_slice(&cbb).unwrap();
     if let Some(a) = annex {
-        tx.input[k as usize].witness.script_witness = vec![vec![0], vec![0], cmr.as_ref().to_vec(), cbb.clone(), a.to_vec()];
+        let mut item = vec![0x50u8];
+        item.extend_from_slice(a);
+        tx.input[k as usize].witness.script_witness = vec![vec![], item];
     }
     let tx = Arc::new(tx);
     let env = ElementsEnv::new(
@@ -370,20 +373,89 @@ fn run_guarded(
         annex.map(|a| a.to_vec()),
         BlockHash::all_zeros(),
     );
-    let wv: WitnessValues = serde_json::from_str(&terms.witness(path, &[0u8; 64]).to_string()).unwrap();
+    let sig = match key {
+        Some(kp) => {
+            let msg = Message::from_digest(env.c_tx_env().sighash_all().to_byte_array());
+            Secp256k1::new().sign_schnorr_no_aux_rand(&msg, kp).serialize()
+        }
+        None => [0u8; 64],
+    };
+    let wv: WitnessValues = serde_json::from_str(&terms.witness(path, &sig).to_string()).unwrap();
     let satisfied = program.satisfy_with_env(wv, Some(&env)).map_err(|e| e.to_string())?;
     let node = satisfied.redeem().clone();
     let mut mac = BitMachine::for_program(&node).map_err(|e| e.to_string())?;
     mac.exec(&node, &env).map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Simulates a block producer attaching an annex to an already-pruned honest
+/// spend without re-pruning or re-signing.
+fn run_guarded_padded_honest_node(
+    dir: &str,
+    source: &str,
+    terms: &Terms,
+    tx: Transaction,
+    utxos: Vec<TxOut>,
+    k: u32,
+    path: &str,
+    key: Option<&Keypair>,
+    annex: &[u8],
+) -> Result<(), String> {
+    let program = sequentia_contracts::compile(source, Default::default()).unwrap();
+    let cmr = program.commit().cmr();
+    let cbb = unhex(derive(dir, terms)["leaves"]["order"]["control_block"].as_str().unwrap());
+    let cb = ControlBlock::from_slice(&cbb).unwrap();
+    let clean_env = ElementsEnv::new(
+        Arc::new(tx.clone()),
+        utxos.iter().cloned().map(ElementsUtxo::from).collect(),
+        k,
+        cmr,
+        cb.clone(),
+        None,
+        BlockHash::all_zeros(),
+    );
+    let sig = match key {
+        Some(kp) => {
+            let msg = Message::from_digest(clean_env.c_tx_env().sighash_all().to_byte_array());
+            Secp256k1::new().sign_schnorr_no_aux_rand(&msg, kp).serialize()
+        }
+        None => [0u8; 64],
+    };
+    let wv: WitnessValues = serde_json::from_str(&terms.witness(path, &sig).to_string()).unwrap();
+    let honest_node = program
+        .satisfy_with_env(wv, Some(&clean_env))
+        .unwrap()
+        .redeem()
+        .clone();
+
+    let mut annexed_tx = tx;
+    let mut item = vec![0x50u8];
+    item.extend_from_slice(annex);
+    annexed_tx.input[k as usize].witness.script_witness = vec![vec![], item];
+    let annexed_env = ElementsEnv::new(
+        Arc::new(annexed_tx),
+        utxos.into_iter().map(ElementsUtxo::from).collect(),
+        k,
+        cmr,
+        cb,
+        Some(annex.to_vec()),
+        BlockHash::all_zeros(),
+    );
+    let mut mac = BitMachine::for_program(&honest_node).map_err(|e| e.to_string())?;
+    mac.exec(&honest_node, &annexed_env)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[test]
 fn guarded_order_v2_refuses_issuance_and_annex() {
     use sequentia_contracts::elements::secp256k1_zkp::{Tweak, ZERO_TWEAK};
 
+    let secp = Secp256k1::new();
+    let refund_key = Keypair::from_seckey_slice(&secp, &h("the refund key")).unwrap();
     let mut o = Terms(read(V1, "vectors.json")["addresses"][0]["params"].as_object().unwrap().clone());
     let maker = sha256::Hash::hash(&[0x51u8, 0x20].iter().copied().chain(h("maker program")).collect::<Vec<u8>>());
     o.set("MAKER", maker.as_ref());
+    o.set("REFUND_KEY", &refund_key.x_only_public_key().0.serialize());
     o.set("MIN_LOT", &1_000u64.to_be_bytes());
 
     let new_issuance = AssetIssuance {
@@ -398,28 +470,62 @@ fn guarded_order_v2_refuses_issuance_and_annex() {
         amount: Amount::Explicit(500),
         inflation_keys: Amount::Null,
     };
-    let annex = [0x50u8, 0xaa, 0xbb];
+    let annexes: &[&[u8]] = &[&[], &[0xaa, 0xbb], &[0xab; 999]];
 
     for (dir, simf) in [(V1, "seqdex_guarded_order.simf"), (V2, "seqdex_guarded_order_2.simf")] {
         let raw = std::fs::read_to_string(format!("{dir}/{simf}")).unwrap();
         let source = sequentia_contracts::expand(&raw).unwrap();
         let spk = unhex(derive(dir, &o)["script_pubkey"].as_str().unwrap());
-        for (path, partial) in [("Left(true)", true), ("Left(false)", false)] {
-            let filled = if partial { 4_000_000 } else { 10_000_000 };
-            let (tx, utxos) = fill_tx(&o, &spk, 1, 10_000_000, filled, partial);
-            assert!(run_guarded(dir, &source, &o, tx.clone(), utxos.clone(), 1, path, None).is_ok());
+        let expiry = o.num("EXPIRY") as u32;
+        let (rtx, rutxos) = refund_tx(&o, &spk, expiry);
+        let (ptx, putxos) = fill_tx(&o, &spk, 1, 10_000_000, 4_000_000, true);
+        let (wtx, wutxos) = fill_tx(&o, &spk, 1, 10_000_000, 10_000_000, false);
 
-            let r_annex = run_guarded(dir, &source, &o, tx.clone(), utxos.clone(), 1, path, Some(&annex));
-            if dir == V2 {
-                assert!(r_annex.is_err(), "guarded v2 {path} accepted annex");
-            } else {
-                assert!(r_annex.is_ok(), "guarded v1 {path} unexpectedly refused annex: {r_annex:?}");
+        for (path, tx, utxos, key) in [
+            ("Left(true)", ptx, putxos, None),
+            ("Left(false)", wtx, wutxos, None),
+            ("Right(())", rtx, rutxos, Some(&refund_key)),
+        ] {
+            assert!(run_guarded(dir, &source, &o, tx.clone(), utxos.clone(), 1, path, key, None).is_ok());
+
+            for annex in annexes {
+                let r_pad = run_guarded_padded_honest_node(
+                    dir,
+                    &source,
+                    &o,
+                    tx.clone(),
+                    utxos.clone(),
+                    1,
+                    path,
+                    key,
+                    annex,
+                );
+                if dir == V2 || key.is_some() {
+                    assert!(
+                        r_pad.is_err(),
+                        "guarded {} {path} honest node accepted padded annex of len {}",
+                        if dir == V2 { "v2" } else { "v1" },
+                        annex.len() + 1
+                    );
+                } else {
+                    assert!(
+                        r_pad.is_ok(),
+                        "guarded v1 {path} honest node unexpectedly refused padded annex: {r_pad:?}"
+                    );
+                }
+
+                let r_annex = run_guarded(dir, &source, &o, tx.clone(), utxos.clone(), 1, path, key, Some(annex));
+                if dir == V2 {
+                    assert!(r_annex.is_err(), "guarded v2 {path} accepted annex of len {}", annex.len() + 1);
+                } else {
+                    assert!(r_annex.is_ok(), "guarded v1 {path} unexpectedly refused annex: {r_annex:?}");
+                }
             }
 
             for (label, iss) in [("new issuance", new_issuance), ("reissuance", reissuance)] {
                 let mut bad_tx = tx.clone();
                 bad_tx.input[1].asset_issuance = iss;
-                let r = run_guarded(dir, &source, &o, bad_tx, utxos.clone(), 1, path, None);
+                let r = run_guarded(dir, &source, &o, bad_tx, utxos.clone(), 1, path, key, None);
                 if dir == V2 {
                     assert!(r.is_err(), "guarded v2 {path} accepted {label}");
                 } else {

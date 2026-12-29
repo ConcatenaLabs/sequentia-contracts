@@ -1,0 +1,119 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "sequentia/pool-split",
+    "params": [
+      {
+        "label": "Share table: SHA256 over the rows, each a script hash and its numerator",
+        "name": "TABLE",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Denominator of every row's numerator",
+        "name": "DENOM",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Most a claim may keep back for its fee and its claimer, in basis points of what it collects",
+        "name": "WITHHOLD_CAP_BP",
+        "role": "number",
+        "type": "u16"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Spends this coin as input 0, with every other coin of this script in the transaction, all in one asset and explicit. Of what they hold, at most WITHHOLD_CAP_BP / 10000 is kept back for the fee and the claimer; of the rest, each row i of TABLE from 1 is paid exactly floor(rest * numerator / DENOM) at output i, and row 0, the pool's own, is paid what remains at output 0, rounding included. Anyone can claim.",
+        "leaf": "claim",
+        "name": "claim",
+        "who": "anyone"
+      },
+      {
+        "effect": "Spends this coin beside a claim: it must not be input 0, and input 0 must be a coin of this same script and asset, whose claim counts this coin.",
+        "leaf": "follow",
+        "name": "follow",
+        "who": "anyone"
+      }
+    ],
+    "slots": [],
+    "summary": "A staking pool's payout script: anyone can claim its coins into fixed shares of a table, exact to the atom, in whatever asset they hold. No pool input carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "branch": [
+            {
+              "leaf": "claim",
+              "simplicity": {
+                "cmr": "a1f59a426cf0d4a180a4b334147e040853f428dbab2afd62bbd4eb00a9671243",
+                "compiler": {
+                  "name": "simplicityhl",
+                  "version": "0.7.2"
+                },
+                "max_cost_wu": 31665,
+                "source": "pool_split_2.simf",
+                "source_sha256": "b9509ceb5aa3b800d6f7abac43df5f009fafd951a26dd4ae0a464b700801e8a6",
+                "witness": [
+                  {
+                    "name": "DENOM",
+                    "source": "param:DENOM",
+                    "type": "u32"
+                  },
+                  {
+                    "name": "ROWS",
+                    "source": "spender",
+                    "type": "List<(u256, u32), 64>"
+                  },
+                  {
+                    "name": "WITHHELD",
+                    "source": "spender",
+                    "type": "u64"
+                  },
+                  {
+                    "name": "WITHHOLD_CAP_BP",
+                    "source": "param:WITHHOLD_CAP_BP",
+                    "type": "u16"
+                  }
+                ]
+              }
+            },
+            {
+              "data": [
+                "TABLE",
+                "DENOM",
+                "WITHHOLD_CAP_BP"
+              ],
+              "leaf": "params"
+            }
+          ]
+        },
+        {
+          "leaf": "follow",
+          "tapscript": [
+            "cd926900cacdca7b888800c8cdc87b8887"
+          ]
+        }
+      ]
+    },
+    "version": 2
+  },
+  "template_hash": "df4d7d2be315d3c5542b9007562641a8e3a01b1f2ef2bc6df60e8ed76b78931a",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}
