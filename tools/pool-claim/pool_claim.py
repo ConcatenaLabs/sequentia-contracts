@@ -478,8 +478,9 @@ class Claim:
         self.shrink_to_budget = bool(shrink_to_budget)
         self.cost = None
 
-    def _build_for_coins(self, coins, fee, annex_pad):
-        collected = sum(c.txout.value for c in coins)
+    def _build_for_coins(self, coins, fee, annex_pad, collected=None):
+        if collected is None:
+            collected = sum(c.txout.value for c in coins)
         if self.keep_max:
             keep = self.pool.cap(collected) - fee
             if keep < 0:
@@ -525,7 +526,7 @@ class Claim:
     def build(self, fee, annex_pad=None):
         """The claim with `fee` paid in the coins' asset, its witnesses set."""
         try:
-            return self._build_for_coins(self.coins, fee, annex_pad)
+            return self._build_for_coins(self.coins, fee, annex_pad, collected=self.collected)
         except BudgetExceeded:
             if not (self.shrink_to_budget and self.pool.version >= 2 and annex_pad is None and len(self.coins) > 1):
                 raise
