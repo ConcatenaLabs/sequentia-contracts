@@ -77,7 +77,7 @@ the fee may go to the claimer, so up to the cap of every claim goes to whoever
 claims first, a block producer included: the cap is what the members agree to
 give up for a claim to happen without them. A claim that keeps nothing back pays its fee from
 a coin the claimer brings, in any asset the network accepts; the covenant
-allows it, and the claim tool does not build it.
+allows it, and the claim tool builds it with `--fee-coin`.
 
 `floor(net × n / DENOM)` is computed without overflow as
 `q × n + floor(r × n / DENOM)` with `(q, r) = divmod(net, DENOM)`; the twin's
@@ -155,6 +155,7 @@ $T status --record pool.json --cli "$CLI"                  # mature and immature
 $T claim  --record pool.json --cli "$CLI" --dry-run        # build and check, broadcast nothing
 $T claim  --record pool.json --cli "$CLI"                  # every mature coin of the richest asset
 $T claim  --record pool.json --cli "$CLI" --asset <id> --coin <txid>:<n> --keep max --claimer <address>
+$T claim  --record pool.json --cli "$CLI -rpcwallet=w" --asset <id> --fee-coin <txid>:<n> --claimer <address>
 $T verify --record pool.json --cli "$CLI" --tx <hex>       # check a claim someone else built
 ```
 
@@ -171,8 +172,33 @@ selection would exceed input 0's witness budget.
 Before broadcasting it checks its own claim as `verify` does, then asks the
 node with `testmempoolaccept`.
 
+A reward paid in an asset the node does not accept for fees is claimed with
+`--fee-coin <txid>:<n>`: an explicit coin of the wallet `--cli` names, in any
+asset the node accepts. It is spent as the claim's last input, after every coin
+of the pool, so input 0 stays the claim leaf's and the covenant, which sums only
+inputs of its own script, never counts it. The fee is paid in that coin's asset
+at the node's floor unless you set `--fee-rate` to a finite, positive number
+of fee-asset atoms per vbyte. The tool measures each signed candidate. If the
+coin appears short with change, it tries spending the whole coin as the fee
+and measures the signed claim again without change. The claim withholds only
+what `--keep` names, so `--keep max` keeps the whole cap.
+
+Use a native witness fee coin the wallet can sign, such as P2WPKH or P2TR.
+The tool copies only the fee input's witness from the wallet. Legacy and
+P2SH-wrapped witness inputs require changes to `scriptSig` and are unsupported.
+The tool refuses a confidential fee coin, a coin of the pool's script, a coin
+short of the fee, or one input too many (the twin takes 7 pool coins beside it).
+
+Change goes to `--claimer` or to the fee coin's own script. Change below the
+dust threshold goes into the fee. The tool uses `dustrelayfee` from
+`getmempoolinfo` when available, assuming the same reference units per kvB as
+`mempoolminfee`. Otherwise it assumes 100 reference atoms per kvB. It converts
+the threshold to the fee asset at the node's exchange rate. A node with an
+unreported custom dust policy may reject the change at `testmempoolaccept`.
+
 It refuses, before the chain would, a coin that is not yet mature, a withheld
-amount over the cap, a row whose share would be zero, and an asset the node does
+amount over the cap, a row whose share would be zero, and, without a fee coin,
+an asset the node does
 not accept for fees. `verify` refuses a claim with any row paid other than its
 share, to another script, in another asset or with a nonce, a claim over the
 cap, a coin of the pool in another asset, and an immature coin. The tool exits 3

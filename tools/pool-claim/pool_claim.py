@@ -10,7 +10,8 @@ does it from the pool's record:
     pool_claim.py address --record pool.json
     pool_claim.py status  --record pool.json --cli "sequentia-cli -datadir=..."
     pool_claim.py claim   --record pool.json --cli "..." [--asset A] [--coin TXID:N ...]
-                          [--fee-rate R] [--keep N --claimer ADDRESS] [--dry-run]
+                          [--fee-rate R] [--keep N --claimer ADDRESS] [--fee-coin TXID:N]
+                          [--dry-run]
     pool_claim.py verify  --record pool.json --cli "..." --tx HEX
 
 `address` needs no node. The others reach the node through `sequentia-cli`
@@ -19,6 +20,14 @@ does it from the pool's record:
 yet mature, a withheld amount over the cap, and any output that differs from
 the share the rule gives; `verify` checks a claim someone else built the same
 way.
+
+By default the fee is paid in the claimed asset, from what the claim withholds.
+A reward in an asset no node accepts for fees is claimed with `--fee-coin`: a
+coin of the claimer's wallet (the -rpcwallet in `--cli`), explicit, in any asset
+the node accepts, spent as the claim's last input. The fee is then paid in that
+coin's asset, its change goes back to `--claimer` (or, without it, to the fee
+coin's own script) unless it would be dust, and the claim withholds only what
+the claimer keeps.
 
 The record is JSON:
 
@@ -45,7 +54,8 @@ import shlex
 import struct
 import subprocess
 import sys
-from decimal import Decimal, ROUND_CEILING
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
+from fractions import Fraction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -63,6 +73,9 @@ MAX_INPUTS = {"sequentia/pool-split": 255, "sequentia/pool-split-tap3": 8}
 CHAIN_MATURITY = {"test": 1000, "sequentia": 1000}
 BUDGET_PER_BYTE, BUDGET_OFFSET, BUDGET_MAX = 4, 50, 4000050
 COIN = 100_000_000
+# The node's default -dustrelayfee, in reference atoms per kvB.
+DUST_RELAY_FEE = 100
+MAX_SCRIPT_SIZE = 10000
 
 
 class Refused(Exception):
@@ -236,6 +249,33 @@ def strip_annex(stack):
 
 def le8(n):
     return int(n).to_bytes(8, "little")
+
+
+def is_witness_program(script):
+    """Whether `script` is a segwit output: a version opcode (OP_0, OP_1 to
+    OP_16), then one push of the whole 2- to 40-byte program."""
+    return (4 <= len(script) <= 42 and (script[0] == 0 or 0x51 <= script[0] <= 0x60)
+            and script[1] == len(script) - 2)
+
+
+def dust_threshold(script, rate=COIN, relay_fee=DUST_RELAY_FEE):
+    """The least explicit amount the node relays in an output to `script` in
+    the transaction's fee asset: what spending that output would cost at
+    `relay_fee` reference atoms per kvB, rounded up, converted at the asset's
+    exchange rate `rate` (reference atoms per COIN of the asset) and rounded
+    up again, as the node computes it. An unspendable script has none."""
+    script = bytes(script)
+    if script[:1] == b"\x6a" or len(script) > MAX_SCRIPT_SIZE:
+        return 0
+    size = len(TxOut.explicit(bytes(32), 0, script).serialize())
+    size += (32 + 4 + 1 + 107 // 4 + 4) if is_witness_program(script) else (32 + 4 + 1 + 107 + 4)
+    if relay_fee <= 0:
+        return 0
+    ref = max(1, -(-relay_fee * size // 1000))
+    rate = Decimal(str(rate))
+    if rate <= 0:
+        raise Refused("an exchange rate of %s values nothing" % rate)
+    return int((Decimal(ref) * COIN / rate).to_integral_value(ROUND_CEILING))
 
 
 # ---------------------------------------------------------------------------
@@ -413,9 +453,8 @@ def pool_coins(rpc, pool):
     return coins
 
 
-def fee_rate(rpc, asset):
-    """The node's floor for `asset`, in its atoms per vbyte: the mempool's
-    minimum (reference units per kvB) converted at the node's exchange rate."""
+def fee_exchange_rate(rpc, asset):
+    """The node's exchange rate for `asset`: reference atoms per COIN of it."""
     rates = rpc("getfeeexchangerates")
     hexid = display_asset(asset)
     rate = rates.get(hexid)
@@ -424,11 +463,46 @@ def fee_rate(rpc, asset):
         for label, a in labels.items():
             if a == hexid and label in rates:
                 rate = rates[label]
-    if not rate:
+    if not rate or Decimal(str(rate)) <= 0:
         raise Refused("this node does not accept %s for fees: the covenant lets a claim pay its fee in another "
-                      "asset, from a coin the claimer brings, which this tool does not build" % hexid)
-    floor_rfa_per_vb = Decimal(str(rpc("getmempoolinfo")["mempoolminfee"])) * COIN / 1000
-    return floor_rfa_per_vb * COIN / Decimal(rate)
+                      "asset, from a coin the claimer brings (--fee-coin TXID:N, in an asset the node accepts)"
+                      % hexid)
+    return Decimal(str(rate))
+
+
+def fee_rate(rpc, asset):
+    """The node's floor for `asset`, in its atoms per vbyte: the mempool's
+    minimum (reference units per kvB) converted at the node's exchange rate
+    as an exact rational (no intermediate Decimal rounding)."""
+    rate = fee_exchange_rate(rpc, asset)
+    min_fee = Decimal(str(rpc("getmempoolinfo")["mempoolminfee"]))
+    if not min_fee.is_finite() or min_fee <= 0 or not rate.is_finite() or rate <= 0:
+        raise Refused("the fee rate must be finite and positive")
+    floor_rfa_per_vb = Fraction(*min_fee.as_integer_ratio()) * COIN / 1000
+    return floor_rfa_per_vb * COIN / Fraction(*rate.as_integer_ratio())
+
+
+def wallet_signer(rpc):
+    """A signer through the node's wallet (the -rpcwallet in --cli):
+    sign(tx, index) gives input `index`'s witness, and takes nothing else from
+    what the wallet returns. The wallet signs over every input and output, so
+    the claim cannot be changed under the signature; the other inputs'
+    witnesses are not signed over, so the claim's own stay as they were built."""
+    def sign(tx, index):
+        txid, vout, _ = tx.vin[index]
+        r = rpc("signrawtransactionwithwallet", tx.hex())
+        signed = Tx.parse(r["hex"])
+        if signed.txid() != tx.txid():
+            raise Refused("the wallet returned another transaction than the claim it was asked to sign")
+        for e in r.get("errors") or []:
+            if e.get("txid") == txid and e.get("vout") == vout:
+                raise Refused("the wallet cannot sign the fee coin %s:%d: %s" % (txid, vout, e.get("error")))
+        wit = signed.wit[index] if index < len(signed.wit) else []
+        if not wit:
+            raise Refused("the wallet left the fee coin %s:%d unsigned: is it a coin of the wallet --cli names?"
+                          % (txid, vout))
+        return wit
+    return sign
 
 
 # ---------------------------------------------------------------------------
@@ -446,10 +520,20 @@ def seqc_run(seqc, req):
 
 
 class Claim:
-    """A claim of `coins` (one asset, all at the pool's script) under `pool`."""
+    """A claim of `coins` (one asset, all at the pool's script) under `pool`.
+
+    The fee is paid in the coins' asset, from what the claim withholds, unless
+    `fee_coin` is given: a coin the claimer brings, explicit, in any asset the
+    network accepts for fees, and not of the pool's script. It is spent as the
+    last input, after every coin of the pool, so input 0 stays the claim leaf's
+    and the covenant, which sums only inputs of its own script, never counts
+    it. The fee is then paid in the fee coin's asset; what the coin holds
+    beyond the fee goes back to the claimer's script (to the fee coin's own
+    when there is none), unless it is below `dust_limit`, when it is added to
+    the fee; and the claim withholds only what the claimer keeps."""
 
     def __init__(self, pool, coins, genesis, withheld_extra=0, claimer_script=None, seqc=None,
-                 shrink_to_budget=False):
+                 shrink_to_budget=False, fee_coin=None, dust_limit=None):
         if not coins:
             raise Refused("no coin to claim")
         assets = {c.txout.asset for c in coins}
@@ -464,6 +548,21 @@ class Claim:
                 raise Refused("%s has a confidential amount" % c.outpoint())
         if len(coins) > MAX_INPUTS[pool.template_name]:
             raise Refused("a claim under %s spends at most %d coins" % (pool.template_name, MAX_INPUTS[pool.template_name]))
+        if fee_coin is not None:
+            if fee_coin.txout.asset is None or fee_coin.txout.value is None:
+                raise Refused("the fee coin %s is confidential: a claim's outputs are explicit, so its fee comes "
+                              "from an explicit coin (one paid to an unconfidential address)" % fee_coin.outpoint())
+            if fee_coin.txout.script == pool.script_pubkey:
+                raise Refused("the fee coin %s is a coin of the pool's script, which the covenant counts as "
+                              "collected: claim it instead" % fee_coin.outpoint())
+            if fee_coin.txout.value <= 0:
+                raise Refused("the fee coin %s holds nothing" % fee_coin.outpoint())
+            if len(coins) + 1 > MAX_INPUTS[pool.template_name]:
+                raise Refused("a claim under %s has at most %d inputs, so it spends at most %d coins beside its "
+                              "fee coin" % (pool.template_name, MAX_INPUTS[pool.template_name],
+                                            MAX_INPUTS[pool.template_name] - 1))
+        if dust_limit is not None and int(dust_limit) < 0:
+            raise Refused("a dust limit is not negative")
         self.pool, self.coins, self.genesis = pool, list(coins), genesis
         self.asset = coins[0].txout.asset
         self.collected = sum(c.txout.value for c in coins)
@@ -477,22 +576,59 @@ class Claim:
         self.seqc = seqc or os.path.join(ROOT, "target", "release", "seqc")
         self.shrink_to_budget = bool(shrink_to_budget)
         self.cost = None
+        self.fee_coin = fee_coin
+        self.fee_asset = fee_coin.txout.asset if fee_coin is not None else self.asset
+        self.change_script = None
+        if fee_coin is not None:
+            self.change_script = claimer_script if claimer_script is not None else fee_coin.txout.script
+        self.dust_limit = None if dust_limit is None else int(dust_limit)
+        self.fee = None
+        self.change = 0
+        self.fee_index = None
+
+    def _dust(self):
+        """The least change the claim returns; less is added to the fee. Valued
+        at the reference rate until make() reads the node's."""
+        if self.dust_limit is not None:
+            return self.dust_limit
+        return dust_threshold(self.change_script)
+
+    def _check_fee_coin_value(self, fee):
+        value = self.fee_coin.txout.value
+        if fee > value:
+            raise Refused("the fee coin %s holds %d of %s, short of the fee of %d"
+                          % (self.fee_coin.outpoint(), value, display_asset(self.fee_asset), fee))
+
+    def _fee_coin_split(self, fee):
+        """(fee, change) from the fee coin for a fee of at least `fee`."""
+        self._check_fee_coin_value(fee)
+        value = self.fee_coin.txout.value
+        change = value - fee
+        if 0 < change < self._dust():
+            fee, change = value, 0
+        return fee, change
 
     def _build_for_coins(self, coins, fee, annex_pad, collected=None):
         if collected is None:
             collected = sum(c.txout.value for c in coins)
+        change = 0
+        if self.fee_coin is None:
+            from_claim = fee
+        else:
+            from_claim = 0
+            fee, change = self._fee_coin_split(fee)
         if self.keep_max:
-            keep = self.pool.cap(collected) - fee
+            keep = self.pool.cap(collected) - from_claim
             if keep < 0:
                 raise Refused("withheld over the cap: the fee alone is %d and the cap allows %d"
-                              % (fee, self.pool.cap(collected)))
+                              % (from_claim, self.pool.cap(collected)))
         else:
             keep = self.keep_fixed
-        withheld = fee + keep
+        withheld = from_claim + keep
         cap = self.pool.cap(collected)
         if withheld > cap:
             raise Refused("withheld over the cap: the fee %d and the claimer's %d come to %d of %s, and the cap "
-                          "allows %d of the %d collected (%d bp)" % (fee, keep, withheld,
+                          "allows %d of the %d collected (%d bp)" % (from_claim, keep, withheld,
                                                                     display_asset(self.asset), cap,
                                                                     collected, self.pool.cap_bp))
         pay = self.pool.payouts(collected, withheld)
@@ -502,15 +638,19 @@ class Claim:
         t = Tx()
         for c in coins:
             t.vin.append([c.txid, c.vout, 0xffffffff])
+        if self.fee_coin is not None:
+            t.vin.append([self.fee_coin.txid, self.fee_coin.vout, 0xffffffff])
         for (script, _, _), amount in zip(self.pool.rows, pay):
             t.vout.append(TxOut.explicit(self.asset, amount, script))
         if keep:
             t.vout.append(TxOut.explicit(self.asset, keep, self.claimer_script))
+        if change:
+            t.vout.append(TxOut.explicit(self.fee_asset, change, self.change_script))
         if fee:
-            t.vout.append(TxOut.explicit(self.asset, fee, b""))
+            t.vout.append(TxOut.explicit(self.fee_asset, fee, b""))
         t.wit = [[] for _ in t.vin]
         fscript, fcb = self.pool.leaf("follow")
-        for i in range(1, len(t.vin)):
+        for i in range(1, len(coins)):
             t.wit[i] = [fscript, fcb]
         cost, budget, pad = self._witness_leader_for(t, coins, withheld, annex_pad)
         self.coins = list(coins)
@@ -521,10 +661,14 @@ class Claim:
         self.cost = cost
         self.budget = budget
         self.annex_pad = pad
+        self.fee = fee
+        self.change = change
+        self.fee_index = len(coins) if self.fee_coin is not None else None
         return t
 
     def build(self, fee, annex_pad=None):
-        """The claim with `fee` paid in the coins' asset, its witnesses set."""
+        """The claim with `fee` paid in the fee asset (the coins', or the fee
+        coin's), its witnesses set but for the fee coin's."""
         try:
             return self._build_for_coins(self.coins, fee, annex_pad, collected=self.collected)
         except BudgetExceeded:
@@ -561,12 +705,14 @@ class Claim:
         cb = bytes.fromhex(self.pool.tree["leaves"]["claim"]["control_block"])
         cmr = bytes.fromhex(self.pool.model_leaf_cmr())
         rows = ", ".join("(0x%s, %d)" % (sha256(s).hex(), n) for s, n, _ in self.pool.rows)
+        # The program reads every input's coin, in input order: the pool's, then the fee coin.
+        spent = list(coins) + ([self.fee_coin] if self.fee_coin is not None else [])
         req = {"source": self.pool.claim_source(),
                "witness": {"DENOM": {"value": str(self.pool.denom), "type": "u32"},
                            "WITHHOLD_CAP_BP": {"value": str(self.pool.cap_bp), "type": "u16"},
                            "WITHHELD": {"value": str(withheld), "type": "u64"},
                            "ROWS": {"value": "list![%s]" % rows, "type": "List<(u256, u32), 64>"}},
-               "tx": t.hex(), "utxos": [c.txout.serialize().hex() for c in coins],
+               "tx": t.hex(), "utxos": [c.txout.serialize().hex() for c in spent],
                "index": 0, "control_block": cb.hex(), "genesis": self.genesis, "prune": True}
         r = seqc_run(self.seqc, req)
         if not r.get("executed"):
@@ -590,20 +736,77 @@ class Claim:
         t.wit[0] = stack
         return cost, budget(stack), annex_pad
 
-    def make(self, rpc, rate=None, rounds=4):
+    def make(self, rpc, rate=None, rounds=4, signer=None):
         """Build with the fee the transaction's size needs at `rate` (atoms of
-        the asset per vbyte; the node's floor when None)."""
+        the fee asset per vbyte; the node's floor when None). With a fee coin,
+        `signer(tx, index)` gives the fee coin's witness (default: the node's
+        wallet), and each round measures the signed transaction, so the fee
+        covers the signature too."""
         if rate is None:
-            rate = fee_rate(rpc, self.asset)
+            rate = fee_rate(rpc, self.fee_asset)
+        rate = _to_fee_rate(rate)
+        _fee_ceiling(0, rate)
+        if self.fee_coin is not None:
+            if signer is None:
+                signer = wallet_signer(rpc)
+            if self.dust_limit is None:
+                exchange = fee_exchange_rate(rpc, self.fee_asset)
+                dust = rpc("getmempoolinfo").get("dustrelayfee")
+                relay_fee = DUST_RELAY_FEE if dust is None else atoms(dust)
+                self.dust_limit = dust_threshold(self.change_script, exchange, relay_fee)
         fee = 0
         for _ in range(rounds):
-            t = self.build(fee)
+            t = self._signed(fee, signer)
             vsize = rpc("decoderawtransaction", t.hex())["vsize"]
-            need = int((Decimal(vsize) * Decimal(rate)).to_integral_value(ROUND_CEILING))
-            if need <= fee:
+            need = _fee_ceiling(vsize, rate)
+            if self.fee >= need:
                 return t
             fee = need
-        return self.build(fee)
+            if self.fee_coin is not None:
+                # Only a signed claim without change can establish a shortfall.
+                if self.change == 0:
+                    self._check_fee_coin_value(need)
+                fee = min(need, self.fee_coin.txout.value)
+        raise Refused("fee sizing did not converge in %d rounds" % rounds)
+
+    def _signed(self, fee, signer):
+        """build(fee), with the fee coin's witness from `signer`."""
+        t = self.build(fee)
+        if self.fee_coin is not None:
+            wit = [bytes(x) for x in signer(t, self.fee_index)]
+            if not wit:
+                raise Refused("the fee coin %s was left unsigned" % self.fee_coin.outpoint())
+            t.wit[self.fee_index] = wit
+        return t
+
+
+def _parse_fee_rate(text):
+    try:
+        rate = Decimal(text)
+    except InvalidOperation as e:
+        raise argparse.ArgumentTypeError("invalid fee rate %r" % (text,)) from e
+    if not rate.is_finite() or rate <= 0:
+        raise argparse.ArgumentTypeError("the fee rate must be finite and positive")
+    return rate
+
+
+def _to_fee_rate(rate):
+    if isinstance(rate, Fraction):
+        if rate <= 0:
+            raise Refused("the fee rate must be finite and positive")
+        return rate
+    dec = Decimal(str(rate))
+    if not dec.is_finite() or dec <= 0:
+        raise Refused("the fee rate must be finite and positive")
+    exp = dec.as_tuple().exponent
+    if dec.adjusted() > 18 or (isinstance(exp, int) and exp < -36):
+        raise Refused("the fee rate %s is out of supported precision/range" % dec)
+    return Fraction(*dec.as_integer_ratio())
+
+
+def _fee_ceiling(vsize, rate):
+    frac = _to_fee_rate(rate)
+    return (vsize * frac.numerator + frac.denominator - 1) // frac.denominator
 
 
 def _model_leaf_cmr(self):
@@ -708,8 +911,17 @@ def verify(pool, tx, rpc, maturity):
         fcore = strip_annex(w)
         if len(fcore) != 2 or fcore[0] != fscript or fcore[1] != fcb:
             raise Refused("input %d's witness does not spend the follow leaf" % i)
-    return {"asset": display_asset(asset), "coins": len(mine), "collected": collected, "withheld": withheld,
-            "cap": pool.cap(collected), "payouts": [{"row": pool.rows[i][2], "amount": a} for i, a in enumerate(paid)]}
+    summary = {"asset": display_asset(asset), "coins": len(mine), "collected": collected, "withheld": withheld,
+               "cap": pool.cap(collected),
+               "payouts": [{"row": pool.rows[i][2], "amount": a} for i, a in enumerate(paid)]}
+    others = [i for i in range(len(coins)) if coins[i].txout.script != pool.script_pubkey]
+    if others:
+        # Coins the claimer brought (a fee coin): the covenant does not count
+        # them, and the chain checks their own scripts.
+        summary["other_inputs"] = [{"input": i, "coin": coins[i].outpoint(),
+                                    "asset": display_asset(coins[i].txout.asset) if coins[i].txout.asset else None,
+                                    "amount": coins[i].txout.value} for i in others]
+    return summary
 
 
 # ---------------------------------------------------------------------------
@@ -744,9 +956,12 @@ def main(argv=None):
     common(p)
     p.add_argument("--asset", help="the asset to claim (display hex); default: the one with the most mature value")
     p.add_argument("--coin", action="append", default=[], help="TXID:N, a coin to claim (repeatable); default: every mature coin of the asset")
-    p.add_argument("--fee-rate", type=Decimal, help="atoms of the asset per vbyte (default: the node's floor)")
+    p.add_argument("--fee-rate", type=_parse_fee_rate, help="atoms of the fee asset per vbyte (default: the node's floor)")
     p.add_argument("--keep", default="0", help="atoms the claimer keeps, within the cap; \"max\" keeps all the cap leaves beyond the fee")
-    p.add_argument("--claimer", help="the claimer's address, with --keep")
+    p.add_argument("--claimer", help="the claimer's address, with --keep (and for --fee-coin's change)")
+    p.add_argument("--fee-coin", help="TXID:N, an explicit coin of the wallet --cli names, in any asset the node "
+                                      "accepts for fees, to pay the fee from instead of the claimed coins; its "
+                                      "change goes to --claimer, or back to the coin's own script")
     p.add_argument("--seqc", help="the seqc binary (default: this repository's target/release/seqc)")
     p.add_argument("--dry-run", action="store_true", help="build and check, broadcast nothing")
     p = sub.add_parser("verify", help="check a claim transaction")
@@ -777,6 +992,19 @@ def main(argv=None):
             print(json.dumps(verify(pool, Tx.parse(a.tx), rpc, maturity), indent=1))
             return 0
         # claim
+        fee_coin = None
+        if a.fee_coin is not None:
+            try:
+                txid, n = a.fee_coin.split(":")
+                n = int(n)
+            except ValueError:
+                raise Refused("--fee-coin expects TXID:N")
+            fee_coin = fetch_coin(rpc, txid, n)
+            if fee_coin is None:
+                raise Refused("the fee coin %s is not an unspent coin" % a.fee_coin)
+            if not mature(fee_coin, maturity):
+                raise Refused("the fee coin %s is an immature coinbase coin: %d confirmations, and a claim in the "
+                              "next block needs %d" % (a.fee_coin, fee_coin.confirmations, maturity))
         if a.coin:
             coins = []
             for spec in a.coin:
@@ -802,17 +1030,20 @@ def main(argv=None):
             if not ready:
                 raise Refused("no mature coin to claim (%d coins at the address, maturity %d)" % (len(every), maturity))
             ready.sort(key=lambda c: (-c.txout.value, c.txid, c.vout))
-            coins = ready[:MAX_INPUTS[pool.template_name]]
+            coins = ready[:MAX_INPUTS[pool.template_name] - (1 if fee_coin is not None else 0)]
         claimer = bytes.fromhex(rpc("validateaddress", a.claimer)["scriptPubKey"]) if a.claimer else None
         keep = a.keep if a.keep == "max" else int(a.keep)
         claim = Claim(pool, coins, rpc("getblockhash", 0), keep, claimer, a.seqc,
-                      shrink_to_budget=not bool(a.coin))
+                      shrink_to_budget=not bool(a.coin), fee_coin=fee_coin)
         tx = claim.make(rpc, a.fee_rate)
         summary = verify(pool, tx, rpc, maturity)
         test = rpc("testmempoolaccept", [tx.hex()])[0]
         summary.update({"txid": tx.txid(), "vsize": rpc("decoderawtransaction", tx.hex())["vsize"],
-                        "fee": claim.withheld - claim.keep, "kept": claim.keep,
+                        "fee": claim.fee, "kept": claim.keep,
                         "accepted": bool(test.get("allowed")), "reject-reason": test.get("reject-reason")})
+        if fee_coin is not None:
+            summary.update({"fee_asset": display_asset(claim.fee_asset), "fee_coin": fee_coin.outpoint(),
+                            "change": claim.change})
         if claim.cost is not None:
             summary.update({"cost_wu": claim.cost, "budget_wu": claim.budget, "annex_pad": claim.annex_pad})
         if not test.get("allowed"):
