@@ -1,18 +1,18 @@
 """X5: the keyless staker fee drip covenant (`templates/seqdex_fee_drip`).
 
 `seqdex/fee-drip` version 1 holds protocol fee coins in any explicit asset at
-one deterministic Taproot script:
+one Taproot script per denominator (default 1,440):
 
-    P2TR(NUMS, TapLeaf_0xbe(CMR))
+    P2TR(NUMS, {TapLeaf_0xbe(CMR), H_TapData(DRIP_DENOM)})
 
 A spend aggregates 1..=16 coins at this script in one explicit asset, each at
 least 1 block old by its own BIP68 sequence (transaction version >= 2) with no
 annex, peg-in or issuance, summing to S >= 1 atoms:
 
   DRIP   2 outputs. Output 0 re-creates this script with V0 >= 1 atoms of the
-         asset, and output 1 pays 1..=ceil(S / 1,440) atoms as an explicit
+         asset, and output 1 pays 1..=ceil(S / DRIP_DENOM) atoms as an explicit
          Elements fee output (empty scriptPubKey), with V0 + V1 == S.
-  SWEEP  1 output, allowed only when 1 <= S <= 1,440 and every input's BIP68
+  SWEEP  1 output, allowed only when 1 <= S <= DRIP_DENOM and every input's BIP68
          block-distance lock is at least S blocks (at most 1 atom per block):
          output 0 pays all S atoms as an explicit Elements fee output.
 
@@ -57,8 +57,8 @@ RELAY_ANNEX = "Simplicity annex"
 NONFINAL_BLOCK, NONFINAL_MEMPOOL = "bad-txns-nonfinal", "non-BIP68-final"
 
 
-def ceil_div_1440(total):
-    return (total + 1439) // 1440
+def ceil_div(total, denom):
+    return -(-total // denom)
 
 
 class X5(SimBase, BitcoinTestFramework):
@@ -76,7 +76,7 @@ class X5(SimBase, BitcoinTestFramework):
                 idx,
                 self.leaf,
                 program_bytes,
-                b"",
+                self.denom.to_bytes(8, "big"),
                 annex if idx == 0 else None,
             )
         return tx
@@ -95,7 +95,7 @@ class X5(SimBase, BitcoinTestFramework):
         extra_outs=(),
     ):
         total = sum(c.amount for c in coins)
-        fee = ceil_div_1440(total) if fee is None else fee
+        fee = ceil_div(total, self.denom) if fee is None else fee
         rem = total - fee if rem is None else rem
         asset_out = self.X_OUT
         ins = [
@@ -197,7 +197,9 @@ class X5(SimBase, BitcoinTestFramework):
 
         self.sa, self.desc, self.vectors, self.sources = load_template("seqdex_fee_drip")
         text, body = self.sources["fee_drip"]
-        inst = self.sa.derive(self.desc, {}, {})
+        self.denom = 1440
+        values = {"DRIP_DENOM": vraw(str(self.denom), "u64")}
+        inst = self.sa.derive(self.desc, {"DRIP_DENOM": "%016x" % self.denom}, {})
         assert inst == {k: self.vectors["addresses"][0][k] for k in inst}
         addr = inst["address"]["elementsregtest"]
         info = node.getaddressinfo(addr)
@@ -271,9 +273,9 @@ class X5(SimBase, BitcoinTestFramework):
         # Mine the parent (block H). Now c_fresh has 1 confirmation at H+1, so
         # drip_same_block becomes our valid control.
         self.generate(node, 1)
-        r_check = self.sim_satisfy(self.leaf, self.drip_tx([c_fresh]), 0, {})
+        r_check = self.sim_satisfy(self.leaf, self.drip_tx([c_fresh]), 0, values)
         assert bytes.fromhex(r_check["program_hex"]) == self.drip_prog
-        assert r_check["witness_hex"] == ""
+        assert r_check["witness_hex"] == "%016x" % self.denom
 
         # Attempting to bypass BIP68 via sequence=0, sequence=0xffffffff,
         # disable-bit 0x80000001, time-flag 0x00400001, or version=1 is refused
@@ -382,7 +384,7 @@ class X5(SimBase, BitcoinTestFramework):
         # The 16th coin in another asset, paid back out so that the transaction
         # balances in both assets and the refusal is the program's.
         total15 = sum(c.amount for c in coins16[:15])
-        fee15 = ceil_div_1440(total15)
+        fee15 = ceil_div(total15, self.denom)
         self.reject(
             self.drip_tx(
                 coins16[:15] + [coin_y],
@@ -430,9 +432,9 @@ class X5(SimBase, BitcoinTestFramework):
         self.generate(node, 1)  # age = 1 confirmation
 
         sweep10 = self.sweep_tx([dust10])  # nSequence = 10
-        r_sweep = seqc(self.req(self.leaf, sweep10, 0, {}, True))
+        r_sweep = seqc(self.req(self.leaf, sweep10, 0, values, True))
         assert bytes.fromhex(r_sweep["program_hex"]) == self.sweep_prog
-        assert r_sweep["witness_hex"] == ""
+        assert r_sweep["witness_hex"] == "%016x" % self.denom
 
         # Age 1 block: refused by BIP68 in mempool and in generateblock.
         self.reject(sweep10, "sweep10_at_age_1", NONFINAL_BLOCK, mempool=NONFINAL_MEMPOOL)
@@ -487,9 +489,9 @@ class X5(SimBase, BitcoinTestFramework):
             self.reject(self.sweep_tx(pair, seqs=seqs), label, J, control=sweep_pair)
 
         for idx in range(2):
-            r_pair = seqc(self.req(self.leaf, sweep_pair, idx, {}, True))
+            r_pair = seqc(self.req(self.leaf, sweep_pair, idx, values, True))
             assert bytes.fromhex(r_pair["program_hex"]) == self.sweep_prog
-            assert r_pair["witness_hex"] == ""
+            assert r_pair["witness_hex"] == "%016x" % self.denom
         self.try_mempool(sweep_pair, "sweep_pair_at_age_100_mempool", "accepted")
         collected_pair = self.mine_collecting(sweep_pair, "sweep_pair_at_age_100_mined")
         assert collected_pair == 100, f"expected 100 atoms of X in coinbase, got {collected_pair}"
@@ -511,6 +513,26 @@ class X5(SimBase, BitcoinTestFramework):
         )
         collected_floor = self.mine_collecting(sweep_floor, "sweep_at_dust_floor_1440_mined")
         assert collected_floor == 1_440, f"expected 1440 atoms of X in coinbase, got {collected_floor}"
+
+        # Reuse both pruned programs with a different data leaf.
+        self.denom = 720
+        alt = self.sa.derive(self.desc, {"DRIP_DENOM": "%016x" % self.denom}, {})
+        assert alt["script_pubkey"] != inst["script_pubkey"]
+        self.spk = bytes.fromhex(alt["script_pubkey"])
+        self.leaf = TreeLeaf(text, self.leaf.cmr, bytes.fromhex(alt["leaves"]["fee_drip"]["control_block"]))
+        coin = pay(144_001, mine=True)
+        control = self.drip_tx([coin])
+        wrong = self.drip_tx([coin])
+        self.set_sim_wit(wrong, 0, self.leaf, self.drip_prog, (719).to_bytes(8, "big"))
+        self.reject(wrong, "denom720_wrong_witness", J, control=control)
+        self.reject(self.drip_tx([coin], fee=202), "denom720_over_by_one", J, control=control)
+        assert self.mine_collecting(control, "denom720_drip") == 201
+        dust, above = pay(720), pay(721)
+        self.generate(node, 721)
+        sweep = self.sweep_tx([dust], seqs=721)
+        self.reject(self.sweep_tx([above], seqs=721), "denom720_above_limit", J,
+                    control=sweep, other_coin=True)
+        assert self.mine_collecting(sweep, "denom720_sweep") == 720
 
 
 if __name__ == "__main__":

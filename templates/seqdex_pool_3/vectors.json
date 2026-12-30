@@ -2,57 +2,59 @@
   "addresses": [
     {
       "address": {
-        "elementsregtest": "ert1pd9new6ckvfz59krfvnz4v0a4am9t4my06vfpu30jrwdmn27l95msd4hsy2",
-        "sequentia-testnet": "tb1pd9new6ckvfz59krfvnz4v0a4am9t4my06vfpu30jrwdmn27l95ms3l4gc5"
+        "elementsregtest": "ert1p2eexh2u7uz8sp8522la526aeh6k62sj8gnej9v2u57w4ugurd2hqpgsy29",
+        "sequentia-testnet": "tb1p2eexh2u7uz8sp8522la526aeh6k62sj8gnej9v2u57w4ugurd2hqazjukm"
       },
       "leaves": {
         "pool": {
-          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac001feba90d1dd85a3b37b44ab30e63b2110fbf858db0ddadebbe7dae808227f11",
-          "hash": "aa5f7138a0bdc34127f009fde559b59d90d097c787d60200702d42420ac7051c"
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac023a82d6ef488a61c66032f632cbac983425f13763789b274f9939840b42af7bb",
+          "hash": "54ac2e6e99de6a975472cce45d808a7283b983e15b7d7343660bf676ccbd2b55"
         },
         "terms": {
-          "data": "268c290b934af9f7c8dcdf4e4c32174424683d1b4f8b12865cef9418735a2072a8039f25786021f8349b1aba3095719ed35ae4beeee1347bfbe712c41a4dd2b635d72f2d53db4fcd0000000005f5e1000b2a30ee874c52ea000000000000000100000000000f42400000000005f5e10000000000000f4240858d88114e930b7953a8cac9da32d16b0f53f47a9fc4124e0ef8265065bc871d",
-          "hash": "01feba90d1dd85a3b37b44ab30e63b2110fbf858db0ddadebbe7dae808227f11"
+          "data": "268c290b934af9f7c8dcdf4e4c32174424683d1b4f8b12865cef9418735a2072a8039f25786021f8349b1aba3095719ed35ae4beeee1347bfbe712c41a4dd2b635d72f2d53db4fcd0000000005f5e1000b2a30ee874c52ea000000000000000100000000000f42400000000005f5e10000000000000f4240858d88114e930b7953a8cac9da32d16b0f53f47a9fc4124e0ef8265065bc871d00000000000000059b23a404d91a40c8938349b6d02052118530a43b9f571de93e1b58f6757f56c9",
+          "hash": "23a82d6ef488a61c66032f632cbac983425f13763789b274f9939840b42af7bb"
         }
       },
-      "merkle_root": "19296815a7b77f79993abaa9a114b78a470624a25d45804cf69e43a810307b99",
-      "name": "pool 1: data leaf first, output key parity 0",
-      "output_key": "6967976b16624542d86964c5563fb5eecabaec8fd3121e45f21b9bb9abdf2d37",
-      "output_key_parity": 0,
+      "merkle_root": "7202c302c188c1d164eb1cb160bdee8bb70af135d3dcae31360388a98da352a2",
+      "name": "pool 1; data leaf first, output key parity 1",
+      "output_key": "56726bab9ee08f009e8a57fb456bb9beada5424744f322b15ca79d5e23836aae",
+      "output_key_parity": 1,
       "params": {
         "ASK_DEN": "0000000000000001",
         "ASK_NUM": "0b2a30ee874c52ea",
         "BASE": "268c290b934af9f7c8dcdf4e4c32174424683d1b4f8b12865cef9418735a2072",
         "BID_DEN": "0000000005f5e100",
         "BID_NUM": "35d72f2d53db4fcd",
+        "FEE_BPS": "0000000000000005",
+        "FEE_SCRIPT": "9b23a404d91a40c8938349b6d02052118530a43b9f571de93e1b58f6757f56c9",
         "MAKER_KEY": "858d88114e930b7953a8cac9da32d16b0f53f47a9fc4124e0ef8265065bc871d",
         "MIN_LOT": "00000000000f4240",
         "QUOTE": "a8039f25786021f8349b1aba3095719ed35ae4beeee1347bfbe712c41a4dd2b6",
         "RESERVE_BASE": "0000000005f5e100",
         "RESERVE_QUOTE": "00000000000f4240"
       },
-      "script_pubkey": "51206967976b16624542d86964c5563fb5eecabaec8fd3121e45f21b9bb9abdf2d37",
+      "script_pubkey": "512056726bab9ee08f009e8a57fb456bb9beada5424744f322b15ca79d5e23836aae",
       "slots": {},
-      "tweak": "045ddd1771d2db975adefab9d789b0af602fea26242e22fe8a2284b3ea4b1a92"
+      "tweak": "72e0e7b3a7673eb93ea4abcc4f463a7c1f196ad150ef2a93e9c76f28e4dbc59d"
     },
     {
       "address": {
-        "elementsregtest": "ert1pld2se2vukvzaj38au5mlazelsm5s265y8mfk8l8ygsreyhq8lqls9mef8z",
-        "sequentia-testnet": "tb1pld2se2vukvzaj38au5mlazelsm5s265y8mfk8l8ygsreyhq8lqlse3m3mu"
+        "elementsregtest": "ert1p2s4kj5gl48ymfxumwwg8grutufptpu06lfk5jvtx6asjcrjx6ldq8znkq6",
+        "sequentia-testnet": "tb1p2s4kj5gl48ymfxumwwg8grutufptpu06lfk5jvtx6asjcrjx6ldqmg3wuy"
       },
       "leaves": {
         "pool": {
-          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac03bf0e77a2f34bff1b7c657e8b42b7a57fcbd02aad9e7dbcf76f62bb7832e0aad",
-          "hash": "aa5f7138a0bdc34127f009fde559b59d90d097c787d60200702d42420ac7051c"
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0c5eae8dcfb9e557ad8e0dcfc220da243e92e0167b44c9fb6d927eadf6ae1d4d1",
+          "hash": "54ac2e6e99de6a975472cce45d808a7283b983e15b7d7343660bf676ccbd2b55"
         },
         "terms": {
-          "data": "f498a75e551bcb0e20129b842e37d20dc7011b387cf25b265e8499dc55b156051cc6ae06d175921f2826e4a3bc5a48c82ae5bf7795ea970cb00bf24b147abfc259d843e5e686078c00000000000000012b31be07362aa7000000000005f5e10000000000000000010000000005f5e1000000000005f5e1038139ed2573ec545b3f118f4c2a3e82b5957a6a52f52c0b50ec2f3d05a3e3acb3",
-          "hash": "3bf0e77a2f34bff1b7c657e8b42b7a57fcbd02aad9e7dbcf76f62bb7832e0aad"
+          "data": "f498a75e551bcb0e20129b842e37d20dc7011b387cf25b265e8499dc55b156051cc6ae06d175921f2826e4a3bc5a48c82ae5bf7795ea970cb00bf24b147abfc259d843e5e686078c00000000000000012b31be07362aa7000000000005f5e10000000000000000010000000005f5e1000000000005f5e1038139ed2573ec545b3f118f4c2a3e82b5957a6a52f52c0b50ec2f3d05a3e3acb300000000000000039b23a404d91a40c8938349b6d02052118530a43b9f571de93e1b58f6757f56c9",
+          "hash": "c5eae8dcfb9e557ad8e0dcfc220da243e92e0167b44c9fb6d927eadf6ae1d4d1"
         }
       },
-      "merkle_root": "1d14ef1e60b7c7539fd84a83477594d3ff4c8524dc420aa45ac8f35aaef59f7e",
-      "name": "pool 2: data leaf first, output key parity 1",
-      "output_key": "fb550ca99cb305d944fde537fe8b3f86e9056a843ed363fce44407925c07f83f",
+      "merkle_root": "7e9cdae37250b0b73fa62c6d93b819a15b6aedfebf70bddbe6ea9cf0b95c5f63",
+      "name": "pool 2; program leaf first, output key parity 1",
+      "output_key": "542b69511fa9c9b49b9b7390740f8be242b0f1fafa6d493166d7612c0e46d7da",
       "output_key_parity": 1,
       "params": {
         "ASK_DEN": "0000000005f5e100",
@@ -60,69 +62,73 @@
         "BASE": "f498a75e551bcb0e20129b842e37d20dc7011b387cf25b265e8499dc55b15605",
         "BID_DEN": "0000000000000001",
         "BID_NUM": "59d843e5e686078c",
+        "FEE_BPS": "0000000000000003",
+        "FEE_SCRIPT": "9b23a404d91a40c8938349b6d02052118530a43b9f571de93e1b58f6757f56c9",
         "MAKER_KEY": "8139ed2573ec545b3f118f4c2a3e82b5957a6a52f52c0b50ec2f3d05a3e3acb3",
         "MIN_LOT": "0000000000000001",
         "QUOTE": "1cc6ae06d175921f2826e4a3bc5a48c82ae5bf7795ea970cb00bf24b147abfc2",
         "RESERVE_BASE": "0000000005f5e100",
         "RESERVE_QUOTE": "0000000005f5e103"
       },
-      "script_pubkey": "5120fb550ca99cb305d944fde537fe8b3f86e9056a843ed363fce44407925c07f83f",
+      "script_pubkey": "5120542b69511fa9c9b49b9b7390740f8be242b0f1fafa6d493166d7612c0e46d7da",
       "slots": {},
-      "tweak": "61ac4dc3cd0ae4876401310a328206947cb0d2509aad365aa4f406e10fdf7953"
+      "tweak": "02e3a9d0cdb26b5825e3874c291b441d94afb13ddc156c8689b5d00543fec934"
     },
     {
       "address": {
-        "elementsregtest": "ert1pfw9cfh4k6fkdxg9hew64uuz9ha5d2wgktstdkzwmca6h0pqck5gqswdwpt",
-        "sequentia-testnet": "tb1pfw9cfh4k6fkdxg9hew64uuz9ha5d2wgktstdkzwmca6h0pqck5gqvy0ka4"
+        "elementsregtest": "ert1pq387pxn9cuxv35dparu5mahr3tmkun5jl3zqmam34d7wp44f6j2s4q7l7z",
+        "sequentia-testnet": "tb1pq387pxn9cuxv35dparu5mahr3tmkun5jl3zqmam34d7wp44f6j2sf2u8zu"
       },
       "leaves": {
         "pool": {
-          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0f98e42b7da93b32410a491df59d656476c89906beaf6bcac71b519e2404da0b0",
-          "hash": "aa5f7138a0bdc34127f009fde559b59d90d097c787d60200702d42420ac7051c"
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0c9a41738cae8eacc2ddf0e6d720482d1a3e0ded38ae114df8b8ec2aa545b4cb0",
+          "hash": "54ac2e6e99de6a975472cce45d808a7283b983e15b7d7343660bf676ccbd2b55"
         },
         "terms": {
-          "data": "4bd448d0e669fd521e8abca32876e9a4ed30c1037836b8810ec2c70c2d3eb2654cdce5b053e0fa65bf52f6177449bf778bc6b550c74cc0827c51d39e74ca527e691dcf343eff111d00000000000000021d9e7fc9fe5d4776000000000000000300000000000f424000000000000f424000000000000f424b64eafcc91aa21dad95add076e1d781d437d5156f075adbd73496071a3a18ca1e",
-          "hash": "f98e42b7da93b32410a491df59d656476c89906beaf6bcac71b519e2404da0b0"
+          "data": "4bd448d0e669fd521e8abca32876e9a4ed30c1037836b8810ec2c70c2d3eb2654cdce5b053e0fa65bf52f6177449bf778bc6b550c74cc0827c51d39e74ca527e691dcf343eff111d00000000000000021d9e7fc9fe5d4776000000000000000300000000000f424100000000000f424000000000000f424b64eafcc91aa21dad95add076e1d781d437d5156f075adbd73496071a3a18ca1e00000000000000089b23a404d91a40c8938349b6d02052118530a43b9f571de93e1b58f6757f56c9",
+          "hash": "c9a41738cae8eacc2ddf0e6d720482d1a3e0ded38ae114df8b8ec2aa545b4cb0"
         }
       },
-      "merkle_root": "2c5118290906dbfaa5212a4da9640e3f06ef3abe5ab9cffd5c4a76feb37469b2",
-      "name": "pool 3: program leaf first, output key parity 1",
-      "output_key": "4b8b84deb6d26cd320b7cbb55e7045bf68d539165c16db09dbc775778418b510",
-      "output_key_parity": 1,
+      "merkle_root": "f167f75e58b69dcac9f1ea9836a623afd18172fd3df221c9697af384778c51c4",
+      "name": "pool 3; program leaf first, output key parity 0",
+      "output_key": "044fe09a65c70cc8d1a1e8f94df6e38af76e4e92fc440df771ab7ce0d6a9d495",
+      "output_key_parity": 0,
       "params": {
         "ASK_DEN": "0000000000000003",
         "ASK_NUM": "1d9e7fc9fe5d4776",
         "BASE": "4bd448d0e669fd521e8abca32876e9a4ed30c1037836b8810ec2c70c2d3eb265",
         "BID_DEN": "0000000000000002",
         "BID_NUM": "691dcf343eff111d",
+        "FEE_BPS": "0000000000000008",
+        "FEE_SCRIPT": "9b23a404d91a40c8938349b6d02052118530a43b9f571de93e1b58f6757f56c9",
         "MAKER_KEY": "64eafcc91aa21dad95add076e1d781d437d5156f075adbd73496071a3a18ca1e",
-        "MIN_LOT": "00000000000f4240",
+        "MIN_LOT": "00000000000f4241",
         "QUOTE": "4cdce5b053e0fa65bf52f6177449bf778bc6b550c74cc0827c51d39e74ca527e",
         "RESERVE_BASE": "00000000000f4240",
         "RESERVE_QUOTE": "00000000000f424b"
       },
-      "script_pubkey": "51204b8b84deb6d26cd320b7cbb55e7045bf68d539165c16db09dbc775778418b510",
+      "script_pubkey": "5120044fe09a65c70cc8d1a1e8f94df6e38af76e4e92fc440df771ab7ce0d6a9d495",
       "slots": {},
-      "tweak": "d210810c1deaa0057bcd0257689486cc120bbcc035b79cd49d1f4ac232853554"
+      "tweak": "61f42edb4579a33e0d3100887cd02bfc1903fe6ac849126f9fb0865cffb2223a"
     },
     {
       "address": {
-        "elementsregtest": "ert1pnvkv2fvw4ycx09qkqsdzz9clkekmgns2xrm9yhplk43glvr9y7kqg9uqm3",
-        "sequentia-testnet": "tb1pnvkv2fvw4ycx09qkqsdzz9clkekmgns2xrm9yhplk43glvr9y7kq507c80"
+        "elementsregtest": "ert1p3wahly4g8jgvtaxqy2asxk0mcfxcqtfejhau3yq64czncmlhrcvq0tdlsc",
+        "sequentia-testnet": "tb1p3wahly4g8jgvtaxqy2asxk0mcfxcqtfejhau3yq64czncmlhrcvqnp08vx"
       },
       "leaves": {
         "pool": {
-          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0bc678c851745a4865fd97fbefac42cb5114255da8e57d65326094f9c789ab733",
-          "hash": "aa5f7138a0bdc34127f009fde559b59d90d097c787d60200702d42420ac7051c"
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac037273bc5628ba0f786c86bc5229963931cd496184ddc11b64f3f839f0b99b695",
+          "hash": "54ac2e6e99de6a975472cce45d808a7283b983e15b7d7343660bf676ccbd2b55"
         },
         "terms": {
-          "data": "dcb1d30e75d8081b84ed16963f05a7038d503e4854b9928ec06da360e7715d1bf6a8940522ceaef2205f84bd11a1d8886684d94a5ed8500fcbc91f1919d40ae17f94742f63035809000000000000006433b2cbd3471718d3000000000000006400000000000f4240000000000000000100000000000000068c85928e68bf3a69793c5974f253aa4163b7d1cbd26b2074557a453e23468efd",
-          "hash": "bc678c851745a4865fd97fbefac42cb5114255da8e57d65326094f9c789ab733"
+          "data": "dcb1d30e75d8081b84ed16963f05a7038d503e4854b9928ec06da360e7715d1bf6a8940522ceaef2205f84bd11a1d8886684d94a5ed8500fcbc91f1919d40ae17f94742f63035809000000000000006433b2cbd3471718d3000000000000006400000000000f4254000000000000000100000000000000068c85928e68bf3a69793c5974f253aa4163b7d1cbd26b2074557a453e23468efd00000000000000059b23a404d91a40c8938349b6d02052118530a43b9f571de93e1b58f6757f56c9",
+          "hash": "37273bc5628ba0f786c86bc5229963931cd496184ddc11b64f3f839f0b99b695"
         }
       },
-      "merkle_root": "cce6f729811f4e809e7cd58209237559a323ca84903c5b7f57c968913e6ee5c7",
-      "name": "pool 4: program leaf first, output key parity 0",
-      "output_key": "9b2cc5258ea930679416041a21171fb66db44e0a30f6525c3fb5628fb06527ac",
+      "merkle_root": "7b5612eb8b1c1b221d0447ae91d95da902d4d8a6e0d89f6d7834095cda2faf5a",
+      "name": "pool 4; data leaf first, output key parity 0",
+      "output_key": "8bbb7f92a83c90c5f4c022bb0359fbc24d802d3995fbc8901aae053c6ff71e18",
       "output_key_parity": 0,
       "params": {
         "ASK_DEN": "0000000000000064",
@@ -130,17 +136,19 @@
         "BASE": "dcb1d30e75d8081b84ed16963f05a7038d503e4854b9928ec06da360e7715d1b",
         "BID_DEN": "0000000000000064",
         "BID_NUM": "7f94742f63035809",
+        "FEE_BPS": "0000000000000005",
+        "FEE_SCRIPT": "9b23a404d91a40c8938349b6d02052118530a43b9f571de93e1b58f6757f56c9",
         "MAKER_KEY": "8c85928e68bf3a69793c5974f253aa4163b7d1cbd26b2074557a453e23468efd",
-        "MIN_LOT": "00000000000f4240",
+        "MIN_LOT": "00000000000f4254",
         "QUOTE": "f6a8940522ceaef2205f84bd11a1d8886684d94a5ed8500fcbc91f1919d40ae1",
         "RESERVE_BASE": "0000000000000001",
         "RESERVE_QUOTE": "0000000000000006"
       },
-      "script_pubkey": "51209b2cc5258ea930679416041a21171fb66db44e0a30f6525c3fb5628fb06527ac",
+      "script_pubkey": "51208bbb7f92a83c90c5f4c022bb0359fbc24d802d3995fbc8901aae053c6ff71e18",
       "slots": {},
-      "tweak": "39b9e346d280aefa9cd2e9c113953676344c18835bf25e29bdd4652b5df438eb"
+      "tweak": "6835177dfd238e0ffb9f6b65bea0b6eebc81b36f9bd110742ab2faea2ff004f3"
     }
   ],
-  "template_hash": "010f91d4d05c10a1ee9d71b136b91f794b743291ecb1f61bf0db25f919ecc6ec",
+  "template_hash": "cc8fb0cdf5cee41e10886c99d20bd2c3c021bd65b148ac885cf8a2c4de97c779",
   "vectors": 2
 }

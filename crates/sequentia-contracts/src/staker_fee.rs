@@ -1,7 +1,7 @@
 //! The protocol staker fee of the SeqDEX fills: `seqdex/order` version 4,
 //! `seqdex/pool` version 3 and `seqdex/round-order` version 2.
 //!
-//! A fill's gross payment is `ceil(amount * num / den)`. Of it,
+//! A fill's gross payment is `ceil(amount * num / den)`. By default,
 //! `floor(gross * 5 / 10,000)` goes to the keyless `seqdex/fee-drip` version 1
 //! covenant ([`crate::fee_drip`]) and the rest to the maker, both in the payment
 //! asset. Covenant input `k` owns outputs `4k` to `4k+3`:
@@ -13,9 +13,10 @@
 //! | `4k+2` | the remainder at the same script; for a pool, its coin of the asset it pays out |
 //! | `4k+3` | the fee, when it is at least one atom; otherwise never read |
 //!
-//! A gross under [`FEE_DIVISOR`] atoms owes no fee and makes no fee output. The
+//! At the default rate a gross under [`FEE_DIVISOR`] atoms owes no fee and makes no fee output. The
 //! programs take one split for each gross and no other, so a caller builds the
-//! amounts with [`required`] and [`split`].
+//! amounts with [`required`] and [`split`]. For custom terms use [`set_fee_terms`]
+//! and [`split_at`], paying the script returned by [`set_fee_terms`].
 //!
 //! # Cross-layout `MAKER` rule
 //!
@@ -39,14 +40,14 @@ use crate::elements::hashes::{sha256, Hash};
 use crate::elements::{AssetId, TxOut};
 use crate::fee_drip;
 
-/// The fee, in basis points of the gross payment.
+/// The default fee, in basis points of the gross payment.
 pub const FEE_BPS: u64 = 5;
 
 /// Basis points in a whole.
 pub const BPS_DENOMINATOR: u64 = 10_000;
 
-/// `floor(gross * 5 / 10,000)` is `floor(gross / 2,000)`: what the programs
-/// divide by, and the least gross that owes a fee.
+/// `floor(gross * 5 / 10,000)` is `floor(gross / 2,000)`: the default
+/// threshold for owing a fee.
 pub const FEE_DIVISOR: u64 = BPS_DENOMINATOR / FEE_BPS;
 
 /// Outputs a covenant input owns.
@@ -70,7 +71,7 @@ impl Split {
         self.fee > 0
     }
 
-    /// The fee output for `asset`, or `None` when no fee is due.
+    /// The default collector output for `asset`, or `None` when no fee is due.
     #[must_use]
     pub fn fee_output(self, asset: AssetId) -> Option<TxOut> {
         self.has_fee().then(|| fee_drip::utxo(asset, self.fee))
@@ -123,8 +124,48 @@ pub fn required(amount: u64, num: u64, den: u64) -> Result<u64, String> {
 /// Divides a gross payment between the maker and the stakers.
 #[must_use]
 pub const fn split(gross: u64) -> Split {
-    let fee = gross / FEE_DIVISOR;
+    split_validated(gross, FEE_BPS)
+}
+
+const fn split_validated(gross: u64, bps: u64) -> Split {
+    // A validated rate is less than one whole, so fee <= gross.
+    let fee = ((gross as u128 * bps as u128) / BPS_DENOMINATOR as u128) as u64;
     Split { gross, maker: gross - fee, fee }
+}
+
+fn validate_bps(bps: u64) -> Result<(), String> {
+    if bps >= BPS_DENOMINATOR {
+        return Err("FEE_BPS must be below 10000".into());
+    }
+    Ok(())
+}
+
+/// Set both fee terms on a descriptor parameter map and return the collector
+/// script for the payment output.
+///
+/// # Errors
+/// Rejects invalid fee rates or drip denominators.
+pub fn set_fee_terms(
+    params: &mut BTreeMap<String, String>,
+    bps: u64,
+    denom: u64,
+) -> Result<crate::elements::Script, String> {
+    validate_bps(bps)?;
+    let collector = fee_drip::derive_output_for(denom)?;
+    let bytes = descriptor::unhex_exact(&collector.script_pubkey, 34)?;
+    let hash = sha256::Hash::hash(&bytes).to_byte_array();
+    params.insert("FEE_BPS".into(), crate::hex(&bps.to_be_bytes()));
+    params.insert("FEE_SCRIPT".into(), crate::hex(&hash));
+    Ok(crate::elements::Script::from(bytes))
+}
+
+/// Split a payment at the committed basis point rate.
+///
+/// # Errors
+/// Returns an error for rates of 10,000 basis points or more.
+pub fn split_at(gross: u64, bps: u64) -> Result<Split, String> {
+    validate_bps(bps)?;
+    Ok(split_validated(gross, bps))
 }
 
 /// Whether `(template_name, version)` is a legacy 2-output SeqDEX covenant
@@ -260,6 +301,11 @@ impl OrderParams {
     #[must_use]
     pub fn to_param_map(&self) -> BTreeMap<String, String> {
         BTreeMap::from([
+            ("FEE_BPS".into(), crate::hex(&FEE_BPS.to_be_bytes())),
+            (
+                "FEE_SCRIPT".into(),
+                crate::hex(&fee_drip::script_pubkey_hash()),
+            ),
             ("ASSET_A".into(), crate::hex(&self.asset_a)),
             ("ASSET_B".into(), crate::hex(&self.asset_b)),
             ("RATE_NUM".into(), crate::hex(&self.rate_num.to_be_bytes())),
@@ -314,6 +360,11 @@ impl PoolParams {
     #[must_use]
     pub fn to_param_map(&self) -> BTreeMap<String, String> {
         BTreeMap::from([
+            ("FEE_BPS".into(), crate::hex(&FEE_BPS.to_be_bytes())),
+            (
+                "FEE_SCRIPT".into(),
+                crate::hex(&fee_drip::script_pubkey_hash()),
+            ),
             ("BASE".into(), crate::hex(&self.base)),
             ("QUOTE".into(), crate::hex(&self.quote)),
             ("BID_NUM".into(), crate::hex(&self.bid_num.to_be_bytes())),
@@ -390,6 +441,11 @@ impl RoundOrderParams {
     #[must_use]
     pub fn to_param_map(&self) -> BTreeMap<String, String> {
         BTreeMap::from([
+            ("FEE_BPS".into(), crate::hex(&FEE_BPS.to_be_bytes())),
+            (
+                "FEE_SCRIPT".into(),
+                crate::hex(&fee_drip::script_pubkey_hash()),
+            ),
             ("ASSET_A".into(), crate::hex(&self.asset_a)),
             ("ASSET_B".into(), crate::hex(&self.asset_b)),
             ("LIMIT_NUM".into(), crate::hex(&self.limit_num.to_be_bytes())),
@@ -455,12 +511,14 @@ impl Template {
 
     /// Derives an instance's Taproot output after enforcing template safety
     /// guards:
-    /// - `Template::Pool` refuses `BASE == QUOTE`;
+    /// - All templates require `FEE_BPS < 10_000`.
+    /// - `Template::Pool` refuses `BASE == QUOTE`.
     /// - `Template::Order` and `Template::RoundOrder` validate `MAKER` with
     ///   [`validate_maker_script_hash`] against `known_covenant_spks`.
     ///
     /// # Errors
-    /// When descriptor derivation fails, `BASE == QUOTE` on a pool, or `MAKER`
+    /// When descriptor derivation fails, the fee rate is out of range,
+    /// `BASE == QUOTE` on a pool, or `MAKER`
     /// matches a forbidden script on an order or round order.
     pub fn derive<S: AsRef<[u8]>>(
         self,
@@ -469,6 +527,8 @@ impl Template {
     ) -> Result<TreeDerived, String> {
         let d = self.descriptor()?;
         let derived = d.model()?.derive(params, &BTreeMap::new())?;
+        let bps = u64::from_str_radix(&params["FEE_BPS"], 16).map_err(|e| e.to_string())?;
+        validate_bps(bps)?;
         match self {
             Self::Pool => {
                 let base = descriptor::unhex_exact(&params["BASE"], 32)?;
@@ -480,6 +540,9 @@ impl Template {
             Self::Order | Self::RoundOrder => {
                 let maker_bytes = descriptor::unhex_exact(&params["MAKER"], 32)?;
                 let maker_hash: [u8; 32] = maker_bytes.try_into().expect("32 bytes");
+                if params["MAKER"] == params["FEE_SCRIPT"] {
+                    return Err("MAKER cannot be the fee destination".into());
+                }
                 validate_maker_script_hash(maker_hash, known_covenant_spks)?;
             }
         }
@@ -546,12 +609,20 @@ mod tests {
     }
 
     #[test]
-    fn the_helper_pins_the_fee_covenants_script() {
-        let helper = include_str!("../../../helpers/staker_fee.simf");
-        assert!(helper.contains(&format!("0x{}", crate::hex(&fee_drip::script_pubkey_hash()))));
-        assert!(helper.contains(fee_drip::SCRIPT_PUBKEY_HEX));
-        let derived = fee_drip::derive_output().unwrap();
-        assert_eq!(derived.script_pubkey, fee_drip::SCRIPT_PUBKEY_HEX);
+    fn default_fee_destination_matches_the_collector() {
+        let mut params = BTreeMap::new();
+        let script = set_fee_terms(&mut params, FEE_BPS, fee_drip::DRIP_DIVISOR).unwrap();
+        assert_eq!(script, fee_drip::script_pubkey());
+        assert_eq!(
+            params["FEE_SCRIPT"],
+            crate::hex(&fee_drip::script_pubkey_hash())
+        );
+        assert_eq!(params["FEE_BPS"], "0000000000000005");
+        assert!(set_fee_terms(&mut params, 10_000, 720).is_err());
+        assert!(set_fee_terms(&mut params, 3, 0).is_err());
+        let alt = set_fee_terms(&mut params, 3, 720).unwrap();
+        assert_ne!(alt, script);
+        assert_eq!(params["FEE_BPS"], "0000000000000003");
     }
 
     #[test]

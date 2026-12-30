@@ -8,34 +8,57 @@
     },
     "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
     "name": "seqdex/fee-drip",
-    "params": [],
+    "params": [
+      {
+        "label": "Drip denominator and sweep ceiling in atoms (1 to 65535, default 1440)",
+        "name": "DRIP_DENOM",
+        "role": "number",
+        "type": "u64"
+      }
+    ],
     "paths": [
       {
-        "effect": "Aggregates 1 to 16 coins of one explicit asset at this script, each at least 1 block old with no annex, peg-in or issuance, summing to S >= 1 atoms. In a 2-output drip, output 1 pays 1..=ceil(S / 1440) atoms as an explicit Elements fee output and output 0 re-creates this script with the remaining S - V1 >= 1 atoms. When S <= 1440 and every spent input has waited at least S blocks, a 1-output sweep may instead pay all S atoms to output 0 as an explicit Elements fee output.",
+        "effect": "Aggregates 1 to 16 coins of one explicit asset at this script, each at least 1 block old with no annex, peg-in or issuance, summing to S >= 1 atoms. In a 2-output drip, output 1 pays 1..=ceil(S / DRIP_DENOM) atoms as an explicit Elements fee output and output 0 re-creates this script with the remaining S - V1 >= 1 atoms. When S <= DRIP_DENOM and every spent input has waited at least S blocks, a 1-output sweep may instead pay all S atoms to output 0 as an explicit Elements fee output.",
         "leaf": "fee_drip",
         "name": "drip",
         "who": "anyone"
       }
     ],
     "slots": [],
-    "summary": "Keyless staker fee drip reserve: one deterministic Taproot script for every explicit asset, releasing at most ceil(S / 1440) per block to explicit Elements fee outputs and sweeping residual dust at or below 1,440 atoms.",
+    "summary": "Keyless staker fee drip reserve: one deterministic Taproot script for every explicit asset, releasing at most ceil(S / DRIP_DENOM) per block to explicit Elements fee outputs and sweeping residual dust at or below DRIP_DENOM atoms.",
     "tree": {
-      "leaf": "fee_drip",
-      "simplicity": {
-        "cmr": "2bf03ecf941c34189d816e8f1b3869834e7b0b8bd2bfc401854809efb7c49c45",
-        "compiler": {
-          "name": "simplicityhl",
-          "version": "0.7.2"
+      "branch": [
+        {
+          "leaf": "fee_drip",
+          "simplicity": {
+            "cmr": "1a176032f6cc58f8f1f99e6ff39f817d5b02599588c02fd9fb9520d2c20f5010",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 3218,
+            "source": "seqdex_fee_drip.simf",
+            "source_sha256": "2154613882972ece18bf72618a8febf3801f5c3f547d7e40b2adbebeff05ca2a",
+            "witness": [
+              {
+                "name": "DRIP_DENOM",
+                "source": "param:DRIP_DENOM",
+                "type": "u64"
+              }
+            ]
+          }
         },
-        "max_cost_wu": 3186,
-        "source": "seqdex_fee_drip.simf",
-        "source_sha256": "693a2f872315b6a8c2de000ba2f97527e9c4080e7e46f1afd5a4d612694bc82e",
-        "witness": []
-      }
+        {
+          "data": [
+            "DRIP_DENOM"
+          ],
+          "leaf": "terms"
+        }
+      ]
     },
     "version": 1
   },
-  "template_hash": "612b7108bf638aa558ab895f430297c85d782be8b33dc09eeee1167b7cf2c7c4",
+  "template_hash": "59f3d06fddc6e9cb28d5b276ec0e5f0dd8da073e1c2d2c8e84246badf49e2340",
   "chains": [
     {
       "name": "sequentia-testnet",

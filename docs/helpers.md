@@ -276,11 +276,11 @@ and a shared program can only be pruned from a run the rule lets succeed.
 | Function | Does |
 |---|---|
 | `staker_fee_slots(k) -> (credit, rest, fee)` | The outputs `4k+1`, `4k+2` and `4k+3` of input `k` |
-| `staker_fee_gross(credited, asset, at, has_fee) -> u64` | The gross payment of which `credited` is the maker's part. With `has_fee`, output `at` pays the fee covenant at least one atom of `asset`, explicitly and with no nonce; the fee is exactly `floor(gross / 2,000)` either way |
+| `staker_fee_gross(credited, asset, at, has_fee, (bps, destination)) -> u64` | The gross payment of which `credited` is the maker's part. With `has_fee`, output `at` pays the fee covenant at least one atom of `asset`, explicitly and with no nonce; the fee is exactly `floor(gross * bps / 10,000)` either way |
 | `staker_fee_exact(gross, amount, num, den)` | `gross` is exactly `ceil(amount * num / den)`, on 128-bit products |
 | `staker_fee_sub_128(b, a) -> u128` | `b - a`, refusing a result below zero |
 
-It includes `output_reader`. The fee covenant's script hash is a constant here,
-which a unit test holds to `sequentia_contracts::fee_drip`. It is proven by
+It includes `output_reader`. The templates commit the rate and destination script hash
+in their terms. The helper checks the split at 128 bits. It is tested by
 harness test `x6`, in the three templates that include it
-([`seqdex-staker-fee.md`](seqdex-staker-fee.md)). Changing it changes their roots.
+([`seqdex-staker-fee.md`](seqdex-staker-fee.md)). Changing the fee terms preserves their program roots.

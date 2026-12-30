@@ -1,10 +1,10 @@
 //! The keyless staker fee drip covenant, `seqdex/fee-drip` version 1
 //! (`templates/seqdex_fee_drip`).
 //!
-//! Every explicit asset shares one deterministic Taproot script:
+//! All assets share one script per denominator D (default 1,440):
 //!
 //! ```text
-//! P2TR(NUMS, TapLeaf_0xbe(CMR))
+//! P2TR(NUMS, {TapLeaf_0xbe(CMR), H_TapData(DRIP_DENOM)})
 //! ```
 //!
 //! A spend collects `1..=16` inputs at this script in one explicit asset, each
@@ -15,15 +15,15 @@
 //! - **Normal drip (`2` outputs, `min_seq >= 1`):** output `0` re-creates this
 //!   script with `V0 >= 1` atoms of the asset (explicit, null nonce), and
 //!   output `1` is an explicit Elements fee output (`scriptPubKey` empty, null
-//!   nonce) of the asset holding `V1` atoms with `1 <= V1 <= ceil(S / 1,440)`
+//!   nonce) of the asset holding `V1` atoms with `1 <= V1 <= ceil(S / D)`
 //!   and `V0 + V1 == S`.
-//! - **Dust sweep (`1` output, allowed only when `1 <= S <= 1,440` and
+//! - **Dust sweep (`1` output, allowed only when `1 <= S <= D` and
 //!   `S <= min_seq`):** output `0` is an explicit Elements fee output of the
 //!   asset holding all `S` atoms, once every spent input has aged at least `S`
 //!   blocks (at most `1` atom per block), sweeping a residual pot cleanly to
 //!   zero outputs at rest.
 //!
-//! Neither path takes a witness value, and each path prunes to one constant
+//! Both paths repeat DRIP_DENOM in the witness. Each path prunes to one constant
 //! Simplicity program (`templates/seqdex_fee_drip/fills.json`), so callers can
 //! derive the collector script, build multi-input drip or sweep transactions,
 //! attach witnesses and verify spends without invoking the compiler at run
@@ -50,14 +50,14 @@ pub const TEMPLATE_NAME: &str = "seqdex/fee-drip";
 /// The template's catalog version.
 pub const TEMPLATE_VERSION: u64 = 1;
 
-/// Per-block drip divisor: at most `ceil(S / 1,440)` atoms release per block
+/// Default per-block drip divisor: at most `ceil(S / D)` atoms release per block
 /// (~1-day characteristic decay at 1-minute blocks).
 pub const DRIP_DIVISOR: u64 = 1440;
 
-/// Residual balance ceiling at or below which `ceil(S / 1,440) == 1` and, once
+/// Default residual balance ceiling at or below which `ceil(S / D) == 1` and, once
 /// every input has aged at least `S` blocks, a 1-output spend may sweep all `S`
 /// atoms directly to an explicit Elements fee output.
-pub const DUST_FLOOR: u64 = 1440;
+pub const DUST_FLOOR: u64 = DRIP_DIVISOR;
 
 /// Maximum number of `StakerFeeDrip` inputs aggregated in one spend.
 pub const MAX_INPUTS: usize = 16;
@@ -68,34 +68,33 @@ pub const MIN_SEQUENCE_BLOCKS: u16 = 1;
 
 /// SHA-256 of the canonical `seqdex/fee-drip` v1 template JSON, lowercase hex.
 pub const TEMPLATE_HASH_HEX: &str =
-    "612b7108bf638aa558ab895f430297c85d782be8b33dc09eeee1167b7cf2c7c4";
+    "59f3d06fddc6e9cb28d5b276ec0e5f0dd8da073e1c2d2c8e84246badf49e2340";
 
 /// Commitment Merkle root of `seqdex_fee_drip.simf` under the pinned compiler.
-pub const CMR_HEX: &str = "2bf03ecf941c34189d816e8f1b3869834e7b0b8bd2bfc401854809efb7c49c45";
+pub const CMR_HEX: &str = "1a176032f6cc58f8f1f99e6ff39f817d5b02599588c02fd9fb9520d2c20f5010";
 
 /// BIP341 NUMS internal key (no known discrete logarithm, zero key-path spend).
 pub const INTERNAL_KEY_HEX: &str = descriptor::NUMS_KEY;
 
-/// Taproot leaf hash and Merkle root of the single-leaf `0xbe` tree.
+/// Merkle root for the default denominator.
 pub const MERKLE_ROOT_HEX: &str =
-    "9f88f4537e3846d804f551fbc3eaa430389700c46084d4f7bc98db062b4bdd55";
+    "e6964ea1599be91e364ccaf051ac14e8d0516ceb2c5301a0257abb625eeafdd6";
 
 /// Tweaked x-only Taproot output key, lowercase hex.
-pub const OUTPUT_KEY_HEX: &str =
-    "9d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659";
+pub const OUTPUT_KEY_HEX: &str = "583c3a46f329e53f91c25e80802b3c5a6a6754599c24e52ba1c989039c9c8c4c";
 
-/// Y-parity of the tweaked Taproot output key (`0` = even).
-pub const OUTPUT_KEY_PARITY: u8 = 0;
+/// Y-parity of the tweaked Taproot output key (`1` = odd).
+pub const OUTPUT_KEY_PARITY: u8 = 1;
 
 /// Canonical 34-byte `OP_1 <output_key>` `ScriptPubKey`, identical for all
 /// assets, lowercase hex.
 pub const SCRIPT_PUBKEY_HEX: &str =
-    "51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659";
+    "5120583c3a46f329e53f91c25e80802b3c5a6a6754599c24e52ba1c989039c9c8c4c";
 
-/// Canonical 33-byte Taproot control block `(0xbe | parity) || NUMS`, lowercase
+/// Canonical 65-byte Taproot control block `(0xbe | parity) || NUMS || terms`, lowercase
 /// hex.
 pub const CONTROL_BLOCK_HEX: &str =
-    "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+    "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0ecfec3a4024910953b0874c99dad2061a30b1dd1cf5393ad92815dd4ec989668";
 
 const DESCRIPTOR_JSON: &str = include_str!("../../../templates/seqdex_fee_drip/descriptor.json");
 const FILLS_JSON: &str = include_str!("../../../templates/seqdex_fee_drip/fills.json");
@@ -114,7 +113,7 @@ pub enum DripPlan {
     /// Two-output normal drip: `remainder` back to `StakerFeeDrip` at output 0,
     /// `fee` to an explicit Elements fee output at output 1 (`nSequence >= 1`).
     Drip { remainder: u64, fee: u64 },
-    /// One-output dust sweep (`1 <= fee <= DUST_FLOOR`, `nSequence >= fee`):
+    /// One-output dust sweep (`1 <= fee <= denominator`, `nSequence >= fee`):
     /// all `fee == total` atoms to an explicit Elements fee output at output 0.
     Sweep { fee: u64 },
 }
@@ -145,19 +144,17 @@ impl DripPlan {
 
     /// Minimum BIP68 relative height lock (in blocks) required on every spent
     /// input for this plan: `1` block for a normal 2-output `Drip`, or `fee`
-    /// blocks (`1..=1,440`) for a 1-output dust `Sweep`.
+    /// blocks (`1..=65535`) for a 1-output dust `Sweep`.
     ///
     /// # Errors
     /// Only if a manually constructed `DripPlan::Sweep` holds `fee == 0` or
-    /// `fee > DUST_FLOOR`.
+    /// `fee > 65535`.
     pub fn required_sequence_blocks(self) -> Result<u16, String> {
         match self {
             Self::Drip { .. } => Ok(MIN_SEQUENCE_BLOCKS),
             Self::Sweep { fee } => {
-                if fee == 0 || fee > DUST_FLOOR {
-                    return Err(format!(
-                        "sweep fee {fee} is outside 1..={DUST_FLOOR}"
-                    ));
+                if fee == 0 || fee > 65535 {
+                    return Err(format!("sweep fee {fee} is outside 1..=65535"));
                 }
                 u16::try_from(fee).map_err(|e| e.to_string())
             }
@@ -168,13 +165,14 @@ impl DripPlan {
 /// Overflow-safe `ceil(total / 1,440)` for every `u64` in `0..=u64::MAX`.
 #[must_use]
 pub const fn max_drip(total: u64) -> u64 {
-    let q = total / DRIP_DIVISOR;
-    let r = total % DRIP_DIVISOR;
-    if r != 0 {
-        q + 1
-    } else {
-        q
+    total.div_ceil(DRIP_DIVISOR)
+}
+
+fn check_denom(denom: u64) -> Result<(), String> {
+    if !(1..=65535).contains(&denom) {
+        return Err("DRIP_DENOM must be in 1..=65535".into());
     }
+    Ok(())
 }
 
 /// Plans a `StakerFeeDrip` spend for `total` input atoms.
@@ -190,13 +188,27 @@ pub const fn max_drip(total: u64) -> u64 {
 /// When `total == 0`, `fee == 0`, `fee > total`, a full sweep exceeds
 /// [`DUST_FLOOR`], or a 2-output drip exceeds `max_drip(total)`.
 pub fn plan_spend(total: u64, fee_override: Option<u64>) -> Result<DripPlan, String> {
+    plan_spend_for(DRIP_DIVISOR, total, fee_override)
+}
+
+/// Plan a spend for a specific denominator. With D = 1 a drip must
+/// still leave one atom in the reserve.
+///
+/// # Errors
+/// As for [`plan_spend`], with the selected denominator as the sweep limit.
+pub fn plan_spend_for(
+    denom: u64,
+    total: u64,
+    fee_override: Option<u64>,
+) -> Result<DripPlan, String> {
+    check_denom(denom)?;
     if total == 0 {
         return Err("total input amount must be at least 1 atom".into());
     }
-    let cap = max_drip(total);
+    let cap = total.div_ceil(denom).min(total - 1);
     match fee_override {
         None => {
-            if total <= DUST_FLOOR {
+            if total <= denom {
                 Ok(DripPlan::Sweep { fee: total })
             } else {
                 Ok(DripPlan::Drip {
@@ -213,9 +225,9 @@ pub fn plan_spend(total: u64, fee_override: Option<u64>) -> Result<DripPlan, Str
                 return Err(format!("fee {fee} exceeds total input {total}"));
             }
             if fee == total {
-                if total > DUST_FLOOR {
+                if total > denom {
                     return Err(format!(
-                        "full dust sweep of {total} atoms exceeds DUST_FLOOR ({DUST_FLOOR})"
+                        "full dust sweep of {total} atoms exceeds sweep limit {denom}"
                     ));
                 }
                 Ok(DripPlan::Sweep { fee })
@@ -241,13 +253,22 @@ pub fn descriptor() -> Result<Descriptor, String> {
 }
 
 /// Derives the canonical `StakerFeeDrip` Taproot tree from the embedded
-/// descriptor (`P2TR(NUMS, TapLeaf_0xbe(CMR))`).
+/// descriptor (`P2TR(NUMS, {TapLeaf_0xbe(CMR), H_TapData(DRIP_DENOM)})`).
 ///
 /// # Errors
 /// Only if descriptor derivation fails.
 pub fn derive_output() -> Result<TreeDerived, String> {
-    let d = descriptor()?;
-    d.model()?.derive(&BTreeMap::new(), &BTreeMap::new())
+    derive_output_for(DRIP_DIVISOR)
+}
+
+/// Derive the collector for a denominator without compiling Simplicity.
+///
+/// # Errors
+/// Rejects denominators outside the BIP68 block-distance range.
+pub fn derive_output_for(denom: u64) -> Result<TreeDerived, String> {
+    check_denom(denom)?;
+    let params = BTreeMap::from([("DRIP_DENOM".into(), format!("{denom:016x}"))]);
+    descriptor()?.model()?.derive(&params, &BTreeMap::new())
 }
 
 /// Commitment Merkle root of `seqdex_fee_drip.simf`.
@@ -273,12 +294,12 @@ pub fn script_pubkey_hash() -> [u8; 32] {
     sha256::Hash::hash(script_pubkey().as_bytes()).to_byte_array()
 }
 
-/// Canonical 33-byte Taproot control block for spending `StakerFeeDrip`.
+/// Canonical 65-byte Taproot control block for spending `StakerFeeDrip`.
 #[must_use]
 pub fn control_block() -> ControlBlock {
     let bytes =
-        descriptor::unhex_exact(CONTROL_BLOCK_HEX, 33).expect("pinned 33-byte control block hex");
-    ControlBlock::from_slice(&bytes).expect("valid 33-byte control block")
+        descriptor::unhex_exact(CONTROL_BLOCK_HEX, 65).expect("pinned 65-byte control block hex");
+    ControlBlock::from_slice(&bytes).expect("valid 65-byte control block")
 }
 
 /// Unblinded bech32m Taproot address of `StakerFeeDrip` on a network with the
@@ -332,16 +353,39 @@ pub fn pruned_program_bytes(is_sweep: bool) -> Result<Vec<u8>, String> {
     descriptor::unhex_any(hex_prog)
 }
 
-/// Canonical 4-item Simplicity witness stack `[b"", pruned_program, cmr, control_block]`
+/// Canonical 4-item Simplicity witness stack `[denominator, pruned_program, cmr, control_block]`
 /// with no annex.
 ///
 /// # Errors
 /// Only if the embedded `fills.json` fails decoding.
 pub fn witness_stack(is_sweep: bool) -> Result<Vec<Vec<u8>>, String> {
-    let prog = pruned_program_bytes(is_sweep)?;
-    let cmr_bytes = descriptor::unhex_exact(CMR_HEX, 32)?;
-    let cb_bytes = descriptor::unhex_exact(CONTROL_BLOCK_HEX, 33)?;
-    Ok(vec![Vec::new(), prog, cmr_bytes, cb_bytes])
+    witness_stack_for(DRIP_DIVISOR, is_sweep)
+}
+
+/// Build the witness using the data leaf for `denom`.
+///
+/// # Errors
+/// Rejects invalid denominators or malformed embedded artifacts.
+pub fn witness_stack_for(denom: u64, is_sweep: bool) -> Result<Vec<Vec<u8>>, String> {
+    let tree = derive_output_for(denom)?;
+    stack_for_tree(denom, &tree, is_sweep)
+}
+
+fn control_block_bytes(tree: &TreeDerived) -> Result<Vec<u8>, String> {
+    let cb = tree.leaves["fee_drip"]
+        .control_block
+        .as_deref()
+        .ok_or("missing control block")?;
+    descriptor::unhex_exact(cb, 65)
+}
+
+fn stack_for_tree(denom: u64, tree: &TreeDerived, is_sweep: bool) -> Result<Vec<Vec<u8>>, String> {
+    Ok(vec![
+        denom.to_be_bytes().to_vec(),
+        pruned_program_bytes(is_sweep)?,
+        cmr().as_ref().to_vec(),
+        control_block_bytes(tree)?,
+    ])
 }
 
 /// Attaches the canonical `StakerFeeDrip` Simplicity witness stack to every
@@ -351,6 +395,14 @@ pub fn witness_stack(is_sweep: bool) -> Result<Vec<Vec<u8>>, String> {
 /// # Errors
 /// When `tx` does not have `1..=MAX_INPUTS` inputs or `1..=2` outputs.
 pub fn attach_witnesses(tx: &mut Transaction) -> Result<(), String> {
+    attach_witnesses_for(DRIP_DIVISOR, &derive_output()?, tx)
+}
+
+fn attach_witnesses_for(
+    denom: u64,
+    tree: &TreeDerived,
+    tx: &mut Transaction,
+) -> Result<(), String> {
     if tx.input.is_empty() || tx.input.len() > MAX_INPUTS {
         return Err(format!(
             "input count {} is outside 1..={MAX_INPUTS}",
@@ -366,7 +418,7 @@ pub fn attach_witnesses(tx: &mut Transaction) -> Result<(), String> {
             ))
         }
     };
-    let stack = witness_stack(is_sweep)?;
+    let stack = stack_for_tree(denom, tree, is_sweep)?;
     for txin in &mut tx.input {
         txin.witness.script_witness.clone_from(&stack);
     }
@@ -386,6 +438,24 @@ pub fn build_drip_transaction(
     inputs: &[DripInput],
     fee_override: Option<u64>,
 ) -> Result<(Transaction, Vec<TxOut>, DripPlan), String> {
+    build_drip_transaction_for(DRIP_DIVISOR, inputs, fee_override)
+}
+
+/// Build a spend of coins sharing the collector for `denom`.
+///
+/// # Errors
+/// As for [`build_drip_transaction`], also rejecting invalid denominators.
+pub fn build_drip_transaction_for(
+    denom: u64,
+    inputs: &[DripInput],
+    fee_override: Option<u64>,
+) -> Result<(Transaction, Vec<TxOut>, DripPlan), String> {
+    let tree = derive_output_for(denom)?;
+    let spk = Script::from(descriptor::unhex_exact(&tree.script_pubkey, 34)?);
+    let coin = |asset, amount| TxOut {
+        script_pubkey: spk.clone(),
+        ..fee_txout(asset, amount)
+    };
     if inputs.is_empty() || inputs.len() > MAX_INPUTS {
         return Err(format!(
             "input count {} is outside 1..={MAX_INPUTS}",
@@ -412,10 +482,10 @@ pub fn build_drip_transaction(
         total = total
             .checked_add(item.amount)
             .ok_or("input amounts overflow u64")?;
-        spent_utxos.push(utxo(item.asset, item.amount));
+        spent_utxos.push(coin(item.asset, item.amount));
     }
 
-    let plan = plan_spend(total, fee_override)?;
+    let plan = plan_spend_for(denom, total, fee_override)?;
     let seq_blocks = plan.required_sequence_blocks()?;
     let tx_inputs: Vec<TxIn> = inputs
         .iter()
@@ -430,7 +500,7 @@ pub fn build_drip_transaction(
         .collect();
 
     let outputs = match plan {
-        DripPlan::Drip { remainder, fee } => vec![utxo(asset, remainder), fee_txout(asset, fee)],
+        DripPlan::Drip { remainder, fee } => vec![coin(asset, remainder), fee_txout(asset, fee)],
         DripPlan::Sweep { fee } => vec![fee_txout(asset, fee)],
     };
 
@@ -440,7 +510,7 @@ pub fn build_drip_transaction(
         input: tx_inputs,
         output: outputs,
     };
-    attach_witnesses(&mut tx)?;
+    attach_witnesses_for(denom, &tree, &mut tx)?;
     Ok((tx, spent_utxos, plan))
 }
 
@@ -455,6 +525,18 @@ pub fn build_drip_transaction(
 /// When any transaction hygiene rule, witness stack, budget, Taproot commitment
 /// or Simplicity execution fails.
 pub fn verify_drip_transaction(tx: &Transaction, utxos: &[TxOut]) -> Result<DripPlan, String> {
+    verify_drip_transaction_for(DRIP_DIVISOR, tx, utxos)
+}
+
+/// Verify a transaction against the chosen collector.
+///
+/// # Errors
+/// As for [`verify_drip_transaction`], also rejecting invalid denominators.
+pub fn verify_drip_transaction_for(
+    denom: u64,
+    tx: &Transaction,
+    utxos: &[TxOut],
+) -> Result<DripPlan, String> {
     if tx.input.is_empty() || tx.input.len() > MAX_INPUTS {
         return Err(format!(
             "input count {} is outside 1..={MAX_INPUTS}",
@@ -480,8 +562,9 @@ pub fn verify_drip_transaction(tx: &Transaction, utxos: &[TxOut]) -> Result<Drip
     }
 
     let want_cmr = cmr();
-    let want_cb_bytes = descriptor::unhex_exact(CONTROL_BLOCK_HEX, 33)?;
-    let want_spk = script_pubkey();
+    let derived = derive_output_for(denom)?;
+    let want_cb_bytes = control_block_bytes(&derived)?;
+    let want_spk = Script::from(descriptor::unhex_exact(&derived.script_pubkey, 34)?);
 
     let tx_arc = Arc::new(tx.clone());
     let env_utxos: Vec<ElementsUtxo> = utxos.iter().cloned().map(ElementsUtxo::from).collect();

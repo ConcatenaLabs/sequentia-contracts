@@ -1,6 +1,6 @@
 /* A SeqDEX order, `seqdex/order` version 4: a maker's coin of ASSET_A that
  * any taker fills, in part or in whole, by paying ASSET_B at the order's
- * price, 5 basis points of it to the stakers and the rest to the maker, and
+ * price, FEE_BPS basis points of it to the stakers and the rest to the maker, and
  * that the maker takes back after its expiry. Version 3
  * (templates/seqdex_order_3) is the same order without the staker fee, and
  * with two outputs to an input in place of four.
@@ -22,6 +22,8 @@
  *   EXPIRY      a lock time: below 500,000,000 a block height, else a Unix
  *               time, which consensus compares with the median time past
  *   REFUND_KEY  the x-only key that takes the coin back after EXPIRY
+ *   FEE_BPS     staker fee in basis points (0..9999)
+ *   FEE_SCRIPT  SHA256 of the fee destination scriptPubKey
  *
  * The coin at input k owns outputs 4k to 4k+3, for any k. Output 4k is the
  * taker's, and no rule reads it.
@@ -41,14 +43,10 @@
  *           chain, every input and output and this leaf. It owes no fee.
  *
  * The fee. The gross payment is exactly ceil(fill * RATE_NUM / RATE_DEN). The fee is
- * floor(gross * 5 / 10,000) = floor(gross / 2,000), and the maker gets the
- * gross less the fee. A gross of 2,000 atoms or more owes at least one atom,
- * paid at output 4k+3 to the keyless seqdex/fee-drip version 1 covenant
- *
- *     51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659
- *
- * in the payment asset, explicitly and with no nonce. A gross under 2,000
- * atoms owes nothing: no fee output is made, and output 4k+3 is not read. The
+ * floor(gross * FEE_BPS / 10,000), and the maker gets the gross less
+ * the fee. Output 4k+3 pays a positive fee in the payment asset
+ * to the script hashed by FEE_SCRIPT, explicitly and with no nonce.
+ * When the fee rounds to zero, the program skips that output. The
  * spender says which in FEE, and the program holds FEE to the gross: a fee left
  * out where one is due is refused, and so is one of zero atoms, or one atom
  * over or under. One credit and one fee satisfy a fill, and no others.
@@ -64,7 +62,7 @@
  * credit and let a taker steal the fill. With a wallet payout script, 4k+1
  * (odd) never meets a 2-output order's credit 2m (even) and never matches a
  * covenant remainder; two 4-output covenants own disjoint windows [4k..4k+3],
- * and the 4k+3 fee output pays seqdex/fee-drip version 1 alone.
+ * and 4k+3 pays the script committed by FEE_SCRIPT.
  *
  * Every spend carries no annex, and no issuance or reissuance on this input. A
  * fill signs nothing, so nothing would bind either: anyone who relays a fill
@@ -82,7 +80,7 @@
 // include staker_fee
 
 /* The data leaf's hash over the terms, in the template's order. */
-fn terms_leaf(assets: (u256, u256), rate: (u64, u64), min_lot: u64, maker: u256, refund: (u32, Pubkey)) -> u256 {
+fn terms_leaf(fees: (u64, u256), assets: (u256, u256), rate: (u64, u64), min_lot: u64, maker: u256, refund: (u32, Pubkey)) -> u256 {
     let (asset_a, asset_b): (u256, u256) = assets;
     let (num, den): (u64, u64) = rate;
     let (expiry, key): (u32, Pubkey) = refund;
@@ -95,6 +93,9 @@ fn terms_leaf(assets: (u256, u256), rate: (u64, u64), min_lot: u64, maker: u256,
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, maker);
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, expiry);
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, key);
+    let (bps, destination): (u64, u256) = fees;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, bps);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, destination);
     jet::sha_256_ctx_8_finalize(ctx)
 }
 
@@ -105,7 +106,7 @@ fn minus(a: u64, b: u64) -> u64 {
     d
 }
 
-fn fill(assets: (u256, u256), rate: (u64, u64), min_lot: u64, maker: u256, how: (bool, bool)) {
+fn fill(fees: (u64, u256), assets: (u256, u256), rate: (u64, u64), min_lot: u64, maker: u256, how: (bool, bool)) {
     let (asset_a, asset_b): (u256, u256) = assets;
     let (num, den): (u64, u64) = rate;
     let (partial, has_fee): (bool, bool) = how;
@@ -138,7 +139,7 @@ fn fill(assets: (u256, u256), rate: (u64, u64), min_lot: u64, maker: u256, how: 
     assert!(jet::eq_256(paid_asset, asset_b));
     assert!(jet::eq_256(paid_script, maker));
     out_no_nonce(credit);
-    staker_fee_exact(staker_fee_gross(paid, asset_b, fee_at, has_fee), filled, num, den);
+    staker_fee_exact(staker_fee_gross(paid, asset_b, fee_at, has_fee, fees), filled, num, den);
 }
 
 fn refund(expiry: u32, key: Pubkey, sig: Signature) {
@@ -162,10 +163,14 @@ fn main() {
     let maker: u256 = witness::MAKER;
     let expiry: u32 = witness::EXPIRY;
     let refund_key: Pubkey = witness::REFUND_KEY;
+    let fee_bps: u64 = witness::FEE_BPS;
+    let fee_script: u256 = witness::FEE_SCRIPT;
+    assert!(jet::lt_64(fee_bps, 10000));
+    let fees: (u64, u256) = (fee_bps, fee_script);
 
     // The terms are the data leaf's, and the tree is this leaf and the data
     // leaf alone.
-    assert!(jet::eq_256(terms_leaf((asset_a, asset_b), (num, den), min_lot, maker, (expiry, refund_key)), unwrap(jet::tappath(0))));
+    assert!(jet::eq_256(terms_leaf(fees, (asset_a, asset_b), (num, den), min_lot, maker, (expiry, refund_key)), unwrap(jet::tappath(0))));
     assert!(is_none::<u256>(jet::tappath(1)));
 
     // No annex and no asset issuance or reissuance on this input, on any path.
@@ -173,7 +178,7 @@ fn main() {
     assert!(is_none::<bool>(unwrap(jet::issuance(jet::current_index()))));
 
     match witness::PATH {
-        Left(how: (bool, bool)) => fill((asset_a, asset_b), (num, den), min_lot, maker, how),
+        Left(how: (bool, bool)) => fill(fees, (asset_a, asset_b), (num, den), min_lot, maker, how),
         Right(u: ()) => refund(expiry, refund_key, witness::REFUND_SIG),
     };
 }

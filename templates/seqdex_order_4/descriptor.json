@@ -56,11 +56,23 @@
         "name": "REFUND_KEY",
         "role": "pubkey",
         "type": "Pubkey"
+      },
+      {
+        "label": "Staker fee in basis points (0 to 9999, default 5)",
+        "name": "FEE_BPS",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "SHA256 of the selected seqdex/fee-drip scriptPubKey",
+        "name": "FEE_SCRIPT",
+        "role": "script_hash",
+        "type": "u256"
       }
     ],
     "paths": [
       {
-        "effect": "Fills the order in part, at a gross payment G of exactly ceil(fill x RATE_NUM / RATE_DEN) of ASSET_B: output 4k+1 pays MAKER G - floor(G / 2,000), and when floor(G / 2,000) is at least one atom, output 4k+3 pays it, 5 basis points, in ASSET_B to the staker fee covenant seqdex/fee-drip version 1 (FEE is true; false when G is under 2,000 and no fee is due). Output 4k+2 holds the remainder of ASSET_A, at least MIN_LOT, at this same script. The fill is at least MIN_LOT. Output 4k is the taker's. This coin is input k. PATH is Left((true, FEE)).",
+        "effect": "Fills the order in part, at a gross payment G of exactly ceil(fill x RATE_NUM / RATE_DEN) of ASSET_B: output 4k+1 pays MAKER G - floor(G x FEE_BPS / 10,000), and when floor(G x FEE_BPS / 10,000) is at least one atom, output 4k+3 pays it in ASSET_B to the script hashed by FEE_SCRIPT (FEE is true; false when no fee is due). Output 4k+2 holds the remainder of ASSET_A, at least MIN_LOT, at this same script. The fill is at least MIN_LOT. Output 4k is the taker's. This coin is input k. PATH is Left((true, FEE)).",
         "leaf": "order",
         "name": "fill",
         "who": "anyone"
@@ -79,20 +91,20 @@
       }
     ],
     "slots": [],
-    "summary": "A SeqDEX resting order: anyone fills it in part or in whole at the order's price, 5 basis points of the payment going to the staker fee covenant and the rest to the maker, the remainder resting again at the same script; after expiry the refund key takes it back with no fee. No spend carries an annex or an issuance on this input.",
+    "summary": "A SeqDEX resting order: anyone fills it in part or in whole at the order's price, FEE_BPS basis points of the payment going to the staker fee covenant and the rest to the maker, the remainder resting again at the same script; after expiry the refund key takes it back with no fee. No spend carries an annex or an issuance on this input.",
     "tree": {
       "branch": [
         {
           "leaf": "order",
           "simplicity": {
-            "cmr": "bf90de7c8d50087b8b560c6ae205d3fe97130b434c8e54f442818d48e47da38d",
+            "cmr": "1bf47c88e48638d779cd99cfc6b4f269c983830e24ae6b964ed7ff7a3e02c28e",
             "compiler": {
               "name": "simplicityhl",
               "version": "0.7.2"
             },
-            "max_cost_wu": 428,
+            "max_cost_wu": 570,
             "source": "seqdex_order_4.simf",
-            "source_sha256": "fa34aa3db37280d32879b3e056f6d981f728be1d0b3c4f7e59fea21d0961c07f",
+            "source_sha256": "0cae12f6870a3f5bac148a3d0884329339781810e1b4ccbb1d05f4b3710556b6",
             "witness": [
               {
                 "name": "ASSET_A",
@@ -135,6 +147,16 @@
                 "type": "Pubkey"
               },
               {
+                "name": "FEE_BPS",
+                "source": "param:FEE_BPS",
+                "type": "u64"
+              },
+              {
+                "name": "FEE_SCRIPT",
+                "source": "param:FEE_SCRIPT",
+                "type": "u256"
+              },
+              {
                 "name": "PATH",
                 "source": "spender",
                 "type": "Either<(bool, bool), ()>"
@@ -156,7 +178,9 @@
             "MIN_LOT",
             "MAKER",
             "EXPIRY",
-            "REFUND_KEY"
+            "REFUND_KEY",
+            "FEE_BPS",
+            "FEE_SCRIPT"
           ],
           "leaf": "terms"
         }
@@ -164,7 +188,7 @@
     },
     "version": 4
   },
-  "template_hash": "927a2fc402275f03dcffbb87c82c005f99d1a9eadadd25cd2413d77ea96eaf17",
+  "template_hash": "2dcfaa14368dd11d685fa6bcfd21a3d19828a8714c606b6027942a776c53fc67",
   "chains": [
     {
       "name": "sequentia-testnet",
@@ -179,32 +203,32 @@
   ],
   "measured": {
     "fill": {
-      "budget_wu": 6946,
-      "cost_bound_wu": 428,
-      "program_bytes": 1463,
+      "budget_wu": 7746,
+      "cost_bound_wu": 570,
+      "program_bytes": 1623,
       "transaction": "the order, a payment coin and a fee coin; the taker's asset, the maker's credit, the remainder, the staker fee, two changes and the network fee",
-      "vsize": 1089,
-      "weight": 4353,
-      "witness_bytes": 157
+      "vsize": 1139,
+      "weight": 4553,
+      "witness_bytes": 197
     },
     "fill_whole": {
-      "budget_wu": 6502,
-      "cost_bound_wu": 385,
-      "program_bytes": 1352,
+      "budget_wu": 7306,
+      "cost_bound_wu": 526,
+      "program_bytes": 1513,
       "transaction": "two orders at inputs 0 and 1, a payment coin and a fee coin; each order's credit and staker fee, and the taker's outputs",
-      "vsize": 1639,
-      "weight": 6554,
-      "witness_bytes": 157
+      "vsize": 1739,
+      "weight": 6956,
+      "witness_bytes": 197
     },
     "record": "harness/records/x6.json",
     "refund": {
-      "budget_wu": 3538,
-      "cost_bound_wu": 260,
-      "program_bytes": 547,
+      "budget_wu": 4174,
+      "cost_bound_wu": 360,
+      "program_bytes": 664,
       "transaction": "the order and a fee coin; the refund, the fee change and the network fee",
-      "vsize": 517,
-      "weight": 2067,
-      "witness_bytes": 221
+      "vsize": 557,
+      "weight": 2226,
+      "witness_bytes": 261
     }
   }
 }

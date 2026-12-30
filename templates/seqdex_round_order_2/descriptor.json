@@ -62,11 +62,23 @@
         "name": "CLEARER",
         "role": "pubkey",
         "type": "Pubkey"
+      },
+      {
+        "label": "Staker fee in basis points (0 to 9999, default 5)",
+        "name": "FEE_BPS",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "SHA256 of the selected seqdex/fee-drip scriptPubKey",
+        "name": "FEE_SCRIPT",
+        "role": "script_hash",
+        "type": "u256"
       }
     ],
     "paths": [
       {
-        "effect": "Fills the order in part in a round: the round's last output publishes its one price, N of QUOTE per D of BASE, for the order's two assets, at least the limit. The gross payment G is exactly ceil(fill x rate) of ASSET_B at that price: output 4k+1 pays MAKER G - floor(G / 2,000), and when floor(G / 2,000) is at least one atom, output 4k+3 pays it, 5 basis points, in ASSET_B to the staker fee covenant seqdex/fee-drip version 1 (FEE is true; false when G is under 2,000 and no fee is due). Output 4k+2 holds the remainder, at least MIN_LOT, at this same script. Output 4k is the round's. CLEARER signs the round transaction. This coin is input k. PATH is Left((true, (FEE, (FLIP, (N, D))))).",
+        "effect": "Fills the order in part in a round: the round's last output publishes its one price, N of QUOTE per D of BASE, for the order's two assets, at least the limit. The gross payment G is exactly ceil(fill x rate) of ASSET_B at that price: output 4k+1 pays MAKER G - floor(G x FEE_BPS / 10,000), and when floor(G x FEE_BPS / 10,000) is at least one atom, output 4k+3 pays it in ASSET_B to the script hashed by FEE_SCRIPT (FEE is true; false when no fee is due). Output 4k+2 holds the remainder, at least MIN_LOT, at this same script. Output 4k is the round's. CLEARER signs the round transaction. This coin is input k. PATH is Left((true, (FEE, (FLIP, (N, D))))).",
         "leaf": "order",
         "name": "fill",
         "who": "CLEARER"
@@ -85,20 +97,20 @@
       }
     ],
     "slots": [],
-    "summary": "A SeqDEX round order: filled, in part or in whole, only in a clearing round its clearer signs, at the one price the round publishes in its last output and never below its limit, 5 basis points of the payment going to the staker fee covenant; after expiry the refund key takes it back with no fee. No spend carries an annex or an issuance on this input.",
+    "summary": "A SeqDEX round order: filled, in part or in whole, only in a clearing round its clearer signs, at the one price the round publishes in its last output and never below its limit, FEE_BPS basis points of the payment going to the staker fee covenant; after expiry the refund key takes it back with no fee. No spend carries an annex or an issuance on this input.",
     "tree": {
       "branch": [
         {
           "leaf": "order",
           "simplicity": {
-            "cmr": "b2d9c61153cff652ab33e18beecbf21755cb3c67637525b53c656792abcd34ac",
+            "cmr": "e3658075e537d10ae63e82bb00fb5f5160818e4da3795afc40c75dd2f5d8694e",
             "compiler": {
               "name": "simplicityhl",
               "version": "0.7.2"
             },
-            "max_cost_wu": 743,
+            "max_cost_wu": 897,
             "source": "seqdex_round_order_2.simf",
-            "source_sha256": "499a13e62f1f9598f6c184f9607025742ebe687eae93331b641e74c70e181649",
+            "source_sha256": "ce0df6743fc5833c608c747f745dcb8b52f8b9ee6e6d67072999e7b99a6b8591",
             "witness": [
               {
                 "name": "ASSET_A",
@@ -146,6 +158,16 @@
                 "type": "Pubkey"
               },
               {
+                "name": "FEE_BPS",
+                "source": "param:FEE_BPS",
+                "type": "u64"
+              },
+              {
+                "name": "FEE_SCRIPT",
+                "source": "param:FEE_SCRIPT",
+                "type": "u256"
+              },
+              {
                 "name": "PATH",
                 "source": "spender",
                 "type": "Either<(bool, (bool, (bool, (u64, u64)))), ()>"
@@ -173,7 +195,9 @@
             "MAKER",
             "EXPIRY",
             "REFUND_KEY",
-            "CLEARER"
+            "CLEARER",
+            "FEE_BPS",
+            "FEE_SCRIPT"
           ],
           "leaf": "terms"
         }
@@ -181,7 +205,7 @@
     },
     "version": 2
   },
-  "template_hash": "87bb1065e79cefb728f03444151c2ca13fa73295d2f1a9396804f9c2e1b3e137",
+  "template_hash": "93541f33d595e17cbe575af174e63c3375c22a7cda05d963cd721266443f0848",
   "chains": [
     {
       "name": "sequentia-testnet",
@@ -196,32 +220,32 @@
   ],
   "measured": {
     "fill_flip": {
-      "budget_wu": 9678,
-      "cost_bound_wu": 743,
-      "program_bytes": 2032,
+      "budget_wu": 10510,
+      "cost_bound_wu": 897,
+      "program_bytes": 2200,
       "transaction": "the same round, the bid filled in part",
-      "vsize": 2213,
-      "weight": 8851,
-      "witness_bytes": 269
+      "vsize": 2317,
+      "weight": 9268,
+      "witness_bytes": 309
     },
     "fill_whole": {
-      "budget_wu": 9186,
-      "cost_bound_wu": 697,
-      "program_bytes": 1909,
+      "budget_wu": 10022,
+      "cost_bound_wu": 850,
+      "program_bytes": 2078,
       "transaction": "a round of an ask and a bid, the clearer's two gap coins and a fee coin; ten outputs, the clearing output last",
-      "vsize": 2213,
-      "weight": 8851,
-      "witness_bytes": 269
+      "vsize": 2317,
+      "weight": 9268,
+      "witness_bytes": 309
     },
     "record": "harness/records/x6.json",
     "refund": {
-      "budget_wu": 3854,
-      "cost_bound_wu": 298,
-      "program_bytes": 592,
+      "budget_wu": 4486,
+      "cost_bound_wu": 408,
+      "program_bytes": 710,
       "transaction": "the remainder and a fee coin; the refund, the fee change and the network fee",
-      "vsize": 537,
-      "weight": 2146,
-      "witness_bytes": 253
+      "vsize": 576,
+      "weight": 2304,
+      "witness_bytes": 293
     }
   }
 }

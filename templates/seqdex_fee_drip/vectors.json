@@ -2,25 +2,135 @@
   "addresses": [
     {
       "address": {
-        "elementsregtest": "ert1pn55z8kcsmsmh8gqshn0xrptml5gvv4m3f4npf3q8p2hajavlgevs049c4p",
-        "sequentia-testnet": "tb1pn55z8kcsmsmh8gqshn0xrptml5gvv4m3f4npf3q8p2hajavlgevsnl8qfl"
+        "elementsregtest": "ert1ptq7r53hn98jnlywzt6qgq2eutf4xw4zensjw22apexys88yu33xqy5lgt7",
+        "sequentia-testnet": "tb1ptq7r53hn98jnlywzt6qgq2eutf4xw4zensjw22apexys88yu33xqc7ashq"
       },
       "leaves": {
         "fee_drip": {
-          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
-          "hash": "9f88f4537e3846d804f551fbc3eaa430389700c46084d4f7bc98db062b4bdd55"
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0ecfec3a4024910953b0874c99dad2061a30b1dd1cf5393ad92815dd4ec989668",
+          "hash": "631ebc92627c2d2153dd57f7774ffad023297a34ad32c58204c009a7680aa6b9"
+        },
+        "terms": {
+          "data": "00000000000005a0",
+          "hash": "ecfec3a4024910953b0874c99dad2061a30b1dd1cf5393ad92815dd4ec989668"
         }
       },
-      "merkle_root": "9f88f4537e3846d804f551fbc3eaa430389700c46084d4f7bc98db062b4bdd55",
-      "name": "canonical keyless staker fee drip script (identical across all assets)",
-      "output_key": "9d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659",
-      "output_key_parity": 0,
-      "params": {},
-      "script_pubkey": "51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659",
+      "merkle_root": "e6964ea1599be91e364ccaf051ac14e8d0516ceb2c5301a0257abb625eeafdd6",
+      "name": "Default denominator 1440 across all explicit assets; program leaf first, output key parity 1",
+      "output_key": "583c3a46f329e53f91c25e80802b3c5a6a6754599c24e52ba1c989039c9c8c4c",
+      "output_key_parity": 1,
+      "params": {
+        "DRIP_DENOM": "00000000000005a0"
+      },
+      "script_pubkey": "5120583c3a46f329e53f91c25e80802b3c5a6a6754599c24e52ba1c989039c9c8c4c",
       "slots": {},
-      "tweak": "4274eb7af4bbc4d22d8491396eca4b1fd9b92e447f6c2e1b5a32f47a1144b759"
+      "tweak": "11f66f079cb7a10959fbc741ff4147e5b37c59d767ba31878cc6be85157c6c84"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pd3mxh4m9jh9ygdy4ln5un2qst6p29nuylsc50p93k0qt6tghphvqc2p9v5",
+        "sequentia-testnet": "tb1pd3mxh4m9jh9ygdy4ln5un2qst6p29nuylsc50p93k0qt6tghphvqyqras2"
+      },
+      "leaves": {
+        "fee_drip": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac095d680eb9564dbabaa4f01685661a2f01eeb321ab5fb7606f8c62c958f97f322",
+          "hash": "631ebc92627c2d2153dd57f7774ffad023297a34ad32c58204c009a7680aa6b9"
+        },
+        "terms": {
+          "data": "00000000000002d0",
+          "hash": "95d680eb9564dbabaa4f01685661a2f01eeb321ab5fb7606f8c62c958f97f322"
+        }
+      },
+      "merkle_root": "38b36669f54ca21209010b7593b9daf63dc546e1abaf3588e025dcce1b6f5b0f",
+      "name": "Denominator 720; program leaf first, output key parity 1",
+      "output_key": "6c766bd76595ca443495fce9c9a8105e82a2cf84fc314784b1b3c0bd2d170dd8",
+      "output_key_parity": 1,
+      "params": {
+        "DRIP_DENOM": "00000000000002d0"
+      },
+      "script_pubkey": "51206c766bd76595ca443495fce9c9a8105e82a2cf84fc314784b1b3c0bd2d170dd8",
+      "slots": {},
+      "tweak": "94df4e75ab28e8f4cddaf7617a984321f72ca7349e5f24de6ff8407f4fe3da14"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pz4zh3v62lfln8fw268e49nl9jlrmq3nsxs8lfdx0m32jrlz6r5psatucnd",
+        "sequentia-testnet": "tb1pz4zh3v62lfln8fw268e49nl9jlrmq3nsxs8lfdx0m32jrlz6r5pspp7q0n"
+      },
+      "leaves": {
+        "fee_drip": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0d5b889c4f1a17473ccb935c512ee86ee4254089852202f83574f468bd1d9cee7",
+          "hash": "631ebc92627c2d2153dd57f7774ffad023297a34ad32c58204c009a7680aa6b9"
+        },
+        "terms": {
+          "data": "0000000000000001",
+          "hash": "d5b889c4f1a17473ccb935c512ee86ee4254089852202f83574f468bd1d9cee7"
+        }
+      },
+      "merkle_root": "a40021993d50eb7d264ba425327d54e5b57b2f6e8254b44f829eb92eb739eab0",
+      "name": "Denominator 1; program leaf first, output key parity 0",
+      "output_key": "154578b34afa7f33a5cad1f352cfe597c7b04670340ff4b4cfdc5521fc5a1d03",
+      "output_key_parity": 0,
+      "params": {
+        "DRIP_DENOM": "0000000000000001"
+      },
+      "script_pubkey": "5120154578b34afa7f33a5cad1f352cfe597c7b04670340ff4b4cfdc5521fc5a1d03",
+      "slots": {},
+      "tweak": "92ecc34f43af98f0d9b6443ef4fb965a491df5ee026d2833feca749aa2ec2a94"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1p7p9wlj7utrdpj8tvsz2s0364v8sj22swhqjv4va5ktexhr8c3jhs0u6yg3",
+        "sequentia-testnet": "tb1p7p9wlj7utrdpj8tvsz2s0364v8sj22swhqjv4va5ktexhr8c3jhsnkcu50"
+      },
+      "leaves": {
+        "fee_drip": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac003f34245b6f41780ba069edd502a456221d7bcf1d0cbd18dfe6f32c3e194b06f",
+          "hash": "631ebc92627c2d2153dd57f7774ffad023297a34ad32c58204c009a7680aa6b9"
+        },
+        "terms": {
+          "data": "000000000000ffff",
+          "hash": "03f34245b6f41780ba069edd502a456221d7bcf1d0cbd18dfe6f32c3e194b06f"
+        }
+      },
+      "merkle_root": "aa9c72a85a0587bbe4fc99a51c0af3ef9f485a9721912b6c5ae275cec4fe7b8d",
+      "name": "Denominator 65535; data leaf first, output key parity 0",
+      "output_key": "f04aefcbdc58da191d6c809507c75561e1252a0eb824cab3b4b2f26b8cf88caf",
+      "output_key_parity": 0,
+      "params": {
+        "DRIP_DENOM": "000000000000ffff"
+      },
+      "script_pubkey": "5120f04aefcbdc58da191d6c809507c75561e1252a0eb824cab3b4b2f26b8cf88caf",
+      "slots": {},
+      "tweak": "61226c73bae69b79ad77e9496a81b2b14d8348c4ad3565413d2762e3b3674eba"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1p28d8nlewe853tn7wk5z05wklfv8fq7060w5ktglqczw09zcph9yqt3uqnp",
+        "sequentia-testnet": "tb1p28d8nlewe853tn7wk5z05wklfv8fq7060w5ktglqczw09zcph9yqhm7c0l"
+      },
+      "leaves": {
+        "fee_drip": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac00c5f063c3765fa421bdba9e2955992b72f94be54fdd192e89eb7510e6d4b257c",
+          "hash": "631ebc92627c2d2153dd57f7774ffad023297a34ad32c58204c009a7680aa6b9"
+        },
+        "terms": {
+          "data": "0000000000000003",
+          "hash": "0c5f063c3765fa421bdba9e2955992b72f94be54fdd192e89eb7510e6d4b257c"
+        }
+      },
+      "merkle_root": "22d2aa0ca4d47b5afd4a46bf3545b2bec24c5d5f5963224f58d1128e5cd78a8e",
+      "name": "Denominator 3; data leaf first, output key parity 1",
+      "output_key": "51da79ff2ec9e915cfceb504fa3adf4b0e9079fa7ba965a3e0c09cf28b01b948",
+      "output_key_parity": 1,
+      "params": {
+        "DRIP_DENOM": "0000000000000003"
+      },
+      "script_pubkey": "512051da79ff2ec9e915cfceb504fa3adf4b0e9079fa7ba965a3e0c09cf28b01b948",
+      "slots": {},
+      "tweak": "e93fa388657d979283632ded81fb65fd080218bc842d52e1277595383677a1ee"
     }
   ],
-  "template_hash": "612b7108bf638aa558ab895f430297c85d782be8b33dc09eeee1167b7cf2c7c4",
+  "template_hash": "59f3d06fddc6e9cb28d5b276ec0e5f0dd8da073e1c2d2c8e84246badf49e2340",
   "vectors": 2
 }

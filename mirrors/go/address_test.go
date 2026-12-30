@@ -72,20 +72,11 @@ func TestStakerFeeTemplates(t *testing.T) {
 		}
 		return d
 	}
-	for name, want := range map[string]string{
-		"seqdex_order_4":       "927a2fc402275f03dcffbb87c82c005f99d1a9eadadd25cd2413d77ea96eaf17",
-		"seqdex_pool_3":        "010f91d4d05c10a1ee9d71b136b91f794b743291ecb1f61bf0db25f919ecc6ec",
-		"seqdex_round_order_2": "87bb1065e79cefb728f03444151c2ca13fa73295d2f1a9396804f9c2e1b3e137",
-	} {
-		if got := load(name).TemplateHash; got != want {
-			t.Fatalf("%s: template hash %s, want %s", name, got, want)
-		}
-	}
-	drip, err := DeriveTree(load("seqdex_fee_drip"), map[string]string{}, map[string]string{})
+	drip, err := DeriveTree(load("seqdex_fee_drip"), map[string]string{"DRIP_DENOM": "00000000000005a0"}, map[string]string{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if drip.ScriptPubKey != "51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659" {
+	if drip.ScriptPubKey != "5120583c3a46f329e53f91c25e80802b3c5a6a6754599c24e52ba1c989039c9c8c4c" {
 		t.Fatalf("the fee covenant's script is %s", drip.ScriptPubKey)
 	}
 	spk, err := hex.DecodeString(drip.ScriptPubKey)
@@ -93,9 +84,23 @@ func TestStakerFeeTemplates(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(spk)
-	helper := readFile(t, filepath.Join("..", "..", "helpers", "staker_fee.simf"))
-	if !strings.Contains(string(helper), "0x"+hex.EncodeToString(digest[:])) {
-		t.Fatal("helpers/staker_fee.simf names another script")
+	for name, want := range map[string]string{
+		"seqdex_order_4":       "2dcfaa14368dd11d685fa6bcfd21a3d19828a8714c606b6027942a776c53fc67",
+		"seqdex_pool_3":        "cc8fb0cdf5cee41e10886c99d20bd2c3c021bd65b148ac885cf8a2c4de97c779",
+		"seqdex_round_order_2": "93541f33d595e17cbe575af174e63c3375c22a7cda05d963cd721266443f0848",
+	} {
+		if got := load(name).TemplateHash; got != want {
+			t.Fatalf("%s: template hash %s, want %s", name, got, want)
+		}
+		var v vectorsV2
+		raw := readFile(t, filepath.Join("..", "..", "templates", name, "vectors.json"))
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatal(err)
+		}
+		params := v.Addresses[0].Params
+		if params["FEE_SCRIPT"] != hex.EncodeToString(digest[:]) || params["FEE_BPS"] != "0000000000000005" {
+			t.Fatalf("%s: wrong default fee terms", name)
+		}
 	}
 }
 

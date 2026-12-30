@@ -1,14 +1,10 @@
 /* Staker fee drip, `seqdex/fee-drip` version 1: a keyless reserve at one
  * deterministic address for every explicit asset, which releases at most
- * ceil(S / 1,440) of its balance per block into an explicit Elements fee
+ * ceil(S / drip_denom) of its balance per block into an explicit Elements fee
  * output and rolls the remainder back into the same script.
  *
- * The output is
- *
- *     P2TR(NUMS, TapLeaf_0xbe(CMR))
- *
- * with no data leaf, no parameter, no key path and no recovery key, so every
- * asset shares one scriptPubKey.
+ * Each denominator has its own script across all assets:
+ * P2TR(NUMS, {TapLeaf_0xbe(CMR), H_TapData(DRIP_DENOM)}).
  *
  * A spend collects m inputs (1 <= m <= 16), every input of the transaction at
  * this same script, holding the same explicit asset, waiting at least 1 block
@@ -20,15 +16,15 @@
  *   DRIP   2 outputs (min_seq >= 1). Output 0 re-creates this script with
  *          V0 >= 1 atoms of the asset, explicitly and with no nonce. Output 1
  *          is an explicit Elements fee output (empty scriptPubKey, no nonce)
- *          of the same asset holding V1 atoms, with 1 <= V1 <= ceil(S / 1,440)
+ *          of the same asset holding V1 atoms, with 1 <= V1 <= ceil(S / drip_denom)
  *          and V0 + V1 == S.
- *   SWEEP  1 output, allowed only when 1 <= S <= 1,440 and S <= min_seq (every
+ *   SWEEP  1 output, allowed only when 1 <= S <= drip_denom and S <= min_seq (every
  *          input has waited at least S blocks, bounding dust sweeps to at most
  *          1 atom per block). Output 0 is an explicit Elements fee output
  *          (empty scriptPubKey, no nonce) of the asset holding all S atoms, so
  *          a residual pot sweeps cleanly without leaving dust.
  *
- * Neither path takes a witness value, ceil(S / 1,440) and min_16 take no
+ * Both paths repeat the denominator in the witness. ceil(S / drip_denom) and min_16 take no
  * branch on the values, and the input scan runs through fixed pairs (0..17),
  * past the 16-input cap, so each path prunes to one constant program whatever
  * the asset, the input count, the spent input's index or the amounts.
@@ -50,10 +46,10 @@ fn minus(a: u64, b: u64) -> u64 {
     d
 }
 
-/* ceil(total / 1,440) for any 64-bit `total`, with no overflow and no branch:
- * q = total / 1,440, r = total % 1,440, and q + (1 if r != 0 else 0). */
-fn ceil_div_1440(total: u64) -> u64 {
-    let (q, r): (u64, u64) = jet::div_mod_64(total, 1440);
+/* ceil(total / drip_denom) for any 64-bit `total`, with no overflow and no branch:
+ * q = total / drip_denom, r = total % drip_denom, and q + (1 if r != 0 else 0). */
+fn ceil_drip(total: u64, drip_denom: u64) -> u64 {
+    let (q, r): (u64, u64) = jet::div_mod_64(total, drip_denom);
     let (carry, hi): (bool, u64) = jet::full_increment_64(jet::some_64(r), q);
     assert!(jet::eq_1(<bool>::into(carry), 0));
     hi
@@ -135,8 +131,8 @@ fn fee_output(i: u32, asset: u256) -> u64 {
 }
 
 /* Normal 2-output drip: remainder at output 0, fee drip at output 1. */
-fn drip(asset: u256, total: u64, here: u256) {
-    let max_drip: u64 = ceil_div_1440(total);
+fn drip(asset: u256, total: u64, here: u256, drip_denom: u64) {
+    let max_drip: u64 = ceil_drip(total, drip_denom);
     let v1: u64 = fee_output(1, asset);
     assert!(jet::le_64(v1, max_drip));
     let v0: u64 = minus(total, v1);
@@ -144,10 +140,10 @@ fn drip(asset: u256, total: u64, here: u256) {
     out_require(0, asset, v0, here);
 }
 
-/* Dust sweep (1 output): allowed only when 1 <= total <= 1,440 and every
+/* Dust sweep (1 output): allowed only when 1 <= total <= drip_denom and every
  * input has waited at least `total` blocks (`total <= min_seq`). */
-fn sweep(asset: u256, total: u64, min_seq: u16) {
-    assert!(jet::le_64(total, 1440));
+fn sweep(asset: u256, total: u64, min_seq: u16, drip_denom: u64) {
+    assert!(jet::le_64(total, drip_denom));
     let waited: u64 = <(u32, u32)>::into((0, <(u16, u16)>::into((0, min_seq))));
     assert!(jet::le_64(total, waited));
     let v0: u64 = fee_output(0, asset);
@@ -155,8 +151,12 @@ fn sweep(asset: u256, total: u64, min_seq: u16) {
 }
 
 fn main() {
-    // Keyless single-leaf P2TR(NUMS, TapLeaf_0xbe(CMR)).
-    assert!(is_none::<u256>(jet::tappath(0)));
+    let drip_denom: u64 = witness::DRIP_DENOM;
+    assert!(jet::le_64(1, drip_denom));
+    assert!(jet::le_64(drip_denom, 65535));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(jet::tapdata_init(), drip_denom);
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), unwrap(jet::tappath(0))));
+    assert!(is_none::<u256>(jet::tappath(1)));
     assert!(jet::eq_256(
         jet::internal_key(),
         0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0,
@@ -188,10 +188,10 @@ fn main() {
 
     let outs: u32 = jet::num_outputs();
     match jet::eq_32(outs, 2) {
-        true => drip(asset, total, here),
+        true => drip(asset, total, here, drip_denom),
         false => {
             assert!(jet::eq_32(outs, 1));
-            sweep(asset, total, min_seq);
+            sweep(asset, total, min_seq, drip_denom);
         },
     };
 }
