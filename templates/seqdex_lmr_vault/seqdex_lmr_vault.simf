@@ -1,0 +1,88 @@
+/* seqdex/lmr-vault v1. Only the root changes between claims. */
+// include output_reader
+// include state
+// include merkle
+// include lmr
+
+fn add_blocks(start: u32, blocks: u32) -> u32 {
+    let (carry, end): (bool, u32) = jet::add_32(start, blocks);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    end
+}
+
+fn vault_state(prefix: Ctx8, root: u256) -> u256 {
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(prefix, root))
+}
+
+/* Pin the compiled seqdex/lmr-vest v1 program independently of the tree. */
+fn vest_script(terms: u256) -> u256 {
+    let cmr: u256 = 0x77597fe6217434aa8daf20ec2bbfdfabce8e8d028a2ac60354e27e21438cc091;
+    let branch: u256 = jet::build_tapbranch(jet::build_tapleaf_simplicity(cmr), terms);
+    let key: u256 = jet::build_taptweak(jet::internal_key(), branch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_init(), 0x5120);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, key))
+}
+
+fn main() {
+    let asset: u256 = witness::ASSET;
+    let total: u64 = witness::TOTAL_ALLOCATION;
+    let cliff: u32 = witness::CLIFF_HEIGHT;
+    let stage1: u32 = witness::STAGE1_END;
+    let duration: u32 = witness::STAGE2_BLOCKS;
+    let staking: u32 = witness::STAKING_LOCK_BLOCKS;
+    let config: u256 = witness::CONFIG_DIGEST;
+    let epoch: u64 = witness::EPOCH_ID;
+    let root: u256 = witness::MERKLE_ROOT;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, total);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, cliff);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, stage1);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, duration);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, staking);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, config);
+    let prefix: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, epoch);
+    state_require_current(vault_state(prefix, root));
+    let (value, height): (u64, u32) = lmr_input(asset, total);
+    assert!(jet::le_32(cliff, height));
+    assert!(jet::le_32(cliff, stage1));
+    assert!(jet::lt_32(stage1, 500000000));
+
+    let maker: Pubkey = witness::MAKER_PUBKEY;
+    let amount: u64 = witness::CLAIM_AMOUNT;
+    let start: u32 = witness::CLAIM_START;
+    assert!(jet::le_32(cliff, start));
+    assert!(jet::lt_64(0, amount));
+    assert!(jet::le_64(amount, value));
+    let end: u32 = add_blocks(start, duration);
+    let lock: u32 = add_blocks(start, staking);
+    let vest: u256 = vest_script(lmr_terms(asset, maker, amount, start, end, lock));
+
+    // ASCII LMR1 inside the shared Merkle leaf domain.
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(jet::sha_256_ctx_8_init(), 0x4c4d5231);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, config);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, maker);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, amount);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, start);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, end);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, lock);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, vest);
+    let leaf: u256 = merkle_leaf(jet::sha_256_ctx_8_finalize(ctx));
+    let (old, next): (u256, u256) = merkle_update_16(leaf, 0, witness::PROOF);
+    assert!(jet::eq_256(root, old));
+    assert!(jet::eq_1(<bool>::into(jet::eq_256(root, next)), 0));
+    jet::bip_0340_verify((maker, jet::sig_all_hash()), witness::SIG);
+    out_require(0, asset, amount, vest);
+    let (borrow, rest): (bool, u64) = jet::subtract_64(value, amount);
+    match jet::eq_64(rest, 0) {
+        true => match jet::eq_32(jet::num_outputs(), 1) {
+            true => (),
+            false => {
+                assert!(jet::eq_32(jet::num_outputs(), 2));
+                assert!(unwrap(jet::output_is_fee(1)));
+            },
+        },
+        false => out_require(1, asset, rest, state_script_hash(vault_state(prefix, next))),
+    };
+}

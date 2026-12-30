@@ -1,0 +1,145 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/lmr-vest",
+    "params": [
+      {
+        "label": "Asset",
+        "name": "ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Maker pubkey",
+        "name": "MAKER_PUBKEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Total claim",
+        "name": "TOTAL_CLAIM",
+        "role": "amount",
+        "type": "u64"
+      },
+      {
+        "label": "Start height",
+        "name": "START_HEIGHT",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Stage2 end",
+        "name": "STAGE2_END",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Staking lock end",
+        "name": "STAKING_LOCK_END",
+        "role": "number",
+        "type": "u32"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Pay the maker-authorized destination and preserve the unvested balance at output 1.",
+        "leaf": "vest",
+        "name": "partial",
+        "who": "the maker"
+      },
+      {
+        "effect": "At maturity the maker can spend the entire balance.",
+        "leaf": "vest",
+        "name": "full",
+        "who": "the maker"
+      }
+    ],
+    "slots": [],
+    "summary": "Maker-signed linear release of an LMR tranche after its staking lock.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "vest",
+          "simplicity": {
+            "cmr": "77597fe6217434aa8daf20ec2bbfdfabce8e8d028a2ac60354e27e21438cc091",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 344,
+            "source": "seqdex_lmr_vest.simf",
+            "source_sha256": "d0dc77df6d42f0869fa4226976bd7e29786cecd27dd43b12f5878a7766dfaf35",
+            "witness": [
+              {
+                "name": "ASSET",
+                "source": "param:ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "MAKER_PUBKEY",
+                "source": "param:MAKER_PUBKEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "TOTAL_CLAIM",
+                "source": "param:TOTAL_CLAIM",
+                "type": "u64"
+              },
+              {
+                "name": "START_HEIGHT",
+                "source": "param:START_HEIGHT",
+                "type": "u32"
+              },
+              {
+                "name": "STAGE2_END",
+                "source": "param:STAGE2_END",
+                "type": "u32"
+              },
+              {
+                "name": "STAKING_LOCK_END",
+                "source": "param:STAKING_LOCK_END",
+                "type": "u32"
+              },
+              {
+                "name": "SIG",
+                "source": "signature:sig_all_hash:MAKER_PUBKEY",
+                "type": "Signature"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "ASSET",
+            "MAKER_PUBKEY",
+            "TOTAL_CLAIM",
+            "START_HEIGHT",
+            "STAGE2_END",
+            "STAKING_LOCK_END"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "42569760a2fad386432270bb9e39f456c73ee4e3abd45c8608c5f677c1a4a29b",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

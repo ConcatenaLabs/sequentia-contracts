@@ -60,6 +60,7 @@ TESTS = [
     ("x4", "x4_seqdex_pool_round", "The SeqDEX pool and the clearing round, anchored: a pool funded, filled from both sides and withdrawn by its maker; four round orders cleared at one price, reorged out with their anchor and mined again; every violation, an annex on any path included, refused"),
     ("x5", "x5_seqdex_fee_drip", "The keyless staker fee drip covenant: same-block respends refused by BIP68, 16-input drip mined into coinbase fees, dust sweep refused before S blocks and mined at S blocks; every violation refused"),
     ("x6", "x6_seqdex_staker_fee", "The SeqDEX fills that pay the staker fee (order version 4, pool version 3, round order version 2): every path mined, the 1,999 and 2,000 atom boundary, refunds and withdrawals with no fee, and the fees spent by the fee covenant; every violation refused"),
+    ("x7", "x7_seqdex_lmr_vault", "LMR Merkle claims, final drain and maker-signed linear vesting"),
 ]
 CEILINGS = [
     ("s1c", "s1_ceiling_annex", "Budget threshold, annex cap, program size, consensus cost cap"),
@@ -86,7 +87,7 @@ ENABLE_BITCOIND=true
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("tests", nargs="*", help="test ids (s0 ... s7, d1, d2, h1, f1, o1, o2, p1, p2, m1, m2, u1, u2, v1, v2, l1, l2, c1, b1, e1, x1, x2, x3, x4, x5, x6, s1c, s1d); default all but s1c and s1d")
+    ap.add_argument("tests", nargs="*", help="test ids (s0 ... s7, d1, d2, h1, f1, o1, o2, p1, p2, m1, m2, u1, u2, v1, v2, l1, l2, c1, b1, e1, x1, x2, x3, x4, x5, x6, x7, s1c, s1d); default all but s1c and s1d")
     ap.add_argument("--node-repo",
                     default=os.environ.get("SEQUENTIA_REPO", os.path.join(os.path.dirname(ROOT), "Sequentia")),
                     help="a Sequentia checkout, for its functional test framework "

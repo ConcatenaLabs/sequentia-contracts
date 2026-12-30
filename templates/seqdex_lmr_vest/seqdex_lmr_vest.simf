@@ -1,0 +1,40 @@
+/* seqdex/lmr-vest v1. The unspent balance records cumulative releases. */
+// include output_reader
+// include wide_arith
+// include lmr
+
+fn distance(high: u32, low: u32) -> u64 {
+    let (borrow, d): (bool, u32) = jet::subtract_32(high, low);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    <(u32, u32)>::into((0, d))
+}
+
+fn main() {
+    let asset: u256 = witness::ASSET;
+    let maker: Pubkey = witness::MAKER_PUBKEY;
+    let total: u64 = witness::TOTAL_CLAIM;
+    let start: u32 = witness::START_HEIGHT;
+    let end: u32 = witness::STAGE2_END;
+    let lock: u32 = witness::STAKING_LOCK_END;
+    assert!(jet::eq_256(lmr_terms(asset, maker, total, start, end, lock), unwrap(jet::tappath(0))));
+    let (value, height): (u64, u32) = lmr_input(asset, total);
+    assert!(jet::le_32(lock, height));
+    jet::bip_0340_verify((maker, jet::sig_all_hash()), witness::SIG);
+    match jet::lt_32(height, end) {
+        false => (),
+        true => {
+            let (id, release, script): (u256, u64, u256) = out_explicit(0);
+            out_no_nonce(0);
+            assert!(jet::eq_256(id, asset));
+            assert!(jet::lt_64(0, release));
+            assert!(jet::lt_64(release, value));
+            let (borrow, rest): (bool, u64) = jet::subtract_64(value, release);
+            // total - rest = already released + release. Comparing products
+            // implements the floor bound exactly for integer releases.
+            let (under, paid): (bool, u64) = jet::subtract_64(total, rest);
+            assert!(wide_le(wide_mul(paid, distance(end, start)),
+                            wide_mul(total, distance(height, start))));
+            out_require(1, asset, rest, jet::current_script_hash());
+        },
+    };
+}

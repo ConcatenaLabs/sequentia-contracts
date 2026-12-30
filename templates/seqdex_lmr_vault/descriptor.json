@@ -1,0 +1,145 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/lmr-vault",
+    "params": [],
+    "paths": [
+      {
+        "effect": "Replace a proven leaf with zero and roll the remaining balance to the updated vault.",
+        "leaf": "vault",
+        "name": "claim",
+        "who": "the maker"
+      },
+      {
+        "effect": "Send the final balance to the vest covenant with only a fee output beside it.",
+        "leaf": "vault",
+        "name": "drain",
+        "who": "the maker"
+      }
+    ],
+    "slots": [
+      {
+        "label": "SHA256 of the vault fields including the current tree root",
+        "name": "STATE",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "summary": "Keyless LMR allocation with a mutable Merkle root and mandatory vesting.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "vault",
+          "simplicity": {
+            "cmr": "872f53f21f1fb7f8411be891283918aaa5ef3def52af489870519126ad95de2d",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 2731,
+            "source": "seqdex_lmr_vault.simf",
+            "source_sha256": "9228f9f0b84a0704b5516775b3357ccf9f21dec38f11f9d849fbf34a3a54d43c",
+            "witness": [
+              {
+                "name": "ASSET",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "TOTAL_ALLOCATION",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "CLIFF_HEIGHT",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "STAGE1_END",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "STAGE2_BLOCKS",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "STAKING_LOCK_BLOCKS",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "CONFIG_DIGEST",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "EPOCH_ID",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "MERKLE_ROOT",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "MAKER_PUBKEY",
+                "source": "spender",
+                "type": "Pubkey"
+              },
+              {
+                "name": "CLAIM_AMOUNT",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "CLAIM_START",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "PROOF",
+                "source": "spender",
+                "type": "[(u256, bool); 16]"
+              },
+              {
+                "name": "SIG",
+                "source": "spender",
+                "type": "Signature"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "STATE"
+          ],
+          "leaf": "state"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "7547a5216ed0d721c3c773c5d84537357e15588ab5f43627b4ef0f6bd203bda2",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}
