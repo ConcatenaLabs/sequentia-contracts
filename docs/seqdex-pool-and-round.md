@@ -11,6 +11,13 @@ Two templates for SeqDEX's on-chain book beside the resting order of
   only in a clearing round its clearer signs, at the one price the round
   publishes in its last output, never below its limit.
 
+The current versions of both, `templates/seqdex_pool_3` (`seqdex/pool` version 3)
+and `templates/seqdex_round_order_2` (`seqdex/round-order` version 2), pay 5 basis
+points of each fill to stakers. [`seqdex-staker-fee.md`](seqdex-staker-fee.md)
+specifies their outputs, payments, `PATH` and programs, which replace those below;
+their terms, floors, clearing output, clearer's digest, withdrawal and refund are
+as this page has them.
+
 Both put their terms in a data leaf beside one program, as `seqdex/order` does,
 so an instance's address is the program's root plus its terms and any language
 derives it with no compiler. Every product is compared at 128 bits, so every
@@ -23,14 +30,18 @@ the clearing output and the digest a clearer signs.
 
 | Version | Template | Root | Template hash |
 |---|---|---|---|
+| 3 | `templates/seqdex_pool_3` | `5ad59354d7000b292bb86f8b7dc3f30261303355ab5b4377e49bb7602df7c238` | `010f91d4d05c10a1ee9d71b136b91f794b743291ecb1f61bf0db25f919ecc6ec` |
 | 2 | `templates/seqdex_pool_2` | `a66d00a30013ddc6e0fbefd4f5d6375bccf864dc1a77851be129d0eb21a756d8` | `81e738ca111efce4e5b03e484eeed761958c8fb6b794a651e14eb5cfc8441cb5` |
 | 1 | `templates/seqdex_pool` | `770bbf39eb4505312f6e5ac3ae7d54c79384e8fcd625917b2ca19c2a092771eb` | `ce898f6e75efe7c9755e14536180b39d50ec6d79eefd0ce3e3b60fd05c34474c` |
 
+Version 3 is version 2 with the staker fee, four outputs to an input, and an
+in-program `BASE != QUOTE` check on every fill and pair
+([`seqdex-staker-fee.md`](seqdex-staker-fee.md)). Every new pool uses version 3.
+
 Version 2 is version 1 with one more rule: no spend carries an issuance on
 either pool input (`unwrap(jet::issuance(jet::current_index()))` is `None` on every
-path, and on a fill `unwrap(jet::issuance(partner))` is also `None`). Every new pool
-uses version 2; version 1 coins already resting remain spendable under version 1
-until withdrawn.
+path, and on a fill `unwrap(jet::issuance(partner))` is also `None`). Coins already
+resting under version 1 or 2 remain spendable under it until withdrawn.
 
 ```
 P2TR(NUMS, TapBranch(TapLeaf_0xbe(pool), H_TapData(terms)))
@@ -79,6 +90,18 @@ back to at a profit until each side reaches its reserve. A reserve of at least
 one atom keeps both coins in existence.
 
 ## The round order
+
+### Round order versions
+
+| Version | Template | Root | Template hash |
+|---|---|---|---|
+| 2 | `templates/seqdex_round_order_2` | `b2d9c61153cff652ab33e18beecbf21755cb3c67637525b53c656792abcd34ac` | `87bb1065e79cefb728f03444151c2ca13fa73295d2f1a9396804f9c2e1b3e137` |
+| 1 | `templates/seqdex_round_order` | `270257e102fb0bf65f1c163ca392c49157a0acb9f1eaafe2016914b61720e3e7` | `beb7d0004a13958214cf9968a82ddf8dc24b4e0cfcddc0d84f49a8d38338d254` |
+
+Version 2 is version 1 with the staker fee, four outputs to an input
+([`seqdex-staker-fee.md`](seqdex-staker-fee.md)), and the rule that no spend carries
+an issuance on the order's input. Version 1 already refuses an annex. Every new
+round order uses version 2; version 1 coins already resting are spent as before.
 
 The data leaf, 188 bytes:
 
