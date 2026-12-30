@@ -1,6 +1,6 @@
 /* A SeqDEX pool, `seqdex/pool` version 3: a maker's two coins, one of BASE and
  * one of QUOTE, at one address, which anyone fills from either side at the
- * pool's quotes, 5 basis points of each payment going to the stakers, and which
+ * pool's quotes, FEE_BPS basis points of each payment going to the stakers, and which
  * only the maker withdraws. Version 2 (templates/seqdex_pool_2) is the same pool
  * without the staker fee, and with two outputs to an input in place of four.
  *
@@ -22,6 +22,8 @@
  *   RESERVE_BASE   the least BASE a fill that pays BASE out leaves in the pool
  *   RESERVE_QUOTE  the least QUOTE a fill that pays QUOTE out leaves
  *   MAKER_KEY      the x-only key that withdraws
+ *   FEE_BPS     staker fee in basis points (0..9999)
+ *   FEE_SCRIPT  SHA256 of the fee destination scriptPubKey
  *
  * A pool is two coins at this address, the BASE coin at input j and the QUOTE
  * coin at input j+1. The BASE coin judges the whole move; it owns outputs 4j to
@@ -53,14 +55,10 @@
  *             zero quote). It owes no fee.
  *
  * The fee. The gross payment is exactly the one stated above. The fee is
- * floor(gross * 5 / 10,000) = floor(gross / 2,000), and the maker gets the
- * gross less the fee. A gross of 2,000 atoms or more owes at least one atom,
- * paid at output 4j+3 to the keyless seqdex/fee-drip version 1 covenant
- *
- *     51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659
- *
- * in the payment asset, explicitly and with no nonce. A gross under 2,000
- * atoms owes nothing: no fee output is made, and output 4j+3 is not read. The
+ * floor(gross * FEE_BPS / 10,000), and the maker gets the gross less
+ * the fee. Output 4j+3 pays a positive fee in the payment asset
+ * to the script hashed by FEE_SCRIPT, explicitly and with no nonce.
+ * When the fee rounds to zero, the program skips that output. The
  * spender says which in FEE, and the program holds FEE to the gross: a fee left
  * out where one is due is refused, and so is one of zero atoms, or one atom
  * over or under. One credit and one fee satisfy a fill, and no others.
@@ -87,7 +85,7 @@
 // include staker_fee
 
 /* The data leaf's hash over the terms, in the template's order. */
-fn terms_leaf(assets: (u256, u256), bid: (u64, u64), ask: (u64, u64), floors: (u64, u64, u64), key: Pubkey) -> u256 {
+fn terms_leaf(fees: (u64, u256), assets: (u256, u256), bid: (u64, u64), ask: (u64, u64), floors: (u64, u64, u64), key: Pubkey) -> u256 {
     let (base, quote): (u256, u256) = assets;
     let (bid_num, bid_den): (u64, u64) = bid;
     let (ask_num, ask_den): (u64, u64) = ask;
@@ -103,6 +101,9 @@ fn terms_leaf(assets: (u256, u256), bid: (u64, u64), ask: (u64, u64), floors: (u
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, reserve_base);
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, reserve_quote);
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, key);
+    let (bps, destination): (u64, u256) = fees;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, bps);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, destination);
     jet::sha_256_ctx_8_finalize(ctx)
 }
 
@@ -144,7 +145,7 @@ fn moves(db: u64, min_lot: u64) {
     assert!(jet::lt_64(0, db));
 }
 
-fn fill(assets: (u256, u256), bid: (u64, u64), ask: (u64, u64), floors: (u64, u64, u64), how: (bool, bool)) {
+fn fill(fees: (u64, u256), assets: (u256, u256), bid: (u64, u64), ask: (u64, u64), floors: (u64, u64, u64), how: (bool, bool)) {
     let (base, quote): (u256, u256) = assets;
     let (bid_num, bid_den): (u64, u64) = bid;
     let (ask_num, ask_den): (u64, u64) = ask;
@@ -177,7 +178,7 @@ fn fill(assets: (u256, u256), bid: (u64, u64), ask: (u64, u64), floors: (u64, u6
             moves(db, min_lot);
             assert!(jet::le_64(reserve_base, x1));
             // gross = ceil(db * ask_num / ask_den) of QUOTE
-            staker_fee_exact(staker_fee_gross(minus(y1, y0), quote, fee_at, has_fee), db, ask_num, ask_den);
+            staker_fee_exact(staker_fee_gross(minus(y1, y0), quote, fee_at, has_fee, fees), db, ask_num, ask_den);
         },
         false => {
             let x1: u64 = successor(credit, base);
@@ -185,7 +186,7 @@ fn fill(assets: (u256, u256), bid: (u64, u64), ask: (u64, u64), floors: (u64, u6
             let dq: u64 = minus(y0, y1);
             assert!(jet::le_64(reserve_quote, y1));
             // gross = ceil(dq * bid_den / bid_num) of BASE
-            let gross: u64 = staker_fee_gross(minus(x1, x0), base, fee_at, has_fee);
+            let gross: u64 = staker_fee_gross(minus(x1, x0), base, fee_at, has_fee, fees);
             moves(gross, min_lot);
             staker_fee_exact(gross, dq, bid_den, bid_num);
         },
@@ -221,6 +222,10 @@ fn main() {
     let reserve_base: u64 = witness::RESERVE_BASE;
     let reserve_quote: u64 = witness::RESERVE_QUOTE;
     let maker_key: Pubkey = witness::MAKER_KEY;
+    let fee_bps: u64 = witness::FEE_BPS;
+    let fee_script: u256 = witness::FEE_SCRIPT;
+    assert!(jet::lt_64(fee_bps, 10000));
+    let fees: (u64, u256) = (fee_bps, fee_script);
 
     // No annex and no asset issuance or reissuance on this input, on any path.
     assert!(is_none::<u256>(jet::current_annex_hash()));
@@ -228,11 +233,11 @@ fn main() {
 
     // The terms are the data leaf's, and the tree is this leaf and the data
     // leaf alone.
-    assert!(jet::eq_256(terms_leaf((base, quote), (bid_num, bid_den), (ask_num, ask_den), (min_lot, reserve_base, reserve_quote), maker_key), unwrap(jet::tappath(0))));
+    assert!(jet::eq_256(terms_leaf(fees, (base, quote), (bid_num, bid_den), (ask_num, ask_den), (min_lot, reserve_base, reserve_quote), maker_key), unwrap(jet::tappath(0))));
     assert!(is_none::<u256>(jet::tappath(1)));
 
     match witness::PATH {
-        Left(how: (bool, bool)) => fill((base, quote), (bid_num, bid_den), (ask_num, ask_den), (min_lot, reserve_base, reserve_quote), how),
+        Left(how: (bool, bool)) => fill(fees, (base, quote), (bid_num, bid_den), (ask_num, ask_den), (min_lot, reserve_base, reserve_quote), how),
         Right(other: Either<(), ()>) => match other {
             Left(u: ()) => pair((base, quote)),
             Right(v: ()) => jet::bip_0340_verify((maker_key, jet::sig_all_hash()), witness::MAKER_SIG),

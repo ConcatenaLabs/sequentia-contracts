@@ -1,7 +1,7 @@
 """X6: the SeqDEX fills that pay the staker fee.
 
 `seqdex/order` version 4, `seqdex/pool` version 3 and `seqdex/round-order`
-version 2 split a fill's gross payment G: floor(G x 5 / 10,000), which is
+version 2 by default split a fill's gross payment G: floor(G x 5 / 10,000), which is
 floor(G / 2,000), to the keyless `seqdex/fee-drip` version 1 covenant, and the
 rest to the maker, both in the asset the fill pays in. The covenant at input k
 owns outputs 4k to 4k+3: the taker's, the maker's credit, what stays in the
@@ -42,16 +42,16 @@ J, A = "Assertion failed inside jet", "Assertion failed"
 RELAY_ANNEX = "Simplicity annex"               # the relay rule's refusals of an annex
 FEE = 30_000                                   # the network fee, in atoms of Z
 FINAL, LOCKED = 0xffffffff, 0xfffffffe
-DRIP_SPK = bytes.fromhex("51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659")
+DRIP_SPK = bytes.fromhex("5120583c3a46f329e53f91c25e80802b3c5a6a6754599c24e52ba1c989039c9c8c4c")
 
 
 def ceil_div(a, b):
     return -(-a // b)
 
 
-def split(gross):
+def split(gross, bps=5):
     """(the maker's credit, the staker fee) of a gross payment."""
-    fee = gross * 5 // 10_000
+    fee = gross * bps // 10_000
     return gross - fee, fee
 
 
@@ -78,6 +78,7 @@ class Instance:
     def __init__(self, t, template, params):
         self.t, self.template = t, template
         sa, desc, _, src = t.loaded[template]
+        params = {"FEE_BPS": u64(5).hex(), "FEE_SCRIPT": sha256(DRIP_SPK).hex(), **params}
         x = sa.derive(desc, params, {})
         assert t.node.getaddressinfo(x["address"]["elementsregtest"])["scriptPubKey"] == x["script_pubkey"]
         (name, (text, body)), = src.items()
@@ -178,7 +179,7 @@ class X6(SimBase, BitcoinTestFramework):
             d = self.sim_measure(tx, i, r)
             assert d["cost_bound_wu"] < d["budget_wu"]
             m["input_%d" % i] = {"path": name, **{k: v for k, v in d.items() if not k.endswith("_hex")}}
-        m["staker_fees"] = [[i, o.nValue.getAmount()] for i, o in enumerate(tx.vout) if bytes(o.scriptPubKey) == DRIP_SPK]
+        m["staker_fees"] = [[i, o.nValue.getAmount()] for i, o in enumerate(tx.vout) if bytes(o.scriptPubKey) in (DRIP_SPK, self.alt_spk)]
         return self.send(tx, label, extra=m)
 
     def reject_annexed(self, tx, label, control, index=0):
@@ -236,23 +237,27 @@ class X6(SimBase, BitcoinTestFramework):
             assert self.fills[t]["cmr"] == body["cmr"] and self.fills[t]["template_hash"] == desc["template_hash"]
             self.rec(t, {"template_hash": desc["template_hash"], "cmr": body["cmr"], "max_cost_wu": body["max_cost_wu"]})
         sa, desc, _, _ = load_template("seqdex_fee_drip")
-        drip = sa.derive(desc, {}, {})
+        drip = sa.derive(desc, {"DRIP_DENOM": u64(1440).hex()}, {})
+        alt = sa.derive(desc, {"DRIP_DENOM": u64(720).hex()}, {})
+        self.alt_spk = bytes.fromhex(alt["script_pubkey"])
         assert bytes.fromhex(drip["script_pubkey"]) == DRIP_SPK
         self.taker_spk = self.wallet_spk()
         self.sk = {n: generate_privkey() for n in ("refund", "maker", "clearer", "other")}
         self.pk = {n: compute_xonly_pubkey(k)[0].hex() for n, k in self.sk.items()}
         self.F = self.coins(24, self.Z, 200_000).pop
         self.orders()
+        self.custom_orders()
         self.pool()
         self.round()
         self.drip(drip)
 
     # ======== seqdex/order version 4 ================================================
-    def order(self, rate, min_lot=1_000, expiry=None):
+    def order(self, rate, min_lot=1_000, expiry=None, bps=5, destination=DRIP_SPK):
         maker_spk = self.wallet_spk()
         inst = Instance(self, "seqdex_order_4", {
             "ASSET_A": internal(self.X).hex(), "ASSET_B": internal(self.Y).hex(), "RATE_NUM": "%016x" % rate[0],
             "RATE_DEN": "%016x" % rate[1], "MIN_LOT": "%016x" % min_lot, "MAKER": sha256(maker_spk).hex(),
+            "FEE_BPS": u64(bps).hex(), "FEE_SCRIPT": sha256(destination).hex(),
             "EXPIRY": "%08x" % (expiry or 400), "REFUND_KEY": self.pk["refund"]})
         inst.maker_spk, inst.rate = maker_spk, rate
         return inst
@@ -365,6 +370,36 @@ class X6(SimBase, BitcoinTestFramework):
         c = self.fund(r.spk, 7_000_000, self.X)
         self.mine_to(int(r.params["EXPIRY"], 16))
         self.refund(r, c, "order/refunded_whole", X)
+
+    def custom_orders(self):
+        gross = 19_999
+        for bps, pay in zip((3, 8, 0), self.coins(3, self.Y, 100_000)):
+            inst = self.order((1, 1), bps=bps, destination=self.alt_spk)
+            coin, fc = self.fund(inst.spk, gross, self.X), self.F()
+            _, fee = split(gross, bps)
+            label = "order/bps_%d" % bps
+
+            def make(paid, destination=self.alt_spk, change=None):
+                slots = {1: self.out(gross - paid, inst.maker_spk, self.Y_OUT)}
+                if paid:
+                    slots[3] = self.out(paid, destination, self.Y_OUT)
+                stack = inst.stack("fill_whole" if paid else "fill_whole_no_fee")
+                if change is not None:
+                    witness = bytearray(stack[0])
+                    witness[change] ^= 1
+                    stack[0] = bytes(witness)
+                return self.finish(self.build([coin], [pay, fc], slots), {0: stack})
+
+            tx = make(fee)
+            # The last byte contains PATH. Flip the low bit of each preceding term.
+            for term, offset in (("bps", -34), ("script", -2)):
+                self.reject(make(fee, change=offset), label + "_wrong_" + term, J, control=tx)
+            self.reject(make(fee + 1), label + "_over", J, control=tx)
+            if fee:
+                self.reject(make(fee - 1), label + "_short", J, control=tx)
+                self.reject(make(fee, DRIP_SPK), label + "_wrong_output", J, control=tx)
+            name, path = ("fill_whole", "Left((false, true))") if fee else ("fill_whole_no_fee", "Left((false, false))")
+            self.proved(tx, {0: (inst, name, path, None, b"")}, label)
 
     def refund(self, inst, coin, label, asset_out):
         expiry, fc = int(inst.params["EXPIRY"], 16), self.F()
@@ -521,7 +556,7 @@ class X6(SimBase, BitcoinTestFramework):
                                                  self.fee(released, self.Y_OUT)])
         cb = bytes.fromhex(inst["leaves"]["fee_drip"]["control_block"])
         for i in range(len(coins)):
-            self.setwit(tx, i, [b"", bytes.fromhex(fills["paths"]["drip"]["program"]), bytes.fromhex(fills["cmr"]), cb])
+            self.setwit(tx, i, [u64(1440), bytes.fromhex(fills["paths"]["drip"]["program"]), bytes.fromhex(fills["cmr"]), cb])
         self.send(tx, "drip/two_fees_released", extra={"inputs": [c.amount for c in coins], "released": released})
 
 

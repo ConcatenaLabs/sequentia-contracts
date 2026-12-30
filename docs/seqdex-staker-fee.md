@@ -1,19 +1,23 @@
 # The staker fee on SeqDEX fills
 
-Three templates pay 5 basis points of every fill to stakers:
+Three templates commit a staker fee rate and destination for every fill.
 
 | Template | Version | Root | Template hash |
 |---|---|---|---|
-| `templates/seqdex_order_4` | `seqdex/order` 4 | `bf90de7c8d50087b8b560c6ae205d3fe97130b434c8e54f442818d48e47da38d` | `927a2fc402275f03dcffbb87c82c005f99d1a9eadadd25cd2413d77ea96eaf17` |
-| `templates/seqdex_pool_3` | `seqdex/pool` 3 | `5ad59354d7000b292bb86f8b7dc3f30261303355ab5b4377e49bb7602df7c238` | `010f91d4d05c10a1ee9d71b136b91f794b743291ecb1f61bf0db25f919ecc6ec` |
-| `templates/seqdex_round_order_2` | `seqdex/round-order` 2 | `b2d9c61153cff652ab33e18beecbf21755cb3c67637525b53c656792abcd34ac` | `87bb1065e79cefb728f03444151c2ca13fa73295d2f1a9396804f9c2e1b3e137` |
+| `templates/seqdex_order_4` | `seqdex/order` 4 | `1bf47c88e48638d779cd99cfc6b4f269c983830e24ae6b964ed7ff7a3e02c28e` | `2dcfaa14368dd11d685fa6bcfd21a3d19828a8714c606b6027942a776c53fc67` |
+| `templates/seqdex_pool_3` | `seqdex/pool` 3 | `a77b101a3b0be6b9acfa9c954a21462ba09b76f67326b19066b4afd688893ace` | `cc8fb0cdf5cee41e10886c99d20bd2c3c021bd65b148ac885cf8a2c4de97c779` |
+| `templates/seqdex_round_order_2` | `seqdex/round-order` 2 | `e3658075e537d10ae63e82bb00fb5f5160818e4da3795afc40c75dd2f5d8694e` | `93541f33d595e17cbe575af174e63c3375c22a7cda05d963cd721266443f0848` |
 
-Each is the version before it ([`seqdex-order.md`](seqdex-order.md),
-[`seqdex-pool-and-round.md`](seqdex-pool-and-round.md)) with the fee, and with
-four outputs to a covenant input in place of two. The terms and the data leaf are
-unchanged. The earlier versions are untouched, and coins resting under them are
-spent as before. `helpers/staker_fee.simf` holds the rule the three share, and
-`crates/sequentia-contracts/src/staker_fee.rs` computes the amounts.
+These versions use four outputs per covenant input. Start with the terms of
+the preceding [order](seqdex-order.md), [pool or round order](seqdex-pool-and-round.md).
+Append `FEE_BPS` (8 bytes, big-endian) and `FEE_SCRIPT` (32 bytes) in that
+order. Every path repeats these bytes in the witness and checks the full data
+leaf. Each template has one CMR across all fee settings.
+
+The new terms change the addresses even at the defaults. Identify the
+template by its hash and use the original spending data for existing coins.
+The shared split check lives in `helpers/staker_fee.simf`. The Rust builders
+live in `crates/sequentia-contracts/src/staker_fee.rs`.
 
 ## The split
 
@@ -21,9 +25,16 @@ A fill's gross payment is what the taker pays at the covenant's price, rounded u
 
 ```
 gross = ceil(amount * num / den)
-fee   = floor(gross * 5 / 10,000) = floor(gross / 2,000)
+fee   = floor(gross * FEE_BPS / 10,000)
 maker = gross - fee
 ```
+
+`FEE_BPS` ranges from 0 to 9,999, with a default of 5. The program computes
+`gross * FEE_BPS - fee * 10,000` with 128-bit products and checked subtraction.
+The difference must be nonnegative and below 10,000. This proves
+`fee * 10,000 <= gross * FEE_BPS < (fee + 1) * 10,000` even at the largest
+`u64` gross. For a gross of 19,999 atoms, rates of 3, 5 and 8 basis points
+give fees of 5, 9 and 15 atoms respectively.
 
 | Fill | `amount` | `num / den` | Payment asset |
 |---|---|---|---|
@@ -56,12 +67,16 @@ So a pool's two coins are `QUOTE` then `BASE` after it sells, and `BASE` then
 `4j+7` and reads none of them.
 
 The credit, the remainder and the fee are explicit and carry no nonce. The fee
-goes to the keyless `seqdex/fee-drip` version 1 covenant
-([`seqdex-fee-drip.md`](seqdex-fee-drip.md)), whose script is a constant of each
-program:
+output must match `FEE_SCRIPT`, the SHA256 of the raw 34-byte
+[`seqdex/fee-drip` scriptPubKey](seqdex-fee-drip.md). Derive that script
+for the intended denominator and check the hash before funding. The fill
+program enforces the committed hash and cannot identify the destination
+covenant from the hash alone. For the default denominator 1,440,
+`FEE_SCRIPT` is `9b23a404d91a40c8938349b6d02052118530a43b9f571de93e1b58f6757f56c9`.
+The corresponding script is
 
 ```
-51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659
+5120583c3a46f329e53f91c25e80802b3c5a6a6754599c24e52ba1c989039c9c8c4c
 ```
 
 No two stride-4 inputs own one output, so no output pays two stride-4 covenants:
@@ -85,19 +100,19 @@ credit out of the maker's own resting coin and letting the taker steal the
 fill. (Likewise, a legacy 2-output order at input `2j+1` must never set `MAKER`
 to a stride-4 covenant's script, whose remainder sits at even output `4j+2`;
 two stride-4 covenants own disjoint windows `[4k..4k+3]`, and `4k+3` pays the
-keyless `seqdex/fee-drip` version 1 script alone.)
+committed fee destination when due.)
 
 ## When no fee is due
 
-A gross under 2,000 atoms owes nothing, and the fill makes no fee output. The
+When `FEE_BPS = 0` or the fee rounds down to zero, the fill makes no fee output. The
 spender says which case it is in `PATH`, by `FEE`, and the program holds `FEE` to
 the amounts:
 
-- `FEE` true: output `4k+3` pays at least one atom, and exactly `floor(gross / 2,000)`,
+- `FEE` true: output `4k+3` pays at least one atom, and exactly `floor(gross * FEE_BPS / 10,000)`,
   where the gross is the credit and the fee together;
-- `FEE` false: the gross is the credit alone, and `floor(gross / 2,000)` is zero.
+- `FEE` false: the gross is the credit alone, and `floor(gross * FEE_BPS / 10,000)` is zero.
 
-Both cases also require the gross to be exactly the price. So a gross of 1,999
+Both cases also require the gross to be exactly the price. At 5 basis points a gross of 1,999
 is paid only as a credit of 1,999 with `FEE` false, and a gross of 2,000 only as a
 credit of 1,999 and a fee of 1 with `FEE` true. The credits are equal; the price
 tells the two apart. With `FEE` false the program does not read output `4k+3`,
@@ -112,7 +127,7 @@ transaction pays its network fee in. A staker fee of a few atoms is dust, and no
 relayed, when the network fee is in the payment asset; it relays when the network
 fee is in any other asset. This is relay policy: a block may hold either.
 
-**Splitting a fill.** A fill cut into pieces of under 2,000 atoms of payment each
+**Splitting a fill.** At 5 basis points a fill cut into pieces of under 2,000 atoms of payment each
 owes no fee. One order fills once in a transaction, so each piece needs a
 transaction of its own, and pays its network fee. `MIN_LOT` bounds how small a
 piece can be.
@@ -125,24 +140,23 @@ pool to change its quotes pays nothing either.
 
 ## Choosing terms
 
-A pool pays the fee on both sides, so a pool whose `BID` equals its `ASK` loses 5
-basis points each way to anyone who buys from it and sells back at its own
-quotes. It breaks even when
+A pool pays the fee on both sides. Ignoring rounding, it avoids a loss on a
+round trip when
 
 ```
-BID <= ASK * (1 - 0.0005)^2
+BID <= ASK * (1 - FEE_BPS / 10,000)^2
 ```
 
-which is a spread of about 10 basis points. `BASE` and `QUOTE` must differ:
+This requires a spread of about 10 basis points at the default rate.
+`BASE` and `QUOTE` must differ.
 `seqdex/pool` version 3 enforces `BASE != QUOTE` directly in-program on every
 fill and pair (leaving `withdraw` open so `MAKER_KEY` can always rescue coins
 from a misconfigured address) and in `staker_fee::PoolParams`.
 A pool's `MIN_LOT` is of `BASE` moved, the fee included when `BASE` is what the taker
-pays. A bid of
-zero (`BID_NUM` of 0) buys nothing.
+pays. A bid of zero (`BID_NUM` of 0) buys nothing.
 
 An order or round order that must net at least some price sets its rate or limit
-at that price divided by 0.9995. Its `MAKER` must be a plain key/wallet payout
+at that price divided by `1 - FEE_BPS / 10,000`. Its `MAKER` must be a plain key/wallet payout
 script (validated with `staker_fee::validate_maker_script`), never a covenant
 script of the 2-output layout.
 
@@ -155,28 +169,28 @@ constant in `fills.json`:
 
 | Template | Path | `PATH`'s bits | Program | Witness | Cost bound | Budget |
 |---|---|---|---|---|---|---|
-| `seqdex/order` v4 | `fill` | `011` | 1,463 B | 157 B | 428 WU | 6,946 WU |
-|  | `fill_no_fee` | `010` | 1,357 B | 157 B | 394 WU | 6,522 WU |
-|  | `fill_whole` | `001` | 1,352 B | 157 B | 385 WU | 6,502 WU |
-|  | `fill_whole_no_fee` | `000` | 1,250 B | 157 B | 350 WU | 6,094 WU |
-|  | `refund_height` | `1`, signature | 547 B | 221 B | 260 WU | 3,538 WU |
-|  | `refund_time` | `1`, signature | 546 B | 221 B | 260 WU | 3,534 WU |
-| `seqdex/pool` v3 | `sell` | `011` | 1,758 B | 153 B | 575 WU | 8,110 WU |
-|  | `sell_no_fee` | `010` | 1,653 B | 153 B | 541 WU | 7,690 WU |
-|  | `buy` | `001` | 1,769 B | 153 B | 582 WU | 8,154 WU |
-|  | `buy_no_fee` | `000` | 1,663 B | 153 B | 548 WU | 7,730 WU |
-|  | `pair` | `10` | 840 B | 153 B | 324 WU | 4,438 WU |
-|  | `withdraw` | `11`, signature | 598 B | 217 B | 317 WU | 3,726 WU |
-| `seqdex/round-order` v2 | `fill` | `0110`, `N`, `D`, signature | 2,028 B | 269 B | 743 WU | 9,662 WU |
-|  | `fill_flip` | `0111`, `N`, `D`, signature | 2,032 B | 269 B | 743 WU | 9,678 WU |
-|  | `fill_no_fee` | `0100`, `N`, `D`, signature | 1,919 B | 269 B | 709 WU | 9,226 WU |
-|  | `fill_flip_no_fee` | `0101`, `N`, `D`, signature | 1,924 B | 269 B | 709 WU | 9,246 WU |
-|  | `fill_whole` | `0010`, `N`, `D`, signature | 1,909 B | 269 B | 697 WU | 9,186 WU |
-|  | `fill_whole_flip` | `0011`, `N`, `D`, signature | 1,913 B | 269 B | 697 WU | 9,202 WU |
-|  | `fill_whole_no_fee` | `0000`, `N`, `D`, signature | 1,804 B | 269 B | 662 WU | 8,766 WU |
-|  | `fill_whole_flip_no_fee` | `0001`, `N`, `D`, signature | 1,808 B | 269 B | 662 WU | 8,782 WU |
-|  | `refund_height` | `1`, signature | 592 B | 253 B | 298 WU | 3,854 WU |
-|  | `refund_time` | `1`, signature | 592 B | 253 B | 298 WU | 3,854 WU |
+| `seqdex/order` v4 | `fill` | `011` | 1,623 B | 197 B | 570 WU | 7,746 WU |
+|  | `fill_no_fee` | `010` | 1,546 B | 197 B | 533 WU | 7,438 WU |
+|  | `fill_whole` | `001` | 1,513 B | 197 B | 526 WU | 7,306 WU |
+|  | `fill_whole_no_fee` | `000` | 1,436 B | 197 B | 489 WU | 6,998 WU |
+|  | `refund_height` | `1`, signature | 664 B | 261 B | 360 WU | 4,174 WU |
+|  | `refund_time` | `1`, signature | 664 B | 261 B | 360 WU | 4,174 WU |
+| `seqdex/pool` v3 | `sell` | `011` | 1,933 B | 193 B | 734 WU | 8,970 WU |
+|  | `sell_no_fee` | `010` | 1,855 B | 193 B | 698 WU | 8,658 WU |
+|  | `buy` | `001` | 1,944 B | 193 B | 742 WU | 9,014 WU |
+|  | `buy_no_fee` | `000` | 1,867 B | 193 B | 705 WU | 8,706 WU |
+|  | `pair` | `10` | 967 B | 193 B | 438 WU | 5,106 WU |
+|  | `withdraw` | `11`, signature | 722 B | 257 B | 431 WU | 4,390 WU |
+| `seqdex/round-order` v2 | `fill` | `0110`, `N`, `D`, signature | 2,195 B | 309 B | 897 WU | 10,490 WU |
+|  | `fill_flip` | `0111`, `N`, `D`, signature | 2,200 B | 309 B | 897 WU | 10,510 WU |
+|  | `fill_no_fee` | `0100`, `N`, `D`, signature | 2,115 B | 309 B | 861 WU | 10,170 WU |
+|  | `fill_flip_no_fee` | `0101`, `N`, `D`, signature | 2,120 B | 309 B | 861 WU | 10,190 WU |
+|  | `fill_whole` | `0010`, `N`, `D`, signature | 2,078 B | 309 B | 850 WU | 10,022 WU |
+|  | `fill_whole_flip` | `0011`, `N`, `D`, signature | 2,082 B | 309 B | 850 WU | 10,038 WU |
+|  | `fill_whole_no_fee` | `0000`, `N`, `D`, signature | 2,001 B | 309 B | 814 WU | 9,714 WU |
+|  | `fill_whole_flip_no_fee` | `0001`, `N`, `D`, signature | 2,005 B | 309 B | 814 WU | 9,730 WU |
+|  | `refund_height` | `1`, signature | 710 B | 293 B | 408 WU | 4,486 WU |
+|  | `refund_time` | `1`, signature | 709 B | 293 B | 408 WU | 4,482 WU |
 
 The bits are `0PF` for an order, `0SF` for a pool and `0PF` then `FLIP` for a round order.
 
@@ -187,10 +201,13 @@ buys, 4 weight units a byte and 50 more. No path uses more than a tenth of its
 budget, and none needs an annex.
 
 The digest a round's clearer signs is unchanged (`sequentia_contracts::round`).
-`staker_fee::required` and `staker_fee::split` give the amounts,
-`staker_fee::slots` the outputs, `staker_fee::validate_maker_script` and
-`OrderParams` / `PoolParams` / `RoundOrderParams` the instance guards, and
-`Template::pruned_program` the programs.
+Use `staker_fee::set_fee_terms(&mut params, bps, denom)` on a builder's
+`to_param_map()` before `Template::derive` to select a custom rate and get
+the matching output script. Use `staker_fee::required` and `staker_fee::split_at`
+for amounts and `staker_fee::slots` for output positions. The default helper
+`split` uses 5 basis points and `Split::fee_output` uses the 1,440 collector.
+For a custom collector, pay the script returned by `set_fee_terms` when
+`split.has_fee()` is true. Read the path program with `Template::pruned_program`.
 
 ## Measured
 
@@ -199,14 +216,14 @@ on Sequentia Core 25.3.2. Every network fee is in an issued asset.
 
 | Spend | vsize | Covenant inputs: path, cost bound, budget |
 |---|---|---|
-| Partial fill of an order: the order, a payment coin, a fee coin; seven outputs | 1,089 vB | `fill`, 428 WU, 6,946 WU |
-| Two orders filled whole, at inputs 0 and 1; nine outputs | 1,639 vB | `fill_whole`, 385 WU, 6,502 WU; `fill_whole`, 385 WU, 6,502 WU |
-| A gross of 2,000 atoms: a credit of 1,999, a fee of 1 | 982 vB | `fill_whole`, 385 WU, 6,502 WU |
-| A gross of 1,999 atoms: no fee output | 878 vB | `fill_whole_no_fee`, 350 WU, 6,094 WU |
-| An order refunded by height | 517 vB | `refund_height`, 260 WU, 3,538 WU |
-| A pool sells: its two coins, a payment coin, a fee coin; seven outputs | 1,489 vB | `sell`, 575 WU, 8,110 WU; `pair`, 324 WU, 4,438 WU |
-| A pool buys, the same layout | 1,492 vB | `buy`, 582 WU, 8,154 WU; `pair`, 324 WU, 4,438 WU |
-| Both pool coins withdrawn | 867 vB | `withdraw`, 317 WU, 3,726 WU; `withdraw`, 317 WU, 3,726 WU |
-| A round of an ask filled whole and a bid filled in part, two gap coins, a fee coin; ten outputs | 2,213 vB | `fill_whole`, 697 WU, 9,186 WU; `fill_flip`, 743 WU, 9,678 WU |
-| A round order refunded by height | 537 vB | `refund_height`, 298 WU, 3,854 WU |
-| The fee covenant's program spends two of these fees | 1,074 vB | |
+| Partial fill of an order: the order, a payment coin, a fee coin; seven outputs | 1,139 vB | `fill`, 570 WU, 7,746 WU |
+| Two orders filled whole, at inputs 0 and 1; nine outputs | 1,739 vB | `fill_whole`, 526 WU, 7,306 WU; `fill_whole`, 526 WU, 7,306 WU |
+| A gross of 2,000 atoms: a credit of 1,999, a fee of 1 | 1,033 vB | `fill_whole`, 526 WU, 7,306 WU |
+| A gross of 1,999 atoms: no fee output | 935 vB | `fill_whole_no_fee`, 489 WU, 6,998 WU |
+| An order refunded by height | 557 vB | `refund_height`, 360 WU, 4,174 WU |
+| A pool sells: its two coins, a payment coin, a fee coin; seven outputs | 1,585 vB | `sell`, 734 WU, 8,970 WU; `pair`, 438 WU, 5,106 WU |
+| A pool buys, the same layout | 1,588 vB | `buy`, 742 WU, 9,014 WU; `pair`, 438 WU, 5,106 WU |
+| Both pool coins withdrawn | 950 vB | `withdraw`, 431 WU, 4,390 WU; `withdraw`, 431 WU, 4,390 WU |
+| A round of an ask filled whole and a bid filled in part, two gap coins, a fee coin; ten outputs | 2,317 vB | `fill_whole`, 850 WU, 10,022 WU; `fill_flip`, 897 WU, 10,510 WU |
+| A round order refunded by height | 576 vB | `refund_height`, 408 WU, 4,486 WU |
+| The fee covenant's program spends two of these fees | 1,142 vB |  |

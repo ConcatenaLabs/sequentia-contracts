@@ -46,18 +46,20 @@ class Vectors(unittest.TestCase):
                 self.assertEqual(got, want, "%s: %s" % (path, case["name"]))
 
     def test_the_staker_fee_templates_and_the_script_they_pay(self):
+        drip = sa.loads(read(os.path.join(ROOT, "templates", "seqdex_fee_drip", "descriptor.json")))
+        spk = sa.derive(drip, {"DRIP_DENOM": "00000000000005a0"}, {})["script_pubkey"]
+        self.assertEqual(spk, "5120583c3a46f329e53f91c25e80802b3c5a6a6754599c24e52ba1c989039c9c8c4c")
         for name, version, digest in (
-            ("seqdex_order_4", 4, "927a2fc402275f03dcffbb87c82c005f99d1a9eadadd25cd2413d77ea96eaf17"),
-            ("seqdex_pool_3", 3, "010f91d4d05c10a1ee9d71b136b91f794b743291ecb1f61bf0db25f919ecc6ec"),
-            ("seqdex_round_order_2", 2, "87bb1065e79cefb728f03444151c2ca13fa73295d2f1a9396804f9c2e1b3e137"),
+            ("seqdex_order_4", 4, "2dcfaa14368dd11d685fa6bcfd21a3d19828a8714c606b6027942a776c53fc67"),
+            ("seqdex_pool_3", 3, "cc8fb0cdf5cee41e10886c99d20bd2c3c021bd65b148ac885cf8a2c4de97c779"),
+            ("seqdex_round_order_2", 2, "93541f33d595e17cbe575af174e63c3375c22a7cda05d963cd721266443f0848"),
         ):
             d = sa.loads(read(os.path.join(ROOT, "templates", name, "descriptor.json")))
             self.assertEqual((d["template"]["version"], d["template_hash"]), (version, digest), name)
-        drip = sa.loads(read(os.path.join(ROOT, "templates", "seqdex_fee_drip", "descriptor.json")))
-        spk = sa.derive(drip, {}, {})["script_pubkey"]
-        self.assertEqual(spk, "51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659")
-        helper = read(os.path.join(ROOT, "helpers", "staker_fee.simf"))
-        self.assertIn("0x" + hashlib.sha256(bytes.fromhex(spk)).hexdigest(), helper)
+            vectors = json.loads(read(os.path.join(ROOT, "templates", name, "vectors.json")))
+            params = vectors["addresses"][0]["params"]
+            self.assertEqual(params["FEE_SCRIPT"], hashlib.sha256(bytes.fromhex(spk)).hexdigest())
+            self.assertEqual(params["FEE_BPS"], "0000000000000005")
 
     def test_bech32m_matches_bip350(self):
         # BIP350's valid segwit v1 example.

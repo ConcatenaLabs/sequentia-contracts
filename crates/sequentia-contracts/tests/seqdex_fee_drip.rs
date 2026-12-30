@@ -81,6 +81,13 @@ fn exec_input(
     cb_override: Option<ControlBlock>,
     annex: Option<&[u8]>,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let denom = tx.input[k as usize]
+        .witness
+        .script_witness
+        .first()
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_slice()).ok())
+        .map(u64::from_be_bytes)
+        .unwrap_or(DRIP_DIVISOR);
     let cmr = program.commit().cmr();
     let cb = cb_override.unwrap_or_else(fee_drip::control_block);
     if let Some(a) = annex {
@@ -103,7 +110,16 @@ fn exec_input(
         BlockHash::all_zeros(),
     );
     let satisfied = program
-        .satisfy_with_env(WitnessValues::default(), Some(&env))
+        .satisfy_with_env(
+            serde_json::from_str::<WitnessValues>(
+                &json!({
+                    "DRIP_DENOM": {"value": denom.to_string(), "type": "u64"}
+                })
+                .to_string(),
+            )
+            .unwrap(),
+            Some(&env),
+        )
         .map_err(|e| e.to_string())?;
     let node = satisfied.redeem().clone();
     let mut mac = BitMachine::for_program(&node).map_err(|e| e.to_string())?;
@@ -157,19 +173,19 @@ fn golden_vectors_and_asset_independent_derivation_match_pinned_constants() {
     assert_eq!(v0["merkle_root"].as_str(), Some(MERKLE_ROOT_HEX));
     assert_eq!(
         fee_drip::address("tb").unwrap(),
-        "tb1pn55z8kcsmsmh8gqshn0xrptml5gvv4m3f4npf3q8p2hajavlgevsnl8qfl"
+        "tb1ptq7r53hn98jnlywzt6qgq2eutf4xw4zensjw22apexys88yu33xqc7ashq"
     );
     assert_eq!(
         fee_drip::address("ert").unwrap(),
-        "ert1pn55z8kcsmsmh8gqshn0xrptml5gvv4m3f4npf3q8p2hajavlgevs049c4p"
+        "ert1ptq7r53hn98jnlywzt6qgq2eutf4xw4zensjw22apexys88yu33xqy5lgt7"
     );
     assert_eq!(
         v0["address"]["sequentia-testnet"].as_str(),
-        Some("tb1pn55z8kcsmsmh8gqshn0xrptml5gvv4m3f4npf3q8p2hajavlgevsnl8qfl")
+        Some("tb1ptq7r53hn98jnlywzt6qgq2eutf4xw4zensjw22apexys88yu33xqc7ashq")
     );
     assert_eq!(
         v0["address"]["elementsregtest"].as_str(),
-        Some("ert1pn55z8kcsmsmh8gqshn0xrptml5gvv4m3f4npf3q8p2hajavlgevs049c4p")
+        Some("ert1ptq7r53hn98jnlywzt6qgq2eutf4xw4zensjw22apexys88yu33xqy5lgt7")
     );
 
     // Every asset uses the exact same deterministic ScriptPubKey.
@@ -183,7 +199,7 @@ fn golden_vectors_and_asset_independent_derivation_match_pinned_constants() {
     }
 
     // Re-sealing as a version 3 descriptor in-memory preserves the exact same
-    // address, CMR, zero-witness schema, and cost bound.
+    // address, CMR, witness schema, and cost bound.
     let raw = std::fs::read_to_string(format!("{DIR}/seqdex_fee_drip.simf")).unwrap();
     let expanded = sequentia_contracts::expand(&raw).unwrap();
     let mut v3_doc = json!({
@@ -193,16 +209,10 @@ fn golden_vectors_and_asset_independent_derivation_match_pinned_constants() {
             "version": TEMPLATE_VERSION,
             "summary": d.template["summary"],
             "internal_key": INTERNAL_KEY_HEX,
-            "params": [],
+            "params": d.template["params"],
             "slots": [],
             "budget": {"per_witness_byte": 4, "offset": 50, "max": 4000050},
-            "tree": {
-                "leaf": "fee_drip",
-                "simplicity": {
-                    "source": "seqdex_fee_drip.simf",
-                    "witness": []
-                }
-            },
+            "tree": d.template["tree"],
             "paths": d.template["paths"],
         },
         "template_hash": "",
@@ -213,10 +223,70 @@ fn golden_vectors_and_asset_independent_derivation_match_pinned_constants() {
     let derived3 = d3
         .model()
         .unwrap()
-        .derive(&BTreeMap::new(), &BTreeMap::new())
+        .derive(
+            &BTreeMap::from([("DRIP_DENOM".into(), format!("{DRIP_DIVISOR:016x}"))]),
+            &BTreeMap::new(),
+        )
         .unwrap();
     assert_eq!(derived3.script_pubkey, SCRIPT_PUBKEY_HEX);
     assert_eq!(derived3.output_key, OUTPUT_KEY_HEX);
+}
+
+#[test]
+fn denominator_bounds_and_witness_binding() {
+    let program = compiled_program();
+    for (denom, total, expected) in [
+        (1, 10, 9),
+        (720, 721, 2),
+        (720, 720, 720),
+        (65535, 65535, 65535),
+        (720, u64::MAX, u64::MAX.div_ceil(720)),
+    ] {
+        let input = DripInput {
+            outpoint: outpoint("custom", 0),
+            asset: asset("custom"),
+            amount: total,
+        };
+        let (mut tx, coins, plan) =
+            fee_drip::build_drip_transaction_for(denom, &[input], None).unwrap();
+        assert_eq!(plan.fee(), expected);
+        assert_eq!(
+            fee_drip::verify_drip_transaction_for(denom, &tx, &coins).unwrap(),
+            plan
+        );
+        assert!(fee_drip::verify_drip_transaction(&tx, &coins).is_err());
+        let stack = &mut tx.input[0].witness.script_witness;
+        assert_eq!(
+            stack[1],
+            fee_drip::pruned_program_bytes(plan.is_sweep()).unwrap()
+        );
+        stack[0] = DRIP_DIVISOR.to_be_bytes().to_vec();
+        assert!(fee_drip::verify_drip_transaction_for(denom, &tx, &coins).is_err());
+    }
+    // Commit the invalid value as well as supplying it in the witness.
+    for denom in [0u64, 65536, u64::MAX] {
+        assert!(fee_drip::derive_output_for(denom).is_err());
+        let params = BTreeMap::from([("DRIP_DENOM".into(), format!("{denom:016x}"))]);
+        let tree = fee_drip::descriptor()
+            .unwrap()
+            .model()
+            .unwrap()
+            .derive(&params, &BTreeMap::new())
+            .unwrap();
+        let cb = ControlBlock::from_slice(&unhex(
+            tree.leaves["fee_drip"].control_block.as_ref().unwrap(),
+        ))
+        .unwrap();
+        let input = DripInput {
+            outpoint: outpoint("bounds", 0),
+            asset: asset("bounds"),
+            amount: 1,
+        };
+        let (mut tx, mut coins, _) = fee_drip::build_drip_transaction(&[input], None).unwrap();
+        coins[0].script_pubkey = Script::from(unhex(&tree.script_pubkey));
+        tx.input[0].witness.script_witness[0] = denom.to_be_bytes().to_vec();
+        assert!(exec_input(&program, tx, &coins, 0, Some(cb), None).is_err());
+    }
 }
 
 #[test]
@@ -619,6 +689,27 @@ fn dust_sweep_enforces_min_seq_at_least_total_and_dust_floor_ceiling() {
 #[test]
 fn full_272_pair_pruning_matrix_matches_fills_json_within_witness_budget() {
     let program = compiled_program();
+    if std::env::var_os("WRITE_FILLS").is_some() {
+        let mut paths = json!({});
+        for (name, amount) in [("drip", 9000), ("sweep", 10)] {
+            let input = DripInput {
+                outpoint: outpoint(name, 0),
+                asset: asset(name),
+                amount,
+            };
+            let (tx, coins, _) = fee_drip::build_drip_transaction(&[input], None).unwrap();
+            let (p, w) = exec_input(&program, tx, &coins, 0, None, None).unwrap();
+            paths[name] = json!({"program": hex(&p), "program_bytes": p.len(),
+                                 "signature": false, "witness_hex": hex(&w)});
+        }
+        let fills =
+            json!({"cmr": CMR_HEX, "fills": 1, "paths": paths, "template_hash": TEMPLATE_HASH_HEX});
+        std::fs::write(
+            format!("{DIR}/fills.json"),
+            serde_json::to_string_pretty(&fills).unwrap() + "\n",
+        )
+        .unwrap();
+    }
     let fills: Value =
         serde_json::from_str(&std::fs::read_to_string(format!("{DIR}/fills.json")).unwrap())
             .unwrap();
@@ -644,7 +735,7 @@ fn full_272_pair_pruning_matrix_matches_fills_json_within_witness_budget() {
         let (dtx, dutxos, _) = fee_drip::build_drip_transaction(&drip_inputs, None).unwrap();
         for k in 0..m {
             let (p, w) = exec_input(&program, dtx.clone(), &dutxos, k as u32, None, None).unwrap();
-            assert!(w.is_empty(), "drip witness must be empty at m={m}, k={k}");
+            assert_eq!(w, DRIP_DIVISOR.to_be_bytes());
             assert_eq!(
                 hex(&p),
                 want_drip,
@@ -667,7 +758,7 @@ fn full_272_pair_pruning_matrix_matches_fills_json_within_witness_budget() {
         assert!(splan.is_sweep());
         for k in 0..m {
             let (p, w) = exec_input(&program, stx.clone(), &sutxos, k as u32, None, None).unwrap();
-            assert!(w.is_empty(), "sweep witness must be empty at m={m}, k={k}");
+            assert_eq!(w, DRIP_DIVISOR.to_be_bytes());
             assert_eq!(
                 hex(&p),
                 want_sweep,
@@ -694,16 +785,23 @@ fn full_272_pair_pruning_matrix_matches_fills_json_within_witness_budget() {
         )
         .unwrap();
         let (p, w) = exec_input(&program, tx, &utxos, 0, None, None).unwrap();
-        assert!(w.is_empty());
+        assert_eq!(w, DRIP_DIVISOR.to_be_bytes());
         assert_eq!(hex(&p), want_drip);
     }
 
     // Verify witness budget covers cost without any annex on both paths.
     for is_sweep in [false, true] {
-        let stack = fee_drip::witness_stack(is_sweep).unwrap();
+        let path = &fills["paths"][if is_sweep { "sweep" } else { "drip" }];
+        let stack = vec![
+            unhex(path["witness_hex"].as_str().unwrap()),
+            unhex(path["program"].as_str().unwrap()),
+            unhex(CMR_HEX),
+            unhex(CONTROL_BLOCK_HEX),
+        ];
         let budget_wu = descriptor3::stack_budget(&stack);
         let cost_milli = descriptor3::read_pruned_cost(&stack[0], &stack[1]).unwrap();
         let cost_wu = cost_milli.div_ceil(1000);
+        println!("sweep={is_sweep} cost={cost_milli} budget={budget_wu}");
         assert!(
             cost_wu <= budget_wu,
             "is_sweep={is_sweep}: cost {cost_wu} WU exceeds budget {budget_wu} WU"
@@ -1154,6 +1252,7 @@ fn adversarial_rejections_each_against_an_accepted_control() {
         let g_x = unhex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
         let g_key = XOnlyPublicKey::from_slice(&g_x).unwrap();
         let leaf_hash = unhex(MERKLE_ROOT_HEX);
+        let terms = unhex(CONTROL_BLOCK_HEX)[33..].to_vec();
         let tweak_tag = h("TapTweak/elements");
         let tweak = sha256::Hash::hash(
             &[&tweak_tag[..], &tweak_tag[..], &g_x[..], &leaf_hash[..]].concat(),
@@ -1169,7 +1268,12 @@ fn adversarial_rejections_each_against_an_accepted_control() {
                 .collect::<Vec<u8>>(),
         );
         let cb_g = ControlBlock::from_slice(
-            &[vec![0xbe | u8::from(parity_g == Parity::Odd)], g_x].concat(),
+            &[
+                vec![0xbe | u8::from(parity_g == Parity::Odd)],
+                g_x,
+                terms.clone(),
+            ]
+            .concat(),
         )
         .unwrap();
         let tx_g = Transaction {
@@ -1225,6 +1329,7 @@ fn adversarial_rejections_each_against_an_accepted_control() {
             &[
                 vec![0xbe | u8::from(parity2 == Parity::Odd)],
                 unhex(NUMS_KEY),
+                terms,
                 sibling.to_vec(),
             ]
             .concat(),

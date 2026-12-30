@@ -15,17 +15,17 @@ tweak, and needs no compiler. The price is checked on 128-bit products, so every
 
 | Version | Template | Root | Template hash |
 |---|---|---|---|
-| 4 | `templates/seqdex_order_4` | `bf90de7c8d50087b8b560c6ae205d3fe97130b434c8e54f442818d48e47da38d` | `927a2fc402275f03dcffbb87c82c005f99d1a9eadadd25cd2413d77ea96eaf17` |
+| 4 | `templates/seqdex_order_4` | `1bf47c88e48638d779cd99cfc6b4f269c983830e24ae6b964ed7ff7a3e02c28e` | `2dcfaa14368dd11d685fa6bcfd21a3d19828a8714c606b6027942a776c53fc67` |
 | 3 | `templates/seqdex_order_3` | `69e4f8aad8a289e611961ad197238cbbff3cc4e785f9f43e18624975a8cf2f2a` | `7903309047348c73235aa213718ce93cabfb7ce1434288715def34b199f4d8e7` |
 | 2 | `templates/seqdex_order_2` | `5f0819996f39cf22adfaa0da711a99dd0e06379e901c585c0db56ecd3d1f1cca` | `5e5a45fe64b85134c8f3706f0f21abfacb871c40cae4f449406ba6f86fa03cdd` |
 | 1 | `templates/seqdex_order` | `f9b42b838b6295f4f376760fbb02eed9cb20f872f07ee4b9df7273d26822ee44` | `322c0e596e9552a4c20f6a7f9ed518013a50076ec8b2b9005fd032077ebcd157` |
 
-Version 4 is version 3 with the staker fee: 5 basis points of a fill's payment go
+Version 4 adds the staker fee. By default 5 basis points of a fill's payment go
 to the keyless fee covenant and the rest to the maker, and the order at input `k`
 owns outputs `4k` to `4k+3`. Its credit is at `4k+1`, its remainder at `4k+2` and
 the fee at `4k+3`, and the payment is exact, neither under nor over the price.
-[`seqdex-staker-fee.md`](seqdex-staker-fee.md) specifies it. The terms, the data
-leaf and the refund are version 3's.
+[`seqdex-staker-fee.md`](seqdex-staker-fee.md) specifies it. The data leaf appends
+`FEE_BPS` and `FEE_SCRIPT` to version 3's terms. The refund remains fee-free.
 
 Version 3 is version 2 with one more rule: no spend carries an issuance on the
 order's input (`unwrap(jet::issuance(jet::current_index()))` is `None`). Because a fill

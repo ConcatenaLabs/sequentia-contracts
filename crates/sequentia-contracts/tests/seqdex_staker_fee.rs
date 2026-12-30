@@ -222,7 +222,19 @@ fn jet_tx_hash(env: &ElementsEnv<Arc<Transaction>>) -> [u8; 32] {
 /// transaction as it stands, an annex included.
 fn run(t: &Template, terms: &Terms, tx: &Transaction, utxos: &[TxOut], k: u32, path: &str, annex: Option<&[u8]>)
     -> Result<Spent, String> {
-    let (spk, cbb) = t.derive(terms);
+    run_with_terms(t, (terms, terms), tx, utxos, k, path, annex)
+}
+
+fn run_with_terms(
+    t: &Template,
+    (committed, terms): (&Terms, &Terms),
+    tx: &Transaction,
+    utxos: &[TxOut],
+    k: u32,
+    path: &str,
+    annex: Option<&[u8]>,
+) -> Result<Spent, String> {
+    let (spk, cbb) = t.derive(committed);
     assert_eq!(utxos[k as usize].script_pubkey.as_bytes(), &spk[..], "the coin is not at the instance's script");
     let mut tx = tx.clone();
     if let Some(a) = annex {
@@ -494,6 +506,65 @@ fn each_kind(check: impl Fn(Kind) + Sync) {
         for kind in KINDS {
             let check = &check;
             scope.spawn(move || check(kind));
+        }
+    });
+}
+
+#[test]
+fn custom_rates_and_destination_on_every_fill() {
+    let destination = unhex(&fee_drip::derive_output_for(720).unwrap().script_pubkey);
+    let hash = sha256::Hash::hash(&destination).to_byte_array();
+    each_kind(|kind| {
+        let mut terms = priced(kind, kind.template().base(), (1, 1));
+        terms.set("FEE_SCRIPT", &hash);
+        for bps in [0, 3, 8, 9999] {
+            terms.set_num("FEE_BPS", bps);
+            for gross in [3333, 3334, 19_999, u64::MAX - 1] {
+                let split = staker_fee::split_at(gross, bps).unwrap();
+                assert_eq!(split.fee as u128, gross as u128 * bps as u128 / 10_000);
+                let make = |fee| {
+                    Fill::build(kind, terms.clone(), 0, gross, (1, 1), gross - fee, fee).with(|f| {
+                        if fee > 0 {
+                            f.at(3).script_pubkey = Script::from(destination.clone());
+                        }
+                    })
+                };
+                let f = make(split.fee);
+                f.accepted(split.has_fee(), "custom fee");
+                if gross == 3333 && bps == 0 {
+                    // With a zero fee the destination goes unread at the output,
+                    // but the witness still has to match both committed terms.
+                    let mut wrong_rate = terms.clone();
+                    wrong_rate.set_num("FEE_BPS", 1);
+                    let mut wrong_script = terms.clone();
+                    wrong_script.set("FEE_SCRIPT", &fee_drip::script_pubkey_hash());
+                    for wrong in [wrong_rate, wrong_script] {
+                        assert!(run_with_terms(
+                            kind.template(),
+                            (&terms, &wrong),
+                            &f.tx,
+                            &f.utxos,
+                            0,
+                            &f.path(false),
+                            None
+                        )
+                        .is_err());
+                    }
+                }
+                if gross == 19_999 {
+                    make(split.fee + 1).refused("fee one atom high");
+                    if split.has_fee() {
+                        make(split.fee - 1).refused("fee one atom low");
+                        f.with(|f| f.at(3).script_pubkey = fee_drip::script_pubkey())
+                            .refused("default destination");
+                    }
+                }
+            }
+        }
+        for bps in [10_000, u64::MAX] {
+            assert!(staker_fee::split_at(1, bps).is_err());
+            terms.set_num("FEE_BPS", bps);
+            Fill::build(kind, terms.clone(), 0, 10_000, (1, 1), 10_000, 0).refused("invalid rate");
         }
     });
 }
@@ -1055,6 +1126,21 @@ fn a_refund_and_a_withdrawal_take_everything_and_owe_nothing() {
         for (coin, o) in utxos.iter().zip(&tx.output) {
             assert_eq!((coin.asset, coin.value), (o.asset, o.value), "{name} takes less than the coin");
         }
+        // A signature alone would suffice on these paths if the program
+        // skipped the range check on the committed fee rate.
+        for bps in [10_000, u64::MAX] {
+            let mut invalid = terms.clone();
+            invalid.set_num("FEE_BPS", bps);
+            let (spk, _) = t.derive(&invalid);
+            let moved: Vec<_> = utxos
+                .iter()
+                .map(|u| TxOut {
+                    script_pubkey: Script::from(spk.clone()),
+                    ..u.clone()
+                })
+                .collect();
+            assert!(run(t, &invalid, &tx, &moved, k, path, None).is_err());
+        }
         // Another key does not.
         let mut other = terms.clone();
         let field = if t.dir == "seqdex_pool_3" { "MAKER_KEY" } else { "REFUND_KEY" };
@@ -1191,8 +1277,13 @@ fn pins(t: &'static Template, paths: &[(&str, &str, bool)]) {
                 let target: u128 = if fee { 5_000_000 } else { 900 };
                 // The amount the target buys, and no more than a coin holds.
                 let amount = (target * price.1 as u128 / price.0 as u128)
-                    .clamp(terms.num("MIN_LOT") as u128, u64::MAX as u128 - 1) as u64;
-                let s = split(required(amount, price.0, price.1).unwrap());
+                    .clamp(terms.num("MIN_LOT") as u128, u64::MAX as u128 - 1)
+                    as u64;
+                let s = staker_fee::split_at(
+                    required(amount, price.0, price.1).unwrap(),
+                    terms.num("FEE_BPS"),
+                )
+                .unwrap();
                 if s.has_fee() != fee {
                     // At this price one atom costs 2,000 or more, so every
                     // fill owes a fee, or all a coin holds costs less, so none does.

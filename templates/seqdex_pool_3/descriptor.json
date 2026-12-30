@@ -68,17 +68,29 @@
         "name": "MAKER_KEY",
         "role": "pubkey",
         "type": "Pubkey"
+      },
+      {
+        "label": "Staker fee in basis points (0 to 9999, default 5)",
+        "name": "FEE_BPS",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "SHA256 of the selected seqdex/fee-drip scriptPubKey",
+        "name": "FEE_SCRIPT",
+        "role": "script_hash",
+        "type": "u256"
       }
     ],
     "paths": [
       {
-        "effect": "A fill in which the pool sells BASE: the BASE coin at input j, the pool's QUOTE coin at input j+1; the pool again, at this same script, is QUOTE at output 4j+1 and BASE at output 4j+2. The pool pays out at least MIN_LOT of BASE and keeps at least RESERVE_BASE. The gross payment G is exactly ceil(BASE paid out x ASK_NUM / ASK_DEN) of QUOTE: the pool takes in G - floor(G / 2,000), and when floor(G / 2,000) is at least one atom, output 4j+3 pays it, 5 basis points, in QUOTE to the staker fee covenant seqdex/fee-drip version 1 (FEE is true; false when G is under 2,000 and no fee is due). Output 4j is the taker's. PATH is Left((true, FEE)).",
+        "effect": "A fill in which the pool sells BASE: the BASE coin at input j, the pool's QUOTE coin at input j+1; the pool again, at this same script, is QUOTE at output 4j+1 and BASE at output 4j+2. The pool pays out at least MIN_LOT of BASE and keeps at least RESERVE_BASE. The gross payment G is exactly ceil(BASE paid out x ASK_NUM / ASK_DEN) of QUOTE: the pool takes in G - floor(G x FEE_BPS / 10,000), and when floor(G x FEE_BPS / 10,000) is at least one atom, output 4j+3 pays it in QUOTE to the script hashed by FEE_SCRIPT (FEE is true; false when no fee is due). Output 4j is the taker's. PATH is Left((true, FEE)).",
         "leaf": "pool",
         "name": "sell",
         "who": "anyone"
       },
       {
-        "effect": "A fill in which the pool buys BASE, the coins at the same inputs; the pool again is BASE at output 4j+1 and QUOTE at output 4j+2, at least RESERVE_QUOTE. The gross payment G is exactly ceil(QUOTE paid out x BID_DEN / BID_NUM) of BASE, at least MIN_LOT: the pool takes in G - floor(G / 2,000), and when floor(G / 2,000) is at least one atom, output 4j+3 pays it, 5 basis points, in BASE to the staker fee covenant seqdex/fee-drip version 1 (FEE is true; false when G is under 2,000 and no fee is due). Output 4j is the taker's. PATH is Left((false, FEE)).",
+        "effect": "A fill in which the pool buys BASE, the coins at the same inputs; the pool again is BASE at output 4j+1 and QUOTE at output 4j+2, at least RESERVE_QUOTE. The gross payment G is exactly ceil(QUOTE paid out x BID_DEN / BID_NUM) of BASE, at least MIN_LOT: the pool takes in G - floor(G x FEE_BPS / 10,000), and when floor(G x FEE_BPS / 10,000) is at least one atom, output 4j+3 pays it in BASE to the script hashed by FEE_SCRIPT (FEE is true; false when no fee is due). Output 4j is the taker's. PATH is Left((false, FEE)).",
         "leaf": "pool",
         "name": "buy",
         "who": "anyone"
@@ -97,20 +109,20 @@
       }
     ],
     "slots": [],
-    "summary": "A SeqDEX pool: a maker's two coins, one of each asset, that anyone fills from either side at the pool's bid and ask, 5 basis points of each payment going to the staker fee covenant, never below its reserve, and that only the maker withdraws, with no fee. No spend carries an annex or an issuance on either pool input.",
+    "summary": "A SeqDEX pool: a maker's two coins, one of each asset, that anyone fills from either side at the pool's bid and ask, FEE_BPS basis points of each payment going to the staker fee covenant, never below its reserve, and that only the maker withdraws, with no fee. No spend carries an annex or an issuance on either pool input.",
     "tree": {
       "branch": [
         {
           "leaf": "pool",
           "simplicity": {
-            "cmr": "5ad59354d7000b292bb86f8b7dc3f30261303355ab5b4377e49bb7602df7c238",
+            "cmr": "a77b101a3b0be6b9acfa9c954a21462ba09b76f67326b19066b4afd688893ace",
             "compiler": {
               "name": "simplicityhl",
               "version": "0.7.2"
             },
-            "max_cost_wu": 582,
+            "max_cost_wu": 742,
             "source": "seqdex_pool_3.simf",
-            "source_sha256": "5d8958168ba648b32782e79647e6c8ac45e39498692a1725d5ed34418b063c7a",
+            "source_sha256": "0e9021b13eb13330a9aad5a00e8818faa5ffea58814974aa920208e2ce8705d4",
             "witness": [
               {
                 "name": "BASE",
@@ -163,6 +175,16 @@
                 "type": "Pubkey"
               },
               {
+                "name": "FEE_BPS",
+                "source": "param:FEE_BPS",
+                "type": "u64"
+              },
+              {
+                "name": "FEE_SCRIPT",
+                "source": "param:FEE_SCRIPT",
+                "type": "u256"
+              },
+              {
                 "name": "PATH",
                 "source": "spender",
                 "type": "Either<(bool, bool), Either<(), ()>>"
@@ -186,7 +208,9 @@
             "MIN_LOT",
             "RESERVE_BASE",
             "RESERVE_QUOTE",
-            "MAKER_KEY"
+            "MAKER_KEY",
+            "FEE_BPS",
+            "FEE_SCRIPT"
           ],
           "leaf": "terms"
         }
@@ -194,7 +218,7 @@
     },
     "version": 3
   },
-  "template_hash": "010f91d4d05c10a1ee9d71b136b91f794b743291ecb1f61bf0db25f919ecc6ec",
+  "template_hash": "cc8fb0cdf5cee41e10886c99d20bd2c3c021bd65b148ac885cf8a2c4de97c779",
   "chains": [
     {
       "name": "sequentia-testnet",
@@ -209,41 +233,41 @@
   ],
   "measured": {
     "buy": {
-      "budget_wu": 8154,
-      "cost_bound_wu": 582,
-      "program_bytes": 1769,
+      "budget_wu": 9014,
+      "cost_bound_wu": 742,
+      "program_bytes": 1944,
       "transaction": "the same layout",
-      "vsize": 1492,
-      "weight": 5967,
-      "witness_bytes": 153
+      "vsize": 1588,
+      "weight": 6349,
+      "witness_bytes": 193
     },
     "pair": {
-      "budget_wu": 4438,
-      "cost_bound_wu": 324,
-      "program_bytes": 840,
+      "budget_wu": 5106,
+      "cost_bound_wu": 438,
+      "program_bytes": 967,
       "transaction": "the quote coin beside the sell",
-      "vsize": 1489,
-      "weight": 5956,
-      "witness_bytes": 153
+      "vsize": 1585,
+      "weight": 6338,
+      "witness_bytes": 193
     },
     "record": "harness/records/x6.json",
     "sell": {
-      "budget_wu": 8110,
-      "cost_bound_wu": 575,
-      "program_bytes": 1758,
+      "budget_wu": 8970,
+      "cost_bound_wu": 734,
+      "program_bytes": 1933,
       "transaction": "the pool's two coins, a payment coin and a fee coin; the taker's asset, the pool again, the staker fee, two changes and the network fee",
-      "vsize": 1489,
-      "weight": 5956,
-      "witness_bytes": 153
+      "vsize": 1585,
+      "weight": 6338,
+      "witness_bytes": 193
     },
     "withdraw": {
-      "budget_wu": 3726,
-      "cost_bound_wu": 317,
-      "program_bytes": 598,
+      "budget_wu": 4390,
+      "cost_bound_wu": 431,
+      "program_bytes": 722,
       "transaction": "both coins and a fee coin; each coin to the maker, the fee change and the network fee",
-      "vsize": 867,
-      "weight": 3466,
-      "witness_bytes": 217
+      "vsize": 950,
+      "weight": 3798,
+      "witness_bytes": 257
     }
   }
 }
