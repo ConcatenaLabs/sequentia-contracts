@@ -1,0 +1,46 @@
+/* LMR v1 spends at input zero, with an optional fee sponsor. Reserving index
+ * zero prevents two locked coins from sharing a single rollover. */
+fn lmr_clean(i: u32) {
+    assert!(is_none::<u256>(unwrap(jet::input_annex_hash(i))));
+    assert!(is_none::<u256>(unwrap(jet::input_pegin(i))));
+    assert!(is_none::<bool>(unwrap(jet::issuance(i))));
+}
+
+fn lmr_input(asset: u256, limit: u64) -> (u64, u32) {
+    assert!(jet::eq_256(jet::internal_key(),
+        0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0));
+    assert!(is_none::<u256>(jet::tappath(1)));
+    assert!(jet::eq_32(jet::current_index(), 0));
+    lmr_clean(0);
+    match jet::eq_32(jet::num_inputs(), 1) {
+        true => (),
+        false => {
+            assert!(jet::eq_32(jet::num_inputs(), 2));
+            lmr_clean(1);
+        },
+    };
+    assert!(jet::lt_32(unwrap(jet::input_sequence(0)), 0xffffffff));
+    let height: u32 = jet::tx_lock_height();
+    assert!(jet::lt_32(jet::lock_time(), 500000000));
+    let (id, value): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(id, asset));
+    assert!(jet::lt_64(0, value));
+    assert!(jet::le_64(value, limit));
+    (value, height)
+}
+
+/* Shared encoding used both to construct and to redeem the vest output. */
+fn lmr_terms(asset: u256, maker: Pubkey, total: u64, start: u32, end: u32, lock: u32) -> u256 {
+    assert!(jet::lt_32(start, end));
+    assert!(jet::le_32(start, lock));
+    assert!(jet::le_32(lock, end));
+    assert!(jet::lt_32(end, 500000000));
+    let ctx: Ctx8 = jet::tapdata_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, maker);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, total);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, start);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, end);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, lock);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
