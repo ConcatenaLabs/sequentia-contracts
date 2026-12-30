@@ -1,0 +1,227 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/round-order",
+    "params": [
+      {
+        "label": "The asset the order sells, which the coin holds",
+        "name": "ASSET_A",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The asset a fill pays in",
+        "name": "ASSET_B",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Limit, before the staker fee: the order accepts no less than LIMIT_NUM atoms of ASSET_B for every LIMIT_DEN atoms of ASSET_A",
+        "name": "LIMIT_NUM",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "Limit denominator, before the staker fee: LIMIT_NUM atoms of ASSET_B for every LIMIT_DEN atoms of ASSET_A",
+        "name": "LIMIT_DEN",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "Least a fill takes, and least a remainder holds, in ASSET_A",
+        "name": "MIN_LOT",
+        "role": "amount",
+        "type": "u64"
+      },
+      {
+        "label": "The maker's key/wallet payout script, which every fill pays (never a 2-output covenant script)",
+        "name": "MAKER",
+        "role": "script_hash",
+        "type": "u256"
+      },
+      {
+        "label": "From this lock time the refund key may take the coin back: below 500,000,000 a block height, else a Unix time compared with the median time past",
+        "name": "EXPIRY",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "The key that takes the coin back after EXPIRY",
+        "name": "REFUND_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "The clearer: only a round this key signs fills the order",
+        "name": "CLEARER",
+        "role": "pubkey",
+        "type": "Pubkey"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Fills the order in part in a round: the round's last output publishes its one price, N of QUOTE per D of BASE, for the order's two assets, at least the limit. The gross payment G is exactly ceil(fill x rate) of ASSET_B at that price: output 4k+1 pays MAKER G - floor(G / 2,000), and when floor(G / 2,000) is at least one atom, output 4k+3 pays it, 5 basis points, in ASSET_B to the staker fee covenant seqdex/fee-drip version 1 (FEE is true; false when G is under 2,000 and no fee is due). Output 4k+2 holds the remainder, at least MIN_LOT, at this same script. Output 4k is the round's. CLEARER signs the round transaction. This coin is input k. PATH is Left((true, (FEE, (FLIP, (N, D))))).",
+        "leaf": "order",
+        "name": "fill",
+        "who": "CLEARER"
+      },
+      {
+        "effect": "Fills the whole order in a round, as fill with no remainder; output 4k+2 is the round's. PATH is Left((false, (FEE, (FLIP, (N, D))))).",
+        "leaf": "order",
+        "name": "fill_whole",
+        "who": "CLEARER"
+      },
+      {
+        "effect": "Once the transaction's lock time reaches EXPIRY, the refund key takes the whole coin, owing no staker fee, signing the whole transaction. PATH is Right(()).",
+        "leaf": "order",
+        "name": "refund",
+        "who": "REFUND_KEY"
+      }
+    ],
+    "slots": [],
+    "summary": "A SeqDEX round order: filled, in part or in whole, only in a clearing round its clearer signs, at the one price the round publishes in its last output and never below its limit, 5 basis points of the payment going to the staker fee covenant; after expiry the refund key takes it back with no fee. No spend carries an annex or an issuance on this input.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "order",
+          "simplicity": {
+            "cmr": "b2d9c61153cff652ab33e18beecbf21755cb3c67637525b53c656792abcd34ac",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 743,
+            "source": "seqdex_round_order_2.simf",
+            "source_sha256": "499a13e62f1f9598f6c184f9607025742ebe687eae93331b641e74c70e181649",
+            "witness": [
+              {
+                "name": "ASSET_A",
+                "source": "param:ASSET_A",
+                "type": "u256"
+              },
+              {
+                "name": "ASSET_B",
+                "source": "param:ASSET_B",
+                "type": "u256"
+              },
+              {
+                "name": "LIMIT_NUM",
+                "source": "param:LIMIT_NUM",
+                "type": "u64"
+              },
+              {
+                "name": "LIMIT_DEN",
+                "source": "param:LIMIT_DEN",
+                "type": "u64"
+              },
+              {
+                "name": "MIN_LOT",
+                "source": "param:MIN_LOT",
+                "type": "u64"
+              },
+              {
+                "name": "MAKER",
+                "source": "param:MAKER",
+                "type": "u256"
+              },
+              {
+                "name": "EXPIRY",
+                "source": "param:EXPIRY",
+                "type": "u32"
+              },
+              {
+                "name": "REFUND_KEY",
+                "source": "param:REFUND_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "CLEARER",
+                "source": "param:CLEARER",
+                "type": "Pubkey"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<(bool, (bool, (bool, (u64, u64)))), ()>"
+              },
+              {
+                "name": "CLEARER_SIG",
+                "source": "spender",
+                "type": "Signature"
+              },
+              {
+                "name": "REFUND_SIG",
+                "source": "signature:sig_all_hash:REFUND_KEY",
+                "type": "Signature"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "ASSET_A",
+            "ASSET_B",
+            "LIMIT_NUM",
+            "LIMIT_DEN",
+            "MIN_LOT",
+            "MAKER",
+            "EXPIRY",
+            "REFUND_KEY",
+            "CLEARER"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 2
+  },
+  "template_hash": "87bb1065e79cefb728f03444151c2ca13fa73295d2f1a9396804f9c2e1b3e137",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ],
+  "measured": {
+    "fill_flip": {
+      "budget_wu": 9678,
+      "cost_bound_wu": 743,
+      "program_bytes": 2032,
+      "transaction": "the same round, the bid filled in part",
+      "vsize": 2213,
+      "weight": 8851,
+      "witness_bytes": 269
+    },
+    "fill_whole": {
+      "budget_wu": 9186,
+      "cost_bound_wu": 697,
+      "program_bytes": 1909,
+      "transaction": "a round of an ask and a bid, the clearer's two gap coins and a fee coin; ten outputs, the clearing output last",
+      "vsize": 2213,
+      "weight": 8851,
+      "witness_bytes": 269
+    },
+    "record": "harness/records/x6.json",
+    "refund": {
+      "budget_wu": 3854,
+      "cost_bound_wu": 298,
+      "program_bytes": 592,
+      "transaction": "the remainder and a fee coin; the refund, the fee change and the network fee",
+      "vsize": 537,
+      "weight": 2146,
+      "witness_bytes": 253
+    }
+  }
+}

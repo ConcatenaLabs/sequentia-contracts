@@ -1,0 +1,241 @@
+/* A SeqDEX pool, `seqdex/pool` version 3: a maker's two coins, one of BASE and
+ * one of QUOTE, at one address, which anyone fills from either side at the
+ * pool's quotes, 5 basis points of each payment going to the stakers, and which
+ * only the maker withdraws. Version 2 (templates/seqdex_pool_2) is the same pool
+ * without the staker fee, and with two outputs to an input in place of four.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR), H_TapData(terms)))
+ *
+ * One program serves every pool: its terms sit in the data leaf beside it, in
+ * this order, and the spender repeats them in the witness:
+ *
+ *   BASE           one of the two assets
+ *   QUOTE          the other, which must differ from BASE (enforced in-program
+ *                  on every fill and pair)
+ *   BID_NUM        the pool buys BASE at BID_NUM atoms of QUOTE ...
+ *   BID_DEN        ... for every BID_DEN atoms of BASE
+ *   ASK_NUM        the pool sells BASE at ASK_NUM atoms of QUOTE ...
+ *   ASK_DEN        ... for every ASK_DEN atoms of BASE
+ *   MIN_LOT        the least BASE a fill moves
+ *   RESERVE_BASE   the least BASE a fill that pays BASE out leaves in the pool
+ *   RESERVE_QUOTE  the least QUOTE a fill that pays QUOTE out leaves
+ *   MAKER_KEY      the x-only key that withdraws
+ *
+ * A pool is two coins at this address, the BASE coin at input j and the QUOTE
+ * coin at input j+1. The BASE coin judges the whole move; it owns outputs 4j to
+ * 4j+3. Output 4j is the taker's, and no rule reads it. The pool again is
+ * outputs 4j+1, the coin of the asset the taker pays in, and 4j+2, the coin of
+ * the asset the pool pays out.
+ *
+ *   FILL      anyone, run by the BASE coin. BASE and QUOTE differ. Input j+1
+ *             is a coin at this same script holding QUOTE explicitly, with no
+ *             issuance. Outputs 4j+1 and 4j+2 hold the pool's two assets,
+ *             explicitly, with no nonce, at this same script. With x0, y0 of
+ *             BASE and QUOTE in and x1, y1 out:
+ *               sell: the taker pays QUOTE, at 4j+1, for db = x0 - x1 of BASE,
+ *                     at least MIN_LOT and one atom; x1, at 4j+2, is at least
+ *                     RESERVE_BASE. The gross is ceil(db * ASK_NUM / ASK_DEN) of
+ *                     QUOTE, and y1 - y0 is the gross less the fee;
+ *               buy:  the taker pays BASE, at 4j+1, for dq = y0 - y1 of QUOTE;
+ *                     y1, at 4j+2, is at least RESERVE_QUOTE. The gross is
+ *                     ceil(dq * BID_DEN / BID_NUM) of BASE, at least MIN_LOT and
+ *                     one atom, and x1 - x0 is the gross less the fee.
+ *             The products are compared at 128 bits, so every 64-bit amount
+ *             and price fills, and each side rounds in the pool's favour.
+ *   PAIR      the QUOTE coin: BASE and QUOTE differ, and input j-1 is a coin
+ *             at this same script holding BASE explicitly. That coin's program
+ *             judges the move.
+ *   WITHDRAW  the maker: MAKER_KEY signs jet::sig_all_hash(), which commits to
+ *             the chain, every input and output and this input. Either coin,
+ *             even if the terms were misconfigured (such as BASE == QUOTE or a
+ *             zero quote). It owes no fee.
+ *
+ * The fee. The gross payment is exactly the one stated above. The fee is
+ * floor(gross * 5 / 10,000) = floor(gross / 2,000), and the maker gets the
+ * gross less the fee. A gross of 2,000 atoms or more owes at least one atom,
+ * paid at output 4j+3 to the keyless seqdex/fee-drip version 1 covenant
+ *
+ *     51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659
+ *
+ * in the payment asset, explicitly and with no nonce. A gross under 2,000
+ * atoms owes nothing: no fee output is made, and output 4j+3 is not read. The
+ * spender says which in FEE, and the program holds FEE to the gross: a fee left
+ * out where one is due is refused, and so is one of zero atoms, or one atom
+ * over or under. One credit and one fee satisfy a fill, and no others.
+ *
+ * Cross-layout note. A pool has no MAKER script term: outputs 4j+1 and 4j+2
+ * stay at this seqdex/pool version 3 script, so they never alias any 2-output
+ * covenant's 2m+1 remainder, nor do two 4-output covenants ever share a slot.
+ * Conversely, an order's MAKER MUST be a key/wallet payout script and never a
+ * seqdex/pool version 3 script, because a legacy 2-output order at input 2j+1
+ * reads its credit at even output 2(2j+1) = 4j+2, this pool's payout-side
+ * remainder slot.
+ *
+ * Every spend carries no annex, and no issuance or reissuance on either pool
+ * input. A fill and a pair sign nothing, so nothing would bind what anyone
+ * relaying the spend could attach; the withdrawal refuses both too, and no
+ * path's cost comes near its budget.
+ *
+ * The spender chooses the path in PATH: Left((SELL, FEE)) a fill, in which the
+ * pool sells BASE when SELL and buys it when not, Right(Left(())) the pair,
+ * Right(Right(())) the withdrawal. No branch depends on a value, and each term
+ * is read in a statement of its own, so each path's pruned program is one
+ * constant for every pool and every j.
+ */
+// include staker_fee
+
+/* The data leaf's hash over the terms, in the template's order. */
+fn terms_leaf(assets: (u256, u256), bid: (u64, u64), ask: (u64, u64), floors: (u64, u64, u64), key: Pubkey) -> u256 {
+    let (base, quote): (u256, u256) = assets;
+    let (bid_num, bid_den): (u64, u64) = bid;
+    let (ask_num, ask_den): (u64, u64) = ask;
+    let (min_lot, reserve_base, reserve_quote): (u64, u64, u64) = floors;
+    let ctx: Ctx8 = jet::tapdata_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, base);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, quote);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, bid_num);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, bid_den);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, ask_num);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, ask_den);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, min_lot);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, reserve_base);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, reserve_quote);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, key);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+/* a - b; refuses a difference below zero. */
+fn minus(a: u64, b: u64) -> u64 {
+    let (borrow, d): (bool, u64) = jet::subtract_64(a, b);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    d
+}
+
+/* (asset id, amount) of input i, refusing a confidential one and an input
+ * that does not exist. */
+fn in_explicit(i: u32) -> (u256, u64) {
+    let (asset, amount): (Asset1, Amount1) = unwrap(jet::input_amount(i));
+    let id: u256 = match asset {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(explicit: u256) => explicit,
+    };
+    let value: u64 = match amount {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(explicit: u64) => explicit,
+    };
+    (id, value)
+}
+
+/* The amount of `asset` that output i holds at this same script, explicitly
+ * and with no nonce. */
+fn successor(i: u32, asset: u256) -> u64 {
+    let (id, value, script): (u256, u64, u256) = out_explicit(i);
+    assert!(jet::eq_256(id, asset));
+    assert!(jet::eq_256(script, jet::current_script_hash()));
+    out_no_nonce(i);
+    value
+}
+
+/* What moves: at least MIN_LOT and at least one atom. */
+fn moves(db: u64, min_lot: u64) {
+    assert!(jet::le_64(min_lot, db));
+    assert!(jet::lt_64(0, db));
+}
+
+fn fill(assets: (u256, u256), bid: (u64, u64), ask: (u64, u64), floors: (u64, u64, u64), how: (bool, bool)) {
+    let (base, quote): (u256, u256) = assets;
+    let (bid_num, bid_den): (u64, u64) = bid;
+    let (ask_num, ask_den): (u64, u64) = ask;
+    let (min_lot, reserve_base, reserve_quote): (u64, u64, u64) = floors;
+    let (sell, has_fee): (bool, bool) = how;
+
+    // BASE and QUOTE must differ; withdraw omits this so MAKER_KEY can still
+    // recover coins sent to a misconfigured address.
+    assert!(jet::eq_1(<bool>::into(jet::eq_256(base, quote)), 0));
+
+    // This coin holds BASE, explicitly; the next input is the pool's QUOTE coin.
+    let (held, x0): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(held, base));
+    let j: u32 = jet::current_index();
+    let (carry, partner): (bool, u32) = jet::increment_32(j);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(partner)), jet::current_script_hash()));
+    assert!(is_none::<bool>(unwrap(jet::issuance(partner))));
+    let (partner_asset, y0): (u256, u64) = in_explicit(partner);
+    assert!(jet::eq_256(partner_asset, quote));
+
+    // Input j owns outputs 4j to 4j+3; 4j is the taker's.
+    let (credit, rest_at, fee_at): (u32, u32, u32) = staker_fee_slots(j);
+
+    match sell {
+        true => {
+            let y1: u64 = successor(credit, quote);
+            let x1: u64 = successor(rest_at, base);
+            let db: u64 = minus(x0, x1);
+            moves(db, min_lot);
+            assert!(jet::le_64(reserve_base, x1));
+            // gross = ceil(db * ask_num / ask_den) of QUOTE
+            staker_fee_exact(staker_fee_gross(minus(y1, y0), quote, fee_at, has_fee), db, ask_num, ask_den);
+        },
+        false => {
+            let x1: u64 = successor(credit, base);
+            let y1: u64 = successor(rest_at, quote);
+            let dq: u64 = minus(y0, y1);
+            assert!(jet::le_64(reserve_quote, y1));
+            // gross = ceil(dq * bid_den / bid_num) of BASE
+            let gross: u64 = staker_fee_gross(minus(x1, x0), base, fee_at, has_fee);
+            moves(gross, min_lot);
+            staker_fee_exact(gross, dq, bid_den, bid_num);
+        },
+    };
+}
+
+fn pair(assets: (u256, u256)) {
+    let (base, quote): (u256, u256) = assets;
+    // BASE and QUOTE must differ on a pair spend as well.
+    assert!(jet::eq_1(<bool>::into(jet::eq_256(base, quote)), 0));
+    // This coin holds QUOTE, explicitly; the input before it is the pool's
+    // BASE coin, whose program judges the move.
+    let (held, y0): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(held, quote));
+    let (borrow, before): (bool, u32) = jet::decrement_32(jet::current_index());
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(before)), jet::current_script_hash()));
+    let (partner_asset, x0): (u256, u64) = in_explicit(before);
+    assert!(jet::eq_256(partner_asset, base));
+}
+
+fn main() {
+    // Each term is read in a statement of its own, so that no two witness
+    // values are read in one environment: two equal values read side by side
+    // would be one shared node, and the program would then depend on the terms.
+    let base: u256 = witness::BASE;
+    let quote: u256 = witness::QUOTE;
+    let bid_num: u64 = witness::BID_NUM;
+    let bid_den: u64 = witness::BID_DEN;
+    let ask_num: u64 = witness::ASK_NUM;
+    let ask_den: u64 = witness::ASK_DEN;
+    let min_lot: u64 = witness::MIN_LOT;
+    let reserve_base: u64 = witness::RESERVE_BASE;
+    let reserve_quote: u64 = witness::RESERVE_QUOTE;
+    let maker_key: Pubkey = witness::MAKER_KEY;
+
+    // No annex and no asset issuance or reissuance on this input, on any path.
+    assert!(is_none::<u256>(jet::current_annex_hash()));
+    assert!(is_none::<bool>(unwrap(jet::issuance(jet::current_index()))));
+
+    // The terms are the data leaf's, and the tree is this leaf and the data
+    // leaf alone.
+    assert!(jet::eq_256(terms_leaf((base, quote), (bid_num, bid_den), (ask_num, ask_den), (min_lot, reserve_base, reserve_quote), maker_key), unwrap(jet::tappath(0))));
+    assert!(is_none::<u256>(jet::tappath(1)));
+
+    match witness::PATH {
+        Left(how: (bool, bool)) => fill((base, quote), (bid_num, bid_den), (ask_num, ask_den), (min_lot, reserve_base, reserve_quote), how),
+        Right(other: Either<(), ()>) => match other {
+            Left(u: ()) => pair((base, quote)),
+            Right(v: ()) => jet::bip_0340_verify((maker_key, jet::sig_all_hash()), witness::MAKER_SIG),
+        },
+    };
+}

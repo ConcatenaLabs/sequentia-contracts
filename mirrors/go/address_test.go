@@ -62,6 +62,43 @@ type vectorsV2 struct {
 	} `json:"addresses"`
 }
 
+// TestStakerFeeTemplates pins the templates that pay the staker fee and the
+// script they pay it to.
+func TestStakerFeeTemplates(t *testing.T) {
+	load := func(name string) Descriptor {
+		d, err := ParseDescriptor(readFile(t, filepath.Join("..", "..", "templates", name, "descriptor.json")))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return d
+	}
+	for name, want := range map[string]string{
+		"seqdex_order_4":       "927a2fc402275f03dcffbb87c82c005f99d1a9eadadd25cd2413d77ea96eaf17",
+		"seqdex_pool_3":        "010f91d4d05c10a1ee9d71b136b91f794b743291ecb1f61bf0db25f919ecc6ec",
+		"seqdex_round_order_2": "87bb1065e79cefb728f03444151c2ca13fa73295d2f1a9396804f9c2e1b3e137",
+	} {
+		if got := load(name).TemplateHash; got != want {
+			t.Fatalf("%s: template hash %s, want %s", name, got, want)
+		}
+	}
+	drip, err := DeriveTree(load("seqdex_fee_drip"), map[string]string{}, map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drip.ScriptPubKey != "51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659" {
+		t.Fatalf("the fee covenant's script is %s", drip.ScriptPubKey)
+	}
+	spk, err := hex.DecodeString(drip.ScriptPubKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(spk)
+	helper := readFile(t, filepath.Join("..", "..", "helpers", "staker_fee.simf"))
+	if !strings.Contains(string(helper), "0x"+hex.EncodeToString(digest[:])) {
+		t.Fatal("helpers/staker_fee.simf names another script")
+	}
+}
+
 // TestVectors checks the Go mirror against every template's and fixture's golden vectors.
 func TestVectors(t *testing.T) {
 	sawTree := false

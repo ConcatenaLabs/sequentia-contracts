@@ -1,0 +1,90 @@
+/* Protocol staker fee.
+ *
+ * A fill's payment, its gross, is split between the maker and the stakers: 5
+ * basis points of it, floor(gross * 5 / 10,000), go to the keyless
+ * seqdex/fee-drip version 1 covenant, and the maker keeps the rest. 5 / 10,000
+ * is 1 / 2,000, so the fee is floor(gross / 2,000), which no 64-bit gross
+ * overflows. Below 2,000 atoms the fee is zero and there is no fee output.
+ *
+ * Input k owns outputs 4k to 4k+3 of its transaction:
+ *
+ *   4k      the taker's, never read
+ *   4k+1    the maker's credit, the gross less the fee
+ *   4k+2    what stays in the covenant
+ *   4k+3    the staker fee, when there is one
+ *
+ * Include with `// include staker_fee`, which includes output_reader.
+ */
+// include output_reader
+
+/* SHA256 of the seqdex/fee-drip version 1 scriptPubKey,
+ * 51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659. */
+fn staker_fee_script() -> u256 {
+    0x5fa5713a142a1f39bc3758e7ba4d9d55aa62c593fedaa7d5ec33a711133c7fbc
+}
+
+/* i + 1; refuses an index past 32 bits. */
+fn staker_fee_next(i: u32) -> u32 {
+    let (carry, next): (bool, u32) = jet::increment_32(i);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    next
+}
+
+/* 2i; refuses an index past 32 bits. */
+fn staker_fee_double(i: u32) -> u32 {
+    let (carry, twice): (bool, u32) = jet::add_32(i, i);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    twice
+}
+
+/* The outputs input k owns after its first: (4k+1, 4k+2, 4k+3). */
+fn staker_fee_slots(k: u32) -> (u32, u32, u32) {
+    let credit: u32 = staker_fee_next(staker_fee_double(staker_fee_double(k)));
+    let rest: u32 = staker_fee_next(credit);
+    let fee: u32 = staker_fee_next(rest);
+    (credit, rest, fee)
+}
+
+/* The gross payment of which the maker is credited `credited` atoms of
+ * `asset`. With `has_fee`, output `at` pays the fee in `asset` to the fee
+ * covenant, explicitly, with no nonce, and at least one atom; without, there
+ * is none and output `at` is not read. Either way the fee is exactly
+ * floor(gross / 2,000), so a spender who leaves out a fee that is due, or
+ * misstates one by an atom, is refused. */
+fn staker_fee_gross(credited: u64, asset: u256, at: u32, has_fee: bool) -> u64 {
+    let fee: u64 = match has_fee {
+        true => {
+            let (fee_asset, paid, script): (u256, u64, u256) = out_explicit(at);
+            assert!(jet::eq_256(fee_asset, asset));
+            assert!(jet::eq_256(script, staker_fee_script()));
+            out_no_nonce(at);
+            assert!(jet::lt_64(0, paid));
+            paid
+        },
+        false => 0,
+    };
+    let (carry, gross): (bool, u64) = jet::add_64(credited, fee);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    assert!(jet::eq_64(jet::divide_64(gross, 2000), fee));
+    gross
+}
+
+/* b - a for 128-bit a and b; refuses a > b. No branch depends on the values. */
+fn staker_fee_sub_128(b: u128, a: u128) -> u128 {
+    let (ah, al): (u64, u64) = <u128>::into(a);
+    let (bh, bl): (u64, u64) = <u128>::into(b);
+    let (borrow, lo): (bool, u64) = jet::subtract_64(bl, al);
+    let (underflow, hi): (bool, u64) = jet::full_subtract_64(borrow, bh, ah);
+    assert!(jet::eq_1(<bool>::into(underflow), 0));
+    <(u64, u64)>::into((hi, lo))
+}
+
+/* gross is exactly ceil(amount * num / den), that is
+ * amount * num <= gross * den < amount * num + den, at 128 bits. Refuses a den
+ * of zero and a price past 64 bits. */
+fn staker_fee_exact(gross: u64, amount: u64, num: u64, den: u64) {
+    let over: u128 = staker_fee_sub_128(jet::multiply_64(gross, den), jet::multiply_64(amount, num));
+    let (over_hi, over_lo): (u64, u64) = <u128>::into(over);
+    assert!(jet::eq_64(over_hi, 0));
+    assert!(jet::lt_64(over_lo, den));
+}

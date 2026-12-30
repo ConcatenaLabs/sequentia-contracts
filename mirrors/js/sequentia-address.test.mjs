@@ -41,6 +41,22 @@ test('every template and fixture agrees with its golden vectors', () => {
   }
 });
 
+test('the staker fee templates and the script they pay', () => {
+  for (const [name, version, hash] of [
+    ['seqdex_order_4', 4, '927a2fc402275f03dcffbb87c82c005f99d1a9eadadd25cd2413d77ea96eaf17'],
+    ['seqdex_pool_3', 3, '010f91d4d05c10a1ee9d71b136b91f794b743291ecb1f61bf0db25f919ecc6ec'],
+    ['seqdex_round_order_2', 2, '87bb1065e79cefb728f03444151c2ca13fa73295d2f1a9396804f9c2e1b3e137'],
+  ]) {
+    const d = parseDescriptor(read(join(root, 'templates', name, 'descriptor.json')));
+    assert.deepEqual([d.template.version, d.template_hash], [version, hash], name);
+  }
+  const drip = parseDescriptor(read(join(root, 'templates', 'seqdex_fee_drip', 'descriptor.json')));
+  const spk = derive(drip, {}, {}).script_pubkey;
+  assert.equal(spk, '51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659');
+  const digest = createHash('sha256').update(Buffer.from(spk, 'hex')).digest('hex');
+  assert.ok(read(join(root, 'helpers', 'staker_fee.simf')).includes(`0x${digest}`));
+});
+
 test('bech32m matches BIP350', () => {
   const program = Buffer.from('751e76e8199196d454941c45d1b3a323f1433bd6751e76e8199196d454941c45d1b3a323f1433bd6', 'hex');
   assert.equal(segwitV1Address('bc', program),

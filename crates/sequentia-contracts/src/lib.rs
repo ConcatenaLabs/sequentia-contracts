@@ -23,6 +23,7 @@ pub mod pool;
 pub mod round;
 pub mod sale;
 pub mod simplex;
+pub mod staker_fee;
 pub mod vault;
 
 use std::collections::HashMap;

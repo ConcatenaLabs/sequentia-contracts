@@ -45,6 +45,20 @@ class Vectors(unittest.TestCase):
                 self.assertEqual(set(case) - set(got), {"name", "params"} | ({"slots"} if "slots" in case else set()))
                 self.assertEqual(got, want, "%s: %s" % (path, case["name"]))
 
+    def test_the_staker_fee_templates_and_the_script_they_pay(self):
+        for name, version, digest in (
+            ("seqdex_order_4", 4, "927a2fc402275f03dcffbb87c82c005f99d1a9eadadd25cd2413d77ea96eaf17"),
+            ("seqdex_pool_3", 3, "010f91d4d05c10a1ee9d71b136b91f794b743291ecb1f61bf0db25f919ecc6ec"),
+            ("seqdex_round_order_2", 2, "87bb1065e79cefb728f03444151c2ca13fa73295d2f1a9396804f9c2e1b3e137"),
+        ):
+            d = sa.loads(read(os.path.join(ROOT, "templates", name, "descriptor.json")))
+            self.assertEqual((d["template"]["version"], d["template_hash"]), (version, digest), name)
+        drip = sa.loads(read(os.path.join(ROOT, "templates", "seqdex_fee_drip", "descriptor.json")))
+        spk = sa.derive(drip, {}, {})["script_pubkey"]
+        self.assertEqual(spk, "51209d2823db10dc3773a010bcde61857bfd10c657714d6614c4070aafd9759f4659")
+        helper = read(os.path.join(ROOT, "helpers", "staker_fee.simf"))
+        self.assertIn("0x" + hashlib.sha256(bytes.fromhex(spk)).hexdigest(), helper)
+
     def test_bech32m_matches_bip350(self):
         # BIP350's valid segwit v1 example.
         program = bytes.fromhex("751e76e8199196d454941c45d1b3a323f1433bd6751e76e8199196d454941c45d1b3a323f1433bd6")
