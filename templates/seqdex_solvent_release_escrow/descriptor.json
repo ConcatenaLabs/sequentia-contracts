@@ -1,0 +1,121 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/solvent-release-escrow",
+    "params": [
+      {
+        "label": "Asset the release bond is held in",
+        "name": "SETTLE_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "SHA256 of the 32-byte preimage that lets the trader reclaim the Bitcoin pledge",
+        "name": "H_REL",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Script the bond is paid to when the preimage is revealed",
+        "name": "CLEARING_SPK_HASH",
+        "role": "script_hash",
+        "type": "u256"
+      },
+      {
+        "label": "Script the bond is paid to when it is not",
+        "name": "TRADER_SPK_HASH",
+        "role": "script_hash",
+        "type": "u256"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "With the 32 bytes whose SHA256 is H_REL: output 2k pays the script whose SHA256 is CLEARING_SPK_HASH at least this coin in SETTLE_ASSET, explicitly. This coin is input k.",
+        "leaf": "escrow",
+        "name": "reveal",
+        "who": "anyone who holds the preimage"
+      },
+      {
+        "effect": "Once this coin has waited 72 blocks by its own sequence: output 2k pays the script whose SHA256 is TRADER_SPK_HASH at least this coin in SETTLE_ASSET, explicitly. This coin is input k.",
+        "leaf": "escrow",
+        "name": "timeout",
+        "who": "anyone"
+      }
+    ],
+    "slots": [],
+    "summary": "The release bond of a Bitcoin pledge whose SeqDEX perpetuals vault settled solvent: paid to the clearing maker when the preimage that frees the pledge is revealed, or to the trader once 72 blocks have passed. No spend carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "escrow",
+          "simplicity": {
+            "cmr": "a42318be9f7224681887495857e48e818b08f1a18d72a2e376d356d1ca4e1a83",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 160,
+            "source": "seqdex_solvent_release_escrow.simf",
+            "source_sha256": "3cfb9be1f3548f77a0c28ff3013250adbfeffc62bc9f8bcfe5e9b4d3c4cb62ea",
+            "witness": [
+              {
+                "name": "SETTLE_ASSET",
+                "source": "param:SETTLE_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "H_REL",
+                "source": "param:H_REL",
+                "type": "u256"
+              },
+              {
+                "name": "CLEARING_SPK_HASH",
+                "source": "param:CLEARING_SPK_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "TRADER_SPK_HASH",
+                "source": "param:TRADER_SPK_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<u256, ()>"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "SETTLE_ASSET",
+            "H_REL",
+            "CLEARING_SPK_HASH",
+            "TRADER_SPK_HASH"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "b548298dedf68488a8894d3afb68475ab7ae5c12fb27d9e202b8aa477167e881",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

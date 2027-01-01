@@ -1,0 +1,89 @@
+/* seqdex/solvent-release-escrow: the release bond of a Bitcoin pledge whose
+ * vault settled solvent. The clearing maker takes it by revealing the preimage
+ * that lets the trader reclaim the Bitcoin; if it stays silent, the trader
+ * takes it.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR),
+ *          H_TapData(SETTLE_ASSET || H_REL || CLEARING_SPK_HASH ||
+ *                    TRADER_SPK_HASH)))
+ *
+ * params SETTLE_ASSET (the asset of the bond, internal byte order), H_REL
+ *        (SHA256 of the 32-byte preimage t_rel), CLEARING_SPK_HASH and
+ *        TRADER_SPK_HASH (SHA256 of each side's scriptPubKey).
+ *
+ * Every coin at the address is a bond on its own. The coin at input k owns
+ * output 2k, which holds at least the whole coin, so the fee comes from
+ * another input. Both paths are anyone's, and neither takes a signature.
+ *
+ *   REVEAL   t_rel, with SHA256(t_rel) = H_REL: output 2k pays
+ *            CLEARING_SPK_HASH.
+ *   TIMEOUT  once this coin has waited 72 blocks by its own sequence: output
+ *            2k pays TRADER_SPK_HASH.
+ *
+ * The coin and the output read here are explicit. The coin's input has no
+ * annex and no issuance, and the output no nonce. */
+// include output_reader
+// include relative_lock
+
+fn escrow_data(asset: u256, h_rel: u256, clearing: u256, trader: u256) -> u256 {
+    let ctx: Ctx8 = jet::tapdata_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, h_rel);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, clearing);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, trader);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+/* Input i has no annex, no issuance and no reissuance. */
+fn clean_input(i: u32) {
+    assert!(is_none::<u256>(unwrap(jet::input_annex_hash(i))));
+    assert!(is_none::<bool>(unwrap(jet::issuance(i))));
+}
+
+/* The output input i owns: 2i. */
+fn own_output(i: u32) -> u32 {
+    let (carry, twice): (bool, u32) = jet::add_32(i, i);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    twice
+}
+
+/* Output i pays `script` at least `least` of `asset`, explicitly and with no
+ * nonce. */
+fn pays_at_least(i: u32, asset: u256, least: u64, script: u256) {
+    let (id, value, s): (u256, u64, u256) = out_explicit(i);
+    assert!(jet::eq_256(id, asset));
+    assert!(jet::eq_256(s, script));
+    assert!(jet::le_64(least, value));
+    out_no_nonce(i);
+}
+
+fn main() {
+    let asset: u256 = witness::SETTLE_ASSET;
+    let h_rel: u256 = witness::H_REL;
+    let clearing: u256 = witness::CLEARING_SPK_HASH;
+    let trader: u256 = witness::TRADER_SPK_HASH;
+
+    // The parameters are the data leaf's.
+    assert!(jet::eq_256(escrow_data(asset, h_rel, clearing, trader), unwrap(jet::tappath(0))));
+
+    // The coin is clean and holds the bond's asset, explicitly.
+    let k: u32 = jet::current_index();
+    clean_input(k);
+    let (held, c): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(held, asset));
+
+    let payee: u256 = match witness::PATH {
+        Left(t_rel: u256) => {
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), t_rel);
+            assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), h_rel));
+            clearing
+        },
+        Right(timeout: ()) => {
+            rel_lock_blocks(72);
+            trader
+        },
+    };
+    pays_at_least(own_output(k), asset, c, payee);
+}

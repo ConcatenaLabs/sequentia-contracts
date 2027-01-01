@@ -1,0 +1,132 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/principal-anchor",
+    "params": [
+      {
+        "label": "The vault's token, of which two atoms exist and no reissuance token",
+        "name": "VAULT_TOKEN_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The vault",
+        "name": "VAULT_ID",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "SHA256 of the roots of seqdex/perp-vault, seqdex/perp-contest and seqdex/perp-liq-contest, in that order",
+        "name": "PRINCIPAL_CMR_SET_HASH",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "At any input but 0, beside the principal at input 0 that was created as output 0 of the transaction that created this coin as output 1: output 0 is a coin of one of the three principal programs, output 1 is this coin with a FUNDING_EPOCH no lower and one or two atoms of VAULT_TOKEN_ASSET, and when it holds one output 3 holds the other. All explicit. Input 0 issues nothing, or one explicit atom of a new asset with no reissuance token.",
+        "leaf": "anchor",
+        "name": "co_spend_recreate",
+        "who": "anyone, with the principal"
+      },
+      {
+        "effect": "At any input but 0, beside the same principal at input 0: an output of the spender's choice burns exactly 2 atoms of VAULT_TOKEN_ASSET to the script OP_RETURN, explicitly. Input 0 issues nothing, or one explicit atom of a new asset with no reissuance token.",
+        "leaf": "anchor",
+        "name": "terminal_burn",
+        "who": "anyone, with the principal"
+      }
+    ],
+    "slots": [
+      {
+        "label": "The vault's funding epoch",
+        "name": "FUNDING_EPOCH",
+        "role": "number",
+        "type": "u64"
+      }
+    ],
+    "summary": "The coin of a SeqDEX perpetuals vault's token that proves which principal is the vault's: both atoms while the vault is idle and one while a clock program holds the other, created beside the live principal and spent only with it, at input 0, whose script runs one of the three principal programs the instance pins. It is recreated beside the next principal or burned with the vault. No spend carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "anchor",
+          "simplicity": {
+            "cmr": "f416e96297125dc81095fe01ec013358b5af1650da94d68de8799a00346f272c",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 900,
+            "source": "seqdex_perp_principal_anchor.simf",
+            "source_sha256": "d9c6e0c75ad4d9f4f9897302caa373e156f89d9e4dbf90ee7223bcdca9d47f12",
+            "witness": [
+              {
+                "name": "VAULT_TOKEN_ASSET",
+                "source": "param:VAULT_TOKEN_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "VAULT_ID",
+                "source": "param:VAULT_ID",
+                "type": "u256"
+              },
+              {
+                "name": "FUNDING_EPOCH",
+                "source": "slot:FUNDING_EPOCH",
+                "type": "u64"
+              },
+              {
+                "name": "PRINCIPAL_CMR_SET_HASH",
+                "source": "param:PRINCIPAL_CMR_SET_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "PRINCIPAL_CMRS",
+                "source": "spender",
+                "type": "(u256, u256, u256)"
+              },
+              {
+                "name": "PRINCIPAL",
+                "source": "spender",
+                "type": "(u256, u256)"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<(u64, (u256, u256)), u32>"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "VAULT_TOKEN_ASSET",
+            "VAULT_ID",
+            "FUNDING_EPOCH",
+            "PRINCIPAL_CMR_SET_HASH"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "454d2f791a9ead07e9f4beb8f5300bd1fead7422b99fe5caab17830281c10fab",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}
