@@ -1,0 +1,150 @@
+{
+  "addresses": [
+    {
+      "address": {
+        "elementsregtest": "ert1p7sstq3j0zcrhw3e4t33jp5ext8g0hcknfu0cwdkkr259d76s3tzqqr5y0p",
+        "sequentia-testnet": "tb1p7sstq3j0zcrhw3e4t33jp5ext8g0hcknfu0cwdkkr259d76s3tzqufkunl"
+      },
+      "leaves": {
+        "minter": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac014c52788995ea0d613a6c0f4976eb04624b3fc8cded722d56179015b258d4a02",
+          "hash": "499ecb698efa197d994cae9b4ab3e891b2a5f688d165db7bd9e6a8a9dc7212e4"
+        },
+        "state": {
+          "data": "330057ac4133d634642adc13fc2a4672d9d305bbc370ea0cd46dc14f303aab1600000005000000069414886b1ebf025db067a4cbd13a0903fbd9733a5372bba1b58bd72c1699b798fb83010b740a7839eebb9a126f69140b85ab9c81c7487b05da2565e6c7cccbb500000000000dbba4000dbba434b5e0a9d364040ec371e48e58e615ee5fa403818dcc9646bdcf99a6faec6a7f00000001",
+          "hash": "14c52788995ea0d613a6c0f4976eb04624b3fc8cded722d56179015b258d4a02"
+        }
+      },
+      "merkle_root": "9eb90af76eafa60f912baf110601b955a065486f828532144fde79dc84f5e334",
+      "name": "genesis from height 900004, parity 0, state first",
+      "output_key": "f420b0464f16077747355c6320d32659d0fbe2d34f1f8736d61aa856fb508ac4",
+      "output_key_parity": 0,
+      "params": {
+        "BTC_CREDIT_TOKEN": "330057ac4133d634642adc13fc2a4672d9d305bbc370ea0cd46dc14f303aab16",
+        "B_MIN": "00000005",
+        "D_CREDIT_BURY": "00000006",
+        "GENESIS": "9414886b1ebf025db067a4cbd13a0903fbd9733a5372bba1b58bd72c1699b798"
+      },
+      "script_pubkey": "5120f420b0464f16077747355c6320d32659d0fbe2d34f1f8736d61aa856fb508ac4",
+      "slots": {
+        "COMMITTEE_EPOCH_KEY": "fb83010b740a7839eebb9a126f69140b85ab9c81c7487b05da2565e6c7cccbb5",
+        "MAX_SEEN_BTC_HEIGHT": "000dbba4",
+        "MIN_BTC_HEIGHT": "000dbba4",
+        "NEXT_SLOT": "00000001",
+        "NULL_ROOT": "34b5e0a9d364040ec371e48e58e615ee5fa403818dcc9646bdcf99a6faec6a7f",
+        "TREE_EPOCH": "00000000"
+      },
+      "tweak": "85d7ff90962668f236c5c5cf2cbd88b20e6a988d48afd41288718f294a3d8bfe"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pjdcyhzrzf2me69f45td7gw9ze8z652mch2rxc3f29gyww8ayc8dske09ff",
+        "sequentia-testnet": "tb1pjdcyhzrzf2me69f45td7gw9ze8z652mch2rxc3f29gyww8ayc8ds2nda4h"
+      },
+      "leaves": {
+        "minter": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac075363992659feb9236569e910443f80ac71c63f958636e30f3f0ae23b0c92bc4",
+          "hash": "499ecb698efa197d994cae9b4ab3e891b2a5f688d165db7bd9e6a8a9dc7212e4"
+        },
+        "state": {
+          "data": "330057ac4133d634642adc13fc2a4672d9d305bbc370ea0cd46dc14f303aab1600000005000000069414886b1ebf025db067a4cbd13a0903fbd9733a5372bba1b58bd72c1699b798fb83010b740a7839eebb9a126f69140b85ab9c81c7487b05da2565e6c7cccbb500000000000dbba2000dbba234b5e0a9d364040ec371e48e58e615ee5fa403818dcc9646bdcf99a6faec6a7f00000001",
+          "hash": "75363992659feb9236569e910443f80ac71c63f958636e30f3f0ae23b0c92bc4"
+        }
+      },
+      "merkle_root": "17f77097f9c444062bc205b0d31c28acfc7e52cf1b1d04f8e5d8812c0d7b37d0",
+      "name": "genesis from height 900002, parity 1, minter first",
+      "output_key": "93704b88624ab79d1535a2dbe438a2c9c5aa2b78ba866c452a2a08e71fa4c1db",
+      "output_key_parity": 1,
+      "params": {
+        "BTC_CREDIT_TOKEN": "330057ac4133d634642adc13fc2a4672d9d305bbc370ea0cd46dc14f303aab16",
+        "B_MIN": "00000005",
+        "D_CREDIT_BURY": "00000006",
+        "GENESIS": "9414886b1ebf025db067a4cbd13a0903fbd9733a5372bba1b58bd72c1699b798"
+      },
+      "script_pubkey": "512093704b88624ab79d1535a2dbe438a2c9c5aa2b78ba866c452a2a08e71fa4c1db",
+      "slots": {
+        "COMMITTEE_EPOCH_KEY": "fb83010b740a7839eebb9a126f69140b85ab9c81c7487b05da2565e6c7cccbb5",
+        "MAX_SEEN_BTC_HEIGHT": "000dbba2",
+        "MIN_BTC_HEIGHT": "000dbba2",
+        "NEXT_SLOT": "00000001",
+        "NULL_ROOT": "34b5e0a9d364040ec371e48e58e615ee5fa403818dcc9646bdcf99a6faec6a7f",
+        "TREE_EPOCH": "00000000"
+      },
+      "tweak": "2a903cedd7e6fb0886cb1ca1674757230d5379024e8f23ee5dad1a943c7cf96f"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pyepj4vknadqcxr8djhw8wxqp7ptdr90pnutc9sy7a7js4te5flhqns0zt6",
+        "sequentia-testnet": "tb1pyepj4vknadqcxr8djhw8wxqp7ptdr90pnutc9sy7a7js4te5flhq06d6hy"
+      },
+      "leaves": {
+        "minter": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0e0a9b04cd0e3df7039751e675cdcaf9ed2bf643f0810f282bce160a48ebb4c10",
+          "hash": "499ecb698efa197d994cae9b4ab3e891b2a5f688d165db7bd9e6a8a9dc7212e4"
+        },
+        "state": {
+          "data": "330057ac4133d634642adc13fc2a4672d9d305bbc370ea0cd46dc14f303aab160000001e000000069414886b1ebf025db067a4cbd13a0903fbd9733a5372bba1b58bd72c1699b79860b2003c386519fc9eadf2b5cf124dd8eea4c4e68d5e154050a9346ea98ce60000000002000dbba1000dbbaa5d64a783a2069821e2263256ec78049c411e6972a7489433895deb33a8f171de00000006",
+          "hash": "e0a9b04cd0e3df7039751e675cdcaf9ed2bf643f0810f282bce160a48ebb4c10"
+        }
+      },
+      "merkle_root": "1b962ed78478a2854b186d87ee37f066f7673e621027ace8b3c26d4dcb9481e1",
+      "name": "six slots in use in tree 2 from height 900001, parity 0, minter first",
+      "output_key": "26432ab2d3eb41830ced95dc771801f056d195e19f1782c09eefa50aaf344fee",
+      "output_key_parity": 0,
+      "params": {
+        "BTC_CREDIT_TOKEN": "330057ac4133d634642adc13fc2a4672d9d305bbc370ea0cd46dc14f303aab16",
+        "B_MIN": "0000001e",
+        "D_CREDIT_BURY": "00000006",
+        "GENESIS": "9414886b1ebf025db067a4cbd13a0903fbd9733a5372bba1b58bd72c1699b798"
+      },
+      "script_pubkey": "512026432ab2d3eb41830ced95dc771801f056d195e19f1782c09eefa50aaf344fee",
+      "slots": {
+        "COMMITTEE_EPOCH_KEY": "60b2003c386519fc9eadf2b5cf124dd8eea4c4e68d5e154050a9346ea98ce600",
+        "MAX_SEEN_BTC_HEIGHT": "000dbbaa",
+        "MIN_BTC_HEIGHT": "000dbba1",
+        "NEXT_SLOT": "00000006",
+        "NULL_ROOT": "5d64a783a2069821e2263256ec78049c411e6972a7489433895deb33a8f171de",
+        "TREE_EPOCH": "00000002"
+      },
+      "tweak": "c4d965d0b5d67e79f40345f4f55d396c672a10c264b99ead690bf19acc15a647"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pavhn9c90mar9mtfdnjv34hudqqg0wkl7wafnumxkavpvw6x3v7yq359dv0",
+        "sequentia-testnet": "tb1pavhn9c90mar9mtfdnjv34hudqqg0wkl7wafnumxkavpvw6x3v7yqd784s3"
+      },
+      "leaves": {
+        "minter": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0122474f2bff24e69e14d6fdf82ddf39c14384b293b5ba8618a0bc3f28efba8a3",
+          "hash": "499ecb698efa197d994cae9b4ab3e891b2a5f688d165db7bd9e6a8a9dc7212e4"
+        },
+        "state": {
+          "data": "330057ac4133d634642adc13fc2a4672d9d305bbc370ea0cd46dc14f303aab160000001e000000069414886b1ebf025db067a4cbd13a0903fbd9733a5372bba1b58bd72c1699b79860b2003c386519fc9eadf2b5cf124dd8eea4c4e68d5e154050a9346ea98ce60000000002000dbba7000dbbb05d64a783a2069821e2263256ec78049c411e6972a7489433895deb33a8f171de00000006",
+          "hash": "122474f2bff24e69e14d6fdf82ddf39c14384b293b5ba8618a0bc3f28efba8a3"
+        }
+      },
+      "merkle_root": "47b0b477878a853c3ebac1d0299b70302bbf11029301d4a44d32673b6d8b8a1b",
+      "name": "six slots in use in tree 2 from height 900007, parity 1, state first",
+      "output_key": "eb2f32e0afdf465dad2d9c991adf8d0010f75bfe77533e6cd6eb02c768d16788",
+      "output_key_parity": 1,
+      "params": {
+        "BTC_CREDIT_TOKEN": "330057ac4133d634642adc13fc2a4672d9d305bbc370ea0cd46dc14f303aab16",
+        "B_MIN": "0000001e",
+        "D_CREDIT_BURY": "00000006",
+        "GENESIS": "9414886b1ebf025db067a4cbd13a0903fbd9733a5372bba1b58bd72c1699b798"
+      },
+      "script_pubkey": "5120eb2f32e0afdf465dad2d9c991adf8d0010f75bfe77533e6cd6eb02c768d16788",
+      "slots": {
+        "COMMITTEE_EPOCH_KEY": "60b2003c386519fc9eadf2b5cf124dd8eea4c4e68d5e154050a9346ea98ce600",
+        "MAX_SEEN_BTC_HEIGHT": "000dbbb0",
+        "MIN_BTC_HEIGHT": "000dbba7",
+        "NEXT_SLOT": "00000006",
+        "NULL_ROOT": "5d64a783a2069821e2263256ec78049c411e6972a7489433895deb33a8f171de",
+        "TREE_EPOCH": "00000002"
+      },
+      "tweak": "95b63dfcedad236842b1d8f3453b7ef4449d448bb3619ce9ceda4bd17a49c627"
+    }
+  ],
+  "template_hash": "37f3b56d9c67052beee24025a5b0918b3bdd3de1620a40955e6ef1025347c033",
+  "vectors": 2
+}

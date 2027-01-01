@@ -1,0 +1,464 @@
+/* BtcFeeCredit minter, `seqdex/btc-credit-minter` version 1: a covenant that
+ * holds the sole reissuance token of BtcFeeCredit and reissues the credit once
+ * for each Bitcoin batch that paid the stakers, to the batch's sender.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR), H_TapData(params || state)))
+ *
+ * and this program is its only spendable leaf. The data leaf is 152 bytes,
+ * integers big-endian at their width and nothing between the fields:
+ *
+ *   offset  bytes  parameters, fixed for the coin's life
+ *        0     32  BTC_CREDIT_TOKEN     the reissuance token, one atom of which
+ *                                       is the coin, in internal byte order
+ *       32      4  B_MIN                the commission in basis points, 1 to 9,999
+ *       36      4  D_CREDIT_BURY        d, the burial depth, at least 1
+ *       40     32  GENESIS              the chain's genesis hash, internal order
+ *                  state
+ *       72     32  COMMITTEE_EPOCH_KEY  the quorum's BIP340 key
+ *      104      4  TREE_EPOCH           0 at genesis
+ *      108      4  MIN_BTC_HEIGHT       the least Bitcoin height a batch may have
+ *      112      4  MAX_SEEN_BTC_HEIGHT  the greatest one minted, or the floor
+ *      116     32  NULL_ROOT            the root of the nullifier tree
+ *      148      4  NEXT_SLOT            the slots in use, 1 to 2^24
+ *
+ * The nullifier tree is an indexed interval Merkle tree of depth 24. Slot s
+ * holds the open interval (lo, hi) as SHA256(0x00 || s:4 || lo || hi), a node is
+ * SHA256(0x01 || left || right), and bit l of s, the lowest first, says whether
+ * the running node is the right child at level l. Slot 0 starts as (00.., ff..)
+ * and every other slot as (ff.., ff..). A txid enters once: it splits the one
+ * interval that holds it, and is then the end of two open intervals and inside
+ * none.
+ *
+ * This coin is input 0, one explicit atom of the token, with no annex. Output 0
+ * is its successor: this program, the same parameters, the next state, one
+ * explicit atom of the token, no nonce. There are at most 16 inputs, none with
+ * an annex, and none but input 0 with an issuance. PATH chooses:
+ *
+ *   MINT        1 <= NEXT_SLOT < 2^24. Input 1 is the payment verifier of
+ *               (h, TXID, M_PAY, RECIPIENT_SPK_HASH), so the batch TXID is in
+ *               Bitcoin block h under d - 1 more blocks and its output M_PAY is
+ *               OP_RETURN <RECIPIENT_SPK_HASH>. The key signs
+ *               tagged("SeqDEX/btc-waterfall", GENESIS || TREE_EPOCH || TXID ||
+ *               h || PAID_SAT:8 || M_PAY || RECIPIENT_SPK_HASH).
+ *               5,000 <= PAID_SAT <= 10^11. Input 0 reissues exactly
+ *               floor(10,000 * PAID_SAT / B_MIN), and outputs 1..K, K >= 1, hold
+ *               all of it, each to RECIPIENT_SPK_HASH. Every later output is
+ *               explicit in another asset; at most 32 outputs.
+ *               Next: MAX_SEEN_BTC_HEIGHT = max(it, h), the two updates of the
+ *               tree, NEXT_SLOT + 1.
+ *   ROTATE_KEY  No issuance. The key signs tagged("SeqDEX/btc-minter-rotate-key",
+ *               GENESIS || TREE_EPOCH || NEW_KEY). Next: the new key.
+ *   ROTATE      No issuance. Input 1 is the burial verifier of NEW_MIN, which is
+ *               above MAX_SEEN_BTC_HEIGHT. The key signs
+ *               tagged("SeqDEX/btc-minter-rotate", GENESIS || TREE_EPOCH ||
+ *               NEW_KEY || NEW_MIN). Next: the new key, TREE_EPOCH + 1, both
+ *               heights NEW_MIN, the empty tree, NEXT_SLOT 1.
+ *
+ * A verifier is P2TR(NUMS, one tapscript leaf of version 0xc4) with no witness
+ * but the script. Both are spendable only beside a coin of BTC_CREDIT_TOKEN at
+ * input 0. See `payment_verifier` and `burial_verifier`.
+ */
+// include output_reader
+
+/* (slot, root of the tree before, root of the tree after), one level at a time. */
+type Update = (u32, (u256, u256));
+/* (next output's index, credit still owed, 1 until the shards have ended). */
+type Shards = (u32, u64, u1);
+
+/* BIP341's point with no known discrete logarithm, the internal key of this
+ * coin and of its verifiers. */
+fn nums() -> u256 {
+    0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0
+}
+
+/* a + b; refuses a sum that does not fit in 32 bits. */
+fn plus(a: u32, b: u32) -> u32 {
+    let (carry, sum): (bool, u32) = jet::add_32(a, b);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    sum
+}
+
+/* The four bytes of x, least significant first. */
+fn le32(x: u32) -> u32 {
+    let (high, low): (u16, u16) = <u32>::into(x);
+    let (a, b): (u8, u8) = <u16>::into(high);
+    let (c, d): (u8, u8) = <u16>::into(low);
+    <(u16, u16)>::into((<(u8, u8)>::into((d, c)), <(u8, u8)>::into((b, a))))
+}
+
+/* The start of SHA256(tag || tag || ...). */
+fn tagged(tag: u256) -> Ctx8 {
+    jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), tag), tag)
+}
+
+/* SHA256 of the script P2TR(NUMS, root). */
+fn output_script(root: u256) -> u256 {
+    let key: u256 = jet::build_taptweak(nums(), root);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_init(), 0x5120);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, key))
+}
+
+/* The data leaf's hash: the parameters already in `params`, then the state. */
+fn data_leaf(params: Ctx8, key: Pubkey, epoch: u32, heights: (u32, u32), tree: (u256, u32)) -> u256 {
+    let (min, seen): (u32, u32) = heights;
+    let (root, next): (u256, u32) = tree;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(params, key);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, min);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, seen);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, root);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_4(ctx, next))
+}
+
+/* Output 0 is this program over the data leaf `data`, with the token's atom. */
+fn successor(token: u256, data: u256) {
+    out_require(0, token, 1, output_script(jet::build_tapbranch(jet::tapleaf_hash(), data)));
+}
+
+/* The two fields of an explicit input or output, refusing a confidential one. */
+fn explicit(coin: (Asset1, Amount1)) -> (u256, u64) {
+    let (asset, amount): (Asset1, Amount1) = coin;
+    let id: u256 = match asset {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(plain: u256) => plain,
+    };
+    let value: u64 = match amount {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(plain: u64) => plain,
+    };
+    (id, value)
+}
+
+/* Input 1 + j, when there is one, has no annex and no issuance. */
+fn clean_input(done: (), ctx: (), j: u4) -> Either<(), ()> {
+    let j: u32 = <(u16, u16)>::into((0, <(u8, u8)>::into((0, <(u4, u4)>::into((0, j))))));
+    let i: u32 = plus(1, j);
+    match jet::issuance(i) {
+        Some(issued: Option<bool>) => {
+            assert!(is_none::<bool>(issued));
+            assert!(is_none::<u256>(unwrap(jet::input_annex_hash(i))));
+            Right(())
+        },
+        None => Right(()),
+    }
+}
+
+/* Input 1 is explicit and its script is the verifier whose leaf hash is `leaf`. */
+fn verified_by(leaf: u256) {
+    let (asset, amount): (u256, u64) = explicit(unwrap(jet::input_amount(1)));
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(1)), output_script(leaf)));
+}
+
+/* The anchor height that buries Bitcoin block h under d - 1 more, at most
+ * 2^31 - 1, the greatest script number of 4 bytes. d is at least 1. */
+fn burial(h: u32, d: u32) -> u32 {
+    let (borrow, above): (bool, u32) = jet::subtract_32(d, 1);
+    let floor: u32 = plus(h, above);
+    assert!(jet::le_32(floor, 0x7fffffff));
+    floor
+}
+
+/* A verifier's TapLeaf hash, version 0xc4, up to its first check. `start` is
+ * the version, the script's length and the script's first two bytes.
+ *
+ *   OP_0 OP_INSPECTINPUTASSET OP_1 OP_EQUALVERIFY <BTC_CREDIT_TOKEN> OP_EQUALVERIFY
+ */
+fn verifier(start: u32, token: u256) -> Ctx8 {
+    let ctx: Ctx8 = tagged(0x69ffb55ab8c81c21f58b2adcb0835a08608af59d042f033764339cd8e6ba33e7);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, start);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x5188);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    jet::sha_256_ctx_8_add_32(ctx, token)
+}
+
+/* The leaf of a MINT's input 1, a script of 143 bytes:
+ *
+ *   OP_0 OP_INSPECTINPUTASSET OP_1 OP_EQUALVERIFY <BTC_CREDIT_TOKEN> OP_EQUALVERIFY
+ *   OP_INSPECTBTCPAYMENT OP_DROP <h:4LE> OP_LE32TOLE64 OP_LE64TOSCRIPTNUM OP_EQUALVERIFY
+ *   <h + d - 1:4LE> OP_LE32TOLE64 OP_LE64TOSCRIPTNUM OP_CHECKANCHORHEIGHTVERIFY OP_DROP
+ *   OP_2 OP_INSPECTBTCTX <TXID> OP_EQUALVERIFY
+ *   <M_PAY:4LE> OP_LE32TOLE64 OP_LE64TOSCRIPTNUM OP_0 OP_INSPECTBTCTX
+ *   OP_1NEGATE OP_EQUALVERIFY <6a20 || RECIPIENT_SPK_HASH> OP_SHA256 OP_EQUALVERIFY OP_DROP
+ *   OP_1
+ */
+fn payment_verifier(token: u256, h: u32, floor: u32, txid: u256, m_pay: u32, recipient: u256) -> u256 {
+    let ctx: Ctx8 = verifier(0xc48f00c8, token);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x88e57504);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, le32(h));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xe2e18804);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, le32(floor));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xe2e1e775);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x52e6);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, txid);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x8804);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, le32(m_pay));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0xe2e100e64f88226a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, recipient);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_4(ctx, 0xa8887551))
+}
+
+/* The leaf of a ROTATE's input 1, a script of 48 bytes:
+ *
+ *   OP_0 OP_INSPECTINPUTASSET OP_1 OP_EQUALVERIFY <BTC_CREDIT_TOKEN> OP_EQUALVERIFY
+ *   <NEW_MIN + d - 1:4LE> OP_LE32TOLE64 OP_LE64TOSCRIPTNUM OP_CHECKANCHORHEIGHTVERIFY OP_DROP
+ *   OP_1
+ */
+fn burial_verifier(token: u256, floor: u32) -> u256 {
+    let ctx: Ctx8 = verifier(0xc43000c8, token);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x8804);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, le32(floor));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xe2e1e775);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, 0x51))
+}
+
+/* floor(10,000 * paid / bps), for 5,000 <= paid <= 10^11 and a nonzero bps.
+ *
+ * 10^11 is the whole of the ceiling min(10^11, floor((4 * 10^16 - 10^12) * bps
+ * / 10,000)): its second term is at least 3,999,900,000,000 when bps is not
+ * zero. The product is at most 10^15, so its high half is zero, and the credit
+ * is at most 10^15, below 4 * 10^16 - 10^12. */
+fn allowance(paid: u64, bps: u32) -> u64 {
+    assert!(jet::le_64(5000, paid));
+    assert!(jet::le_64(paid, 100000000000));
+    let (high, product): (u64, u64) = <u128>::into(jet::multiply_64(10000, paid));
+    jet::divide_64(product, <(u32, u32)>::into((0, bps)))
+}
+
+/* This input reissues, explicitly, the asset whose reissuance token is `token`,
+ * with the nonce a token held explicitly is given: the number 1, least
+ * significant byte first. Returns the asset and the amount. The asset and the
+ * token are both derived from the input's one entropy, so the token names the
+ * asset. */
+fn reissued(token: u256) -> (u256, u64) {
+    assert!(unwrap(unwrap(jet::issuance(0))));
+    assert!(jet::eq_256(unwrap(unwrap(jet::issuance_token(0))), token));
+    assert!(jet::eq_256(
+        unwrap(unwrap(jet::reissuance_blinding(0))),
+        0x0100000000000000000000000000000000000000000000000000000000000000,
+    ));
+    let amount: u64 = match unwrap(unwrap(jet::issuance_asset_amount(0))) {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(plain: u64) => plain,
+    };
+    (unwrap(unwrap(jet::issuance_asset(0))), amount)
+}
+
+/* a < b, as 256-bit unsigned big-endian numbers, limb by limb with no branch. */
+fn lt_256(a: u256, b: u256) -> u1 {
+    let (ah, al): (u128, u128) = <u256>::into(a);
+    let (bh, bl): (u128, u128) = <u256>::into(b);
+    let (a3, a2): (u64, u64) = <u128>::into(ah);
+    let (a1, a0): (u64, u64) = <u128>::into(al);
+    let (b3, b2): (u64, u64) = <u128>::into(bh);
+    let (b1, b0): (u64, u64) = <u128>::into(bl);
+    let lt: u1 = <bool>::into(jet::lt_64(a0, b0));
+    let lt: u1 = jet::or_1(<bool>::into(jet::lt_64(a1, b1)), jet::and_1(<bool>::into(jet::eq_64(a1, b1)), lt));
+    let lt: u1 = jet::or_1(<bool>::into(jet::lt_64(a2, b2)), jet::and_1(<bool>::into(jet::eq_64(a2, b2)), lt));
+    jet::or_1(<bool>::into(jet::lt_64(a3, b3)), jet::and_1(<bool>::into(jet::eq_64(a3, b3)), lt))
+}
+
+fn slot_leaf(slot: u32, lo: u256, hi: u256) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_init(), 0x00);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, slot);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, lo);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, hi))
+}
+
+fn node(left: u256, right: u256) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_init(), 0x01);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, left);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, right))
+}
+
+/* One level: both running nodes, hashed with one shared sibling on the side the
+ * lowest bit left of the slot names. */
+fn level(sibling: u256, acc: Update) -> Update {
+    let (at, (before, after)): Update = acc;
+    let up: (u256, u256) = match <u1>::into(jet::rightmost_32_1(at)) {
+        true => (node(sibling, before), node(sibling, after)),
+        false => (node(before, sibling), node(after, sibling)),
+    };
+    (jet::right_shift_32(1, at), up)
+}
+
+/* The root after `slot` changes from `old` to `new`, whose root before is
+ * `root`. One path folds both, so no other slot changes. */
+fn replace(root: u256, slot: u32, old: (u256, u256), new: (u256, u256), path: [u256; 24]) -> u256 {
+    let (old_lo, old_hi): (u256, u256) = old;
+    let (new_lo, new_hi): (u256, u256) = new;
+    let leaves: (u256, u256) = (slot_leaf(slot, old_lo, old_hi), slot_leaf(slot, new_lo, new_hi));
+    let (above, (before, after)): Update = array_fold::<level, 24>(path, (slot, leaves));
+    assert!(jet::eq_256(before, root));
+    after
+}
+
+/* The next output, when there is one: explicit, with no nonce. In the credit it
+ * is a shard, which only shards come before, to the recipient. */
+fn credit_output(acc: Shards, ctx: (u256, u256), j: u4) -> Either<(), Shards> {
+    let (i, owed, open): Shards = acc;
+    let (credit, recipient): (u256, u256) = ctx;
+    match jet::output_amount(i) {
+        Some(coin: (Asset1, Amount1)) => {
+            let (id, value): (u256, u64) = explicit(coin);
+            out_no_nonce(i);
+            let (owed, open): (u64, u1) = match jet::eq_256(id, credit) {
+                true => {
+                    assert!(jet::eq_1(open, 1));
+                    assert!(jet::eq_256(unwrap(jet::output_script_hash(i)), recipient));
+                    let (borrow, rest): (bool, u64) = jet::subtract_64(owed, value);
+                    assert!(jet::eq_1(<bool>::into(borrow), 0));
+                    (rest, 1)
+                },
+                false => (owed, 0),
+            };
+            Right((plus(i, 1), owed, open))
+        },
+        None => Right(acc),
+    }
+}
+
+fn sixteen_outputs(acc: Shards, ctx: (u256, u256)) -> Shards {
+    match for_while::<credit_output>(acc, ctx) {
+        Left(none: ()) => panic!(),
+        Right(acc: Shards) => acc,
+    }
+}
+
+/* Outputs 1..K hold exactly `amount` of `credit`, each to `recipient`, and no
+ * output after them holds any. `amount` is not zero, so K is at least 1. */
+fn shards(credit: u256, amount: u64, recipient: u256) {
+    assert!(jet::le_32(jet::num_outputs(), 32));
+    let ctx: (u256, u256) = (credit, recipient);
+    let (i, owed, open): Shards = sixteen_outputs(sixteen_outputs((1, amount, 1), ctx), ctx);
+    assert!(jet::eq_64(owed, 0));
+}
+
+/* NEW_KEY is the x coordinate of a curve point, below the field's prime, so a
+ * rotation cannot leave the coin with no key that can sign. */
+fn usable_key(key: Pubkey) {
+    let point: Ge = unwrap(jet::decompress((0, key)));
+    assert!(jet::eq_256(jet::fe_normalize(key), key));
+}
+
+fn main() {
+    // Each value is read in a statement of its own, so that two equal values
+    // are never one shared node and the program does not depend on the state.
+    let token: u256 = witness::BTC_CREDIT_TOKEN;
+    let bps: u32 = witness::B_MIN;
+    let bury: u32 = witness::D_CREDIT_BURY;
+    let genesis: u256 = witness::GENESIS;
+    let key: Pubkey = witness::COMMITTEE_EPOCH_KEY;
+    let epoch: u32 = witness::TREE_EPOCH;
+    let min: u32 = witness::MIN_BTC_HEIGHT;
+    let seen: u32 = witness::MAX_SEEN_BTC_HEIGHT;
+    let root: u256 = witness::NULL_ROOT;
+    let next: u32 = witness::NEXT_SLOT;
+    let sig: Signature = witness::SIG;
+
+    // The parameters and the state are the data leaf's, the only leaf beside
+    // this program.
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), token);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, bps);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, bury);
+    let params: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, genesis);
+    assert!(jet::eq_256(data_leaf(params, key, epoch, (min, seen), (root, next)), unwrap(jet::tappath(0))));
+    assert!(is_none::<u256>(jet::tappath(1)));
+    assert!(jet::eq_256(jet::internal_key(), nums()));
+    assert!(jet::le_32(1, bps));
+    assert!(jet::lt_32(bps, 10000));
+    assert!(jet::le_32(1, bury));
+    assert!(jet::eq_256(genesis, jet::genesis_block_hash()));
+    assert!(jet::le_32(1, next));
+
+    // This coin is input 0, one atom of the token, with no annex.
+    assert!(is_none::<u256>(jet::current_annex_hash()));
+    assert!(jet::eq_32(jet::current_index(), 0));
+    let (held, atoms): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(held, token));
+    assert!(jet::eq_64(atoms, 1));
+
+    // Inputs 1..=15 at most, all read.
+    assert!(jet::le_32(jet::num_inputs(), 16));
+    match for_while::<clean_input>((), ()) {
+        Left(none: ()) => panic!(),
+        Right(done: ()) => (),
+    };
+
+    match witness::PATH {
+        Left(mint: ()) => {
+            let txid: u256 = witness::TXID;
+            let h: u32 = witness::BTC_HEIGHT;
+            let paid: u64 = witness::PAID_SAT;
+            let m_pay: u32 = witness::M_PAY;
+            let recipient: u256 = witness::RECIPIENT_SPK_HASH;
+            assert!(jet::lt_32(next, 16777216));
+
+            // The batch is in block h, at or above the floor, and buried.
+            assert!(jet::le_32(min, h));
+            verified_by(payment_verifier(token, h, burial(h, bury), txid, m_pay, recipient));
+
+            let ctx: Ctx8 = tagged(0xcc2a8fc48e7a5699e6e8130e56063fcee7690430324a793e0f62dbff4530dad2);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, genesis);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, epoch);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, txid);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, h);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, paid);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, m_pay);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, recipient);
+            jet::bip_0340_verify((key, jet::sha_256_ctx_8_finalize(ctx)), sig);
+
+            // TXID is strictly inside the interval of a slot in use. The slot
+            // keeps the part below it, and the next slot takes the part above.
+            let slot: u32 = witness::SLOT;
+            let lo: u256 = witness::LO;
+            let hi: u256 = witness::HI;
+            let slot_path: [u256; 24] = witness::SLOT_PATH;
+            let next_path: [u256; 24] = witness::NEXT_PATH;
+            assert!(jet::lt_32(slot, next));
+            assert!(jet::eq_1(lt_256(lo, txid), 1));
+            assert!(jet::eq_1(lt_256(txid, hi), 1));
+            let top: u256 = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff;
+            let mid: u256 = replace(root, slot, (lo, hi), (lo, txid), slot_path);
+            let last: u256 = replace(mid, next, (top, top), (txid, hi), next_path);
+            successor(token, data_leaf(params, key, epoch, (min, jet::max_32(seen, h)), (last, plus(next, 1))));
+
+            let (credit, amount): (u256, u64) = reissued(token);
+            assert!(jet::eq_64(amount, allowance(paid, bps)));
+            shards(credit, amount, recipient);
+        },
+        Right(rotation: Either<(), ()>) => {
+            assert!(jet::le_32(next, 16777216));
+            assert!(is_none::<bool>(unwrap(jet::issuance(0))));
+            let new_key: Pubkey = witness::NEW_KEY;
+            usable_key(new_key);
+            match rotation {
+                Left(rotate_key: ()) => {
+                    let ctx: Ctx8 = tagged(0x13d12eb7b79cb1310e59f28cf4ecb35b46b92366d59d65a2dfa53b405bd2f451);
+                    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, genesis);
+                    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, epoch);
+                    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, new_key);
+                    jet::bip_0340_verify((key, jet::sha_256_ctx_8_finalize(ctx)), sig);
+                    successor(token, data_leaf(params, new_key, epoch, (min, seen), (root, next)));
+                },
+                Right(rotate: ()) => {
+                    let new_min: u32 = witness::NEW_MIN_BTC_HEIGHT;
+                    assert!(jet::lt_32(seen, new_min));
+                    verified_by(burial_verifier(token, burial(new_min, bury)));
+                    let ctx: Ctx8 = tagged(0x632574feb3c934f862c5f49f19367996f5d8f6a9e59af03e4ba2718b6533b8a5);
+                    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, genesis);
+                    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, epoch);
+                    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, new_key);
+                    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, new_min);
+                    jet::bip_0340_verify((key, jet::sha_256_ctx_8_finalize(ctx)), sig);
+                    // The root of the tree with no txid in it.
+                    let empty: u256 = 0x34b5e0a9d364040ec371e48e58e615ee5fa403818dcc9646bdcf99a6faec6a7f;
+                    successor(token, data_leaf(params, new_key, plus(epoch, 1), (new_min, new_min), (empty, 1)));
+                },
+            };
+        },
+    };
+}
