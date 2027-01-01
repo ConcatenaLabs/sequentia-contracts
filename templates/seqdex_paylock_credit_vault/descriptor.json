@@ -1,0 +1,202 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/paylock-credit-vault",
+    "params": [
+      {
+        "label": "The maker's key, which withdraws",
+        "name": "MAKER_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "SHA256 of the maker's payout script, as in the order",
+        "name": "MAKER_SPK_HASH",
+        "role": "script_hash",
+        "type": "u256"
+      },
+      {
+        "label": "The commitment root of seqdex/paylock-covenant's program",
+        "name": "COVENANT_CMR",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "PATH is Left(()). At input 1, beside the seqdex/paylock-covenant order that TERMS_STATE_HASH names at input 0, whose FEE_MODE is PREPAID_CREDIT and whose CREDIT_COV_HASH is this script. The order's program decides where the credit goes.",
+        "leaf": "vault",
+        "name": "coupled_reserve",
+        "who": "anyone, with the order"
+      },
+      {
+        "effect": "PATH is Right(()). Sends the coin anywhere, at any input, with or without the order.",
+        "leaf": "vault",
+        "name": "withdraw",
+        "who": "the maker's key"
+      }
+    ],
+    "slots": [
+      {
+        "label": "SHA256 of the order's terms, PAIR_SALT and EXPECTED_N_TOTAL",
+        "name": "TERMS_STATE_HASH",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "summary": "The BtcFeeCredit beside one passive Bitcoin order, spent only together with that order by a reservation, or by the maker's key.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "vault",
+          "simplicity": {
+            "cmr": "b675aabb85af973c4825838cf5e6f236595c4c2da3102c9c3374916a0f10a4fc",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 1757,
+            "source": "seqdex_paylock_credit_vault.simf",
+            "source_sha256": "f41643a9e1ca7bf741589137826db6739aae1e4b2d7775954b8718a558220712",
+            "witness": [
+              {
+                "name": "MAKER_KEY",
+                "source": "param:MAKER_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "MAKER_SPK_HASH",
+                "source": "param:MAKER_SPK_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "TERMS_STATE_HASH",
+                "source": "slot:TERMS_STATE_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "COVENANT_CMR",
+                "source": "param:COVENANT_CMR",
+                "type": "u256"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<(), ()>"
+              },
+              {
+                "name": "ASSET_A",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "PRICE_SAT_NUM",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "PRICE_SAT_DEN",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "MIN_LOT",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "BOND_ASSET",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "B_MIN_RES",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "P_SELLER_PARITY",
+                "source": "spender",
+                "type": "u8"
+              },
+              {
+                "name": "P_SELLER_X",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "FEE_MODE",
+                "source": "spender",
+                "type": "u8"
+              },
+              {
+                "name": "B_MIN",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "FEE_SCRIPT_HASH",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "CREDIT_ASSET",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "BTC_GENESIS_HEIGHT",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "PAIR_SALT",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "EXPECTED_N_TOTAL",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "MAKER_SIG",
+                "source": "spender",
+                "type": "Signature"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "MAKER_KEY",
+            "MAKER_SPK_HASH",
+            "TERMS_STATE_HASH",
+            "COVENANT_CMR"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "24808a251ab46d37fb14ca4adbf3c4d215b26eee2e79b8ad189bc30830eb3934",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

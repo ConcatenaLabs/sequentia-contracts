@@ -1,0 +1,126 @@
+{
+  "addresses": [
+    {
+      "address": {
+        "elementsregtest": "ert1pymjg3ctd8hpm2knfsgr39j3j0uaaxphqu3lnzxf6q8uxxunudnzszdewys",
+        "sequentia-testnet": "tb1pymjg3ctd8hpm2knfsgr39j3j0uaaxphqu3lnzxf6q8uxxunudnzs78mkcw"
+      },
+      "leaves": {
+        "terms": {
+          "data": "07c81dc2cd0ff38cc15e688ccca3d8b8766f4d2fb01cf5747ddd3b9a6ebd8b691eeafab4876c2bc2ef24e43a445edd17727c75ea2048b844686bd958943f4f2c1afa422693ad0ebe67dd5e97dd0c82e9b118ce969d227efa11e337b4dd62acd11abd6fa350968a4ec7e85396433072f167611df5af5385047457cd1a435ac70b",
+          "hash": "870155ca118e779717cff8cb2b803628b08b0e14d51cb42d4ed360f634a6b5bb"
+        },
+        "vault": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0870155ca118e779717cff8cb2b803628b08b0e14d51cb42d4ed360f634a6b5bb",
+          "hash": "8af261e516cd04e3728ff17dc686bf1c5c33c36c8c642bc4a467879daebe4303"
+        }
+      },
+      "merkle_root": "006de2f1188d54c9c4b60c6ed24885c7a19009b9feacea49d9e3ac078a181c92",
+      "name": "the vault of 100004 atoms, parity 0, terms first",
+      "output_key": "26e488e16d3dc3b55a69820712ca327f3bd306e0e47f31193a01f863727c6cc5",
+      "output_key_parity": 0,
+      "params": {
+        "COVENANT_CMR": "1abd6fa350968a4ec7e85396433072f167611df5af5385047457cd1a435ac70b",
+        "MAKER_KEY": "07c81dc2cd0ff38cc15e688ccca3d8b8766f4d2fb01cf5747ddd3b9a6ebd8b69",
+        "MAKER_SPK_HASH": "1eeafab4876c2bc2ef24e43a445edd17727c75ea2048b844686bd958943f4f2c"
+      },
+      "script_pubkey": "512026e488e16d3dc3b55a69820712ca327f3bd306e0e47f31193a01f863727c6cc5",
+      "slots": {
+        "TERMS_STATE_HASH": "1afa422693ad0ebe67dd5e97dd0c82e9b118ce969d227efa11e337b4dd62acd1"
+      },
+      "tweak": "9eef1e8d6f8312903879e591b8f59d84794186b94df9e8a84b046b0f62b1e44e"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pcuhwe6y7ys9uh2h0h57w37aepuj3xnddpllf82zlnzts24qjhz6qevpa8v",
+        "sequentia-testnet": "tb1pcuhwe6y7ys9uh2h0h57w37aepuj3xnddpllf82zlnzts24qjhz6q9xr9mj"
+      },
+      "leaves": {
+        "terms": {
+          "data": "07c81dc2cd0ff38cc15e688ccca3d8b8766f4d2fb01cf5747ddd3b9a6ebd8b691eeafab4876c2bc2ef24e43a445edd17727c75ea2048b844686bd958943f4f2c40de1029a34af9e5b174f665980d65509224d613602e8abc0169421698ea9f5e1abd6fa350968a4ec7e85396433072f167611df5af5385047457cd1a435ac70b",
+          "hash": "bff95c33a9929ca0227787701660e85de0f59fc8472efce6efca68998a208075"
+        },
+        "vault": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0bff95c33a9929ca0227787701660e85de0f59fc8472efce6efca68998a208075",
+          "hash": "8af261e516cd04e3728ff17dc686bf1c5c33c36c8c642bc4a467879daebe4303"
+        }
+      },
+      "merkle_root": "75503a6348a28e0e14ee8ea54b6641898abf7a9fc93bc1add2186934269bb416",
+      "name": "the vault of 100003 atoms, parity 0, program first",
+      "output_key": "c72eece89e240bcbaaefbd3ce8fbb90f25134dad0ffe93a85f9897055412b8b4",
+      "output_key_parity": 0,
+      "params": {
+        "COVENANT_CMR": "1abd6fa350968a4ec7e85396433072f167611df5af5385047457cd1a435ac70b",
+        "MAKER_KEY": "07c81dc2cd0ff38cc15e688ccca3d8b8766f4d2fb01cf5747ddd3b9a6ebd8b69",
+        "MAKER_SPK_HASH": "1eeafab4876c2bc2ef24e43a445edd17727c75ea2048b844686bd958943f4f2c"
+      },
+      "script_pubkey": "5120c72eece89e240bcbaaefbd3ce8fbb90f25134dad0ffe93a85f9897055412b8b4",
+      "slots": {
+        "TERMS_STATE_HASH": "40de1029a34af9e5b174f665980d65509224d613602e8abc0169421698ea9f5e"
+      },
+      "tweak": "1bf7d33b536fbd4cd845a194b6d2c9bc65806244409ab7efd87b22a05266be4f"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pg42u3hpwcg4egfu5yqjqdpkszm6xtcmmrkkqdcwr8rcvhd5z75cs9dtznc",
+        "sequentia-testnet": "tb1pg42u3hpwcg4egfu5yqjqdpkszm6xtcmmrkkqdcwr8rcvhd5z75cse8f60x"
+      },
+      "leaves": {
+        "terms": {
+          "data": "07c81dc2cd0ff38cc15e688ccca3d8b8766f4d2fb01cf5747ddd3b9a6ebd8b691eeafab4876c2bc2ef24e43a445edd17727c75ea2048b844686bd958943f4f2ca4ea8749c4ef828575f61db61fb6430178e5d6a6d10f30c18af238413df551371abd6fa350968a4ec7e85396433072f167611df5af5385047457cd1a435ac70b",
+          "hash": "7babc1d2f93e62157552e258e189c577af0f11cc39d8b9f2713558e355650e89"
+        },
+        "vault": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac07babc1d2f93e62157552e258e189c577af0f11cc39d8b9f2713558e355650e89",
+          "hash": "8af261e516cd04e3728ff17dc686bf1c5c33c36c8c642bc4a467879daebe4303"
+        }
+      },
+      "merkle_root": "faba7437915b7122dfbcbe75f3d6f35001ce825784bac9def504167c817012bc",
+      "name": "the vault of 100002 atoms, parity 1, terms first",
+      "output_key": "4555c8dc2ec22b94279420240686d016f465e37b1dac06e1c338f0cbb682f531",
+      "output_key_parity": 1,
+      "params": {
+        "COVENANT_CMR": "1abd6fa350968a4ec7e85396433072f167611df5af5385047457cd1a435ac70b",
+        "MAKER_KEY": "07c81dc2cd0ff38cc15e688ccca3d8b8766f4d2fb01cf5747ddd3b9a6ebd8b69",
+        "MAKER_SPK_HASH": "1eeafab4876c2bc2ef24e43a445edd17727c75ea2048b844686bd958943f4f2c"
+      },
+      "script_pubkey": "51204555c8dc2ec22b94279420240686d016f465e37b1dac06e1c338f0cbb682f531",
+      "slots": {
+        "TERMS_STATE_HASH": "a4ea8749c4ef828575f61db61fb6430178e5d6a6d10f30c18af238413df55137"
+      },
+      "tweak": "f324ddd4cdea19c81bbc5985361c92d8b03db0714013bddee50bf148de4a1944"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pwd92lhzygn8u0wyyfkx56uden9mly3qntgzr9g9nv3jm4g48t5csmjjdhw",
+        "sequentia-testnet": "tb1pwd92lhzygn8u0wyyfkx56uden9mly3qntgzr9g9nv3jm4g48t5cs8cs4ts"
+      },
+      "leaves": {
+        "terms": {
+          "data": "07c81dc2cd0ff38cc15e688ccca3d8b8766f4d2fb01cf5747ddd3b9a6ebd8b691eeafab4876c2bc2ef24e43a445edd17727c75ea2048b844686bd958943f4f2ce7e43ea372a3083814ffb47bbf8b6a14ea1ae61a00deaf57c326bf8af65d17721abd6fa350968a4ec7e85396433072f167611df5af5385047457cd1a435ac70b",
+          "hash": "b34c78a83397d48140f15aecef189162e5b3916c14a9646ad9d784a399e37256"
+        },
+        "vault": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0b34c78a83397d48140f15aecef189162e5b3916c14a9646ad9d784a399e37256",
+          "hash": "8af261e516cd04e3728ff17dc686bf1c5c33c36c8c642bc4a467879daebe4303"
+        }
+      },
+      "merkle_root": "1aaa1521ff9d7a2b3d3a80ba5b80d632270195f6a31b9dba142af4085a880133",
+      "name": "the vault of 100000 atoms, parity 1, program first",
+      "output_key": "734aafdc4444cfc7b8844d8d4d71b99977f244135a0432a0b36465baa2a75d31",
+      "output_key_parity": 1,
+      "params": {
+        "COVENANT_CMR": "1abd6fa350968a4ec7e85396433072f167611df5af5385047457cd1a435ac70b",
+        "MAKER_KEY": "07c81dc2cd0ff38cc15e688ccca3d8b8766f4d2fb01cf5747ddd3b9a6ebd8b69",
+        "MAKER_SPK_HASH": "1eeafab4876c2bc2ef24e43a445edd17727c75ea2048b844686bd958943f4f2c"
+      },
+      "script_pubkey": "5120734aafdc4444cfc7b8844d8d4d71b99977f244135a0432a0b36465baa2a75d31",
+      "slots": {
+        "TERMS_STATE_HASH": "e7e43ea372a3083814ffb47bbf8b6a14ea1ae61a00deaf57c326bf8af65d1772"
+      },
+      "tweak": "4e739325e439988d02ae4d7524ba1a8ded93021042fbf8394c19e3fd52d79a8a"
+    }
+  ],
+  "template_hash": "24808a251ab46d37fb14ca4adbf3c4d215b26eee2e79b8ad189bc30830eb3934",
+  "vectors": 2
+}
