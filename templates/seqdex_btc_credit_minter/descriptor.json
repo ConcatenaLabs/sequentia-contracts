@@ -1,0 +1,265 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/btc-credit-minter",
+    "params": [
+      {
+        "label": "Reissuance token of BtcFeeCredit, held by the covenant",
+        "name": "BTC_CREDIT_TOKEN",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Commission in basis points (1 to 9999, default 5)",
+        "name": "B_MIN",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Bitcoin blocks that bury a batch, its own included (at least 1, default 6)",
+        "name": "D_CREDIT_BURY",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "The chain's genesis block hash, in internal byte order",
+        "name": "GENESIS",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "PATH is Left(()). While NEXT_SLOT is below 2^24, reissues floor(10,000 x PAID_SAT / B_MIN) of BtcFeeCredit on input 0, explicitly, for 5,000 to 10^11 satoshis paid by the Bitcoin transaction TXID in block BTC_HEIGHT, at or above MIN_BTC_HEIGHT. Input 1 is the 0xc4 payment verifier of that batch, which needs the chain's proof of it and D_CREDIT_BURY blocks of burial. Outputs 1 to K hold the whole amount, each to the script whose SHA-256 is RECIPIENT_SPK_HASH; every later output is explicit in another asset. Output 0 re-creates the covenant with TXID in the nullifier tree, NEXT_SLOT one more and MAX_SEEN_BTC_HEIGHT at least BTC_HEIGHT.",
+        "leaf": "minter",
+        "name": "mint",
+        "who": "anyone, with the committee key's signature of the batch"
+      },
+      {
+        "effect": "PATH is Right(Left(())). Output 0 re-creates the covenant with NEW_KEY for COMMITTEE_EPOCH_KEY and nothing else changed. No issuance.",
+        "leaf": "minter",
+        "name": "rotate_key",
+        "who": "the committee key"
+      },
+      {
+        "effect": "PATH is Right(Right(())). Output 0 re-creates the covenant with NEW_KEY, an empty nullifier tree, TREE_EPOCH one more and both heights NEW_MIN_BTC_HEIGHT, which is above MAX_SEEN_BTC_HEIGHT. Input 1 is the 0xc4 burial verifier of that height. No issuance.",
+        "leaf": "minter",
+        "name": "rotate",
+        "who": "the committee key"
+      }
+    ],
+    "slots": [
+      {
+        "label": "The quorum's key for this epoch",
+        "name": "COMMITTEE_EPOCH_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "How many times the nullifier tree has been replaced",
+        "name": "TREE_EPOCH",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "The least Bitcoin height a batch may have",
+        "name": "MIN_BTC_HEIGHT",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "The greatest Bitcoin height minted, or MIN_BTC_HEIGHT",
+        "name": "MAX_SEEN_BTC_HEIGHT",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "The root of the nullifier tree",
+        "name": "NULL_ROOT",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "The slots of the tree in use (1 to 2^24)",
+        "name": "NEXT_SLOT",
+        "role": "number",
+        "type": "u32"
+      }
+    ],
+    "summary": "BtcFeeCredit minter: holds the sole reissuance token of BtcFeeCredit and reissues the credit once for each Bitcoin batch that paid the stakers, to the batch's sender, under the committee key's signature and the chain's own proof of the payment. The token never leaves the covenant.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "minter",
+          "simplicity": {
+            "cmr": "44d433fa1876f617c4bc26bb46d985f352db083b9ed61b435ab98e36440cc365",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 7953,
+            "source": "seqdex_btc_credit_minter.simf",
+            "source_sha256": "547a450c06a163b9ea11a39e3c2ae30a55dfdaedb0aad1c644ade51dc6c5315a",
+            "witness": [
+              {
+                "name": "BTC_CREDIT_TOKEN",
+                "source": "param:BTC_CREDIT_TOKEN",
+                "type": "u256"
+              },
+              {
+                "name": "B_MIN",
+                "source": "param:B_MIN",
+                "type": "u32"
+              },
+              {
+                "name": "D_CREDIT_BURY",
+                "source": "param:D_CREDIT_BURY",
+                "type": "u32"
+              },
+              {
+                "name": "GENESIS",
+                "source": "param:GENESIS",
+                "type": "u256"
+              },
+              {
+                "name": "COMMITTEE_EPOCH_KEY",
+                "source": "slot:COMMITTEE_EPOCH_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "TREE_EPOCH",
+                "source": "slot:TREE_EPOCH",
+                "type": "u32"
+              },
+              {
+                "name": "MIN_BTC_HEIGHT",
+                "source": "slot:MIN_BTC_HEIGHT",
+                "type": "u32"
+              },
+              {
+                "name": "MAX_SEEN_BTC_HEIGHT",
+                "source": "slot:MAX_SEEN_BTC_HEIGHT",
+                "type": "u32"
+              },
+              {
+                "name": "NULL_ROOT",
+                "source": "slot:NULL_ROOT",
+                "type": "u256"
+              },
+              {
+                "name": "NEXT_SLOT",
+                "source": "slot:NEXT_SLOT",
+                "type": "u32"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<(), Either<(), ()>>"
+              },
+              {
+                "name": "SIG",
+                "source": "spender",
+                "type": "Signature"
+              },
+              {
+                "name": "TXID",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "BTC_HEIGHT",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "PAID_SAT",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "M_PAY",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "RECIPIENT_SPK_HASH",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "SLOT",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "LO",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "HI",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "SLOT_PATH",
+                "source": "spender",
+                "type": "[u256; 24]"
+              },
+              {
+                "name": "NEXT_PATH",
+                "source": "spender",
+                "type": "[u256; 24]"
+              },
+              {
+                "name": "NEW_KEY",
+                "source": "spender",
+                "type": "Pubkey"
+              },
+              {
+                "name": "NEW_MIN_BTC_HEIGHT",
+                "source": "spender",
+                "type": "u32"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "BTC_CREDIT_TOKEN",
+            "B_MIN",
+            "D_CREDIT_BURY",
+            "GENESIS",
+            "COMMITTEE_EPOCH_KEY",
+            "TREE_EPOCH",
+            "MIN_BTC_HEIGHT",
+            "MAX_SEEN_BTC_HEIGHT",
+            "NULL_ROOT",
+            "NEXT_SLOT"
+          ],
+          "leaf": "state"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "37f3b56d9c67052beee24025a5b0918b3bdd3de1620a40955e6ef1025347c033",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}
