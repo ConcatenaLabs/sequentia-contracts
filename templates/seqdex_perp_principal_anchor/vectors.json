@@ -1,0 +1,246 @@
+{
+  "addresses": [
+    {
+      "address": {
+        "elementsregtest": "ert1phg5ymvq5najgec4ctve7cay249dct8jryufgvj88egtkrdpnavaquce0l3",
+        "sequentia-testnet": "tb1phg5ymvq5najgec4ctve7cay249dct8jryufgvj88egtkrdpnavaqqjmhr0"
+      },
+      "leaves": {
+        "anchor": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac05b381c2f37b863104628820f5659b66fea468f773d505d2e61a06a4fd3dbb523",
+          "hash": "962251ce83011f811c77a30d336e9ec843fc4f82ad3dcc91e516423bbb807c31"
+        },
+        "terms": {
+          "data": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3db22ec14dcfbb9574a27245bbe56a23aafc0784066b94483391e0c85bbf1804a0000000000000000037d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+          "hash": "5b381c2f37b863104628820f5659b66fea468f773d505d2e61a06a4fd3dbb523"
+        }
+      },
+      "merkle_root": "b26aff7e573b529d375d2c453ad75cecd7c2778f832a62994c880b81101ac96e",
+      "name": "data leaf first, output key parity 0, epoch 0",
+      "output_key": "ba284db0149f648ce2b85b33ec748aa95b859e4327128648e7ca1761b433eb3a",
+      "output_key_parity": 0,
+      "params": {
+        "PRINCIPAL_CMR_SET_HASH": "37d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+        "VAULT_ID": "b22ec14dcfbb9574a27245bbe56a23aafc0784066b94483391e0c85bbf1804a0",
+        "VAULT_TOKEN_ASSET": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d"
+      },
+      "script_pubkey": "5120ba284db0149f648ce2b85b33ec748aa95b859e4327128648e7ca1761b433eb3a",
+      "slots": {
+        "FUNDING_EPOCH": "0000000000000000"
+      },
+      "tweak": "628dfe43d32306fa856ef3ebd0ab4ceaed648afb2167c028f2ea61e4dabbbec2"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pvu57lk8xpufzjh2jr5wh8n3qrzhqh5zeaezlwlleh36gzduzlr5q4ktq5v",
+        "sequentia-testnet": "tb1pvu57lk8xpufzjh2jr5wh8n3qrzhqh5zeaezlwlleh36gzduzlr5qfufcgj"
+      },
+      "leaves": {
+        "anchor": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac06f2ed45a5fca507a1afeb39336340f2f0463a1b72ba5e36ae59ec15d84b5f4f1",
+          "hash": "962251ce83011f811c77a30d336e9ec843fc4f82ad3dcc91e516423bbb807c31"
+        },
+        "terms": {
+          "data": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d5d7c1751dec44567f11c93915eaa87c43d58a4d7403cee4e585465148e2add90010203040506070837d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+          "hash": "6f2ed45a5fca507a1afeb39336340f2f0463a1b72ba5e36ae59ec15d84b5f4f1"
+        }
+      },
+      "merkle_root": "f25b78064007f6524483a19b1b6d8f43cfaad3806df9e80b22c80cf8fe41c9ed",
+      "name": "data leaf first, output key parity 0, a later epoch",
+      "output_key": "6729efd8e60f12295d521d1d73ce2018ae0bd059ee45f77ff9bc74813782f8e8",
+      "output_key_parity": 0,
+      "params": {
+        "PRINCIPAL_CMR_SET_HASH": "37d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+        "VAULT_ID": "5d7c1751dec44567f11c93915eaa87c43d58a4d7403cee4e585465148e2add90",
+        "VAULT_TOKEN_ASSET": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d"
+      },
+      "script_pubkey": "51206729efd8e60f12295d521d1d73ce2018ae0bd059ee45f77ff9bc74813782f8e8",
+      "slots": {
+        "FUNDING_EPOCH": "0102030405060708"
+      },
+      "tweak": "cd2169010af286a5b8b3a0727b38c272eb90d963f02129dc939447133944c061"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pyfqvflczmyj3eerftj2mkmygh8qh9kz5xfncn6h33s6vwz0yfuqq56mdq6",
+        "sequentia-testnet": "tb1pyfqvflczmyj3eerftj2mkmygh8qh9kz5xfncn6h33s6vwz0yfuqqgse4uy"
+      },
+      "leaves": {
+        "anchor": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0fac05355fac535bcc3db84e4a551ce1312dc6071a4895620ba6b37b6c4300b21",
+          "hash": "962251ce83011f811c77a30d336e9ec843fc4f82ad3dcc91e516423bbb807c31"
+        },
+        "terms": {
+          "data": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d030142692c040045821e6cc1691e6ac0170522d1089cfb44bcac04d1ad99d01e000000000000000037d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+          "hash": "fac05355fac535bcc3db84e4a551ce1312dc6071a4895620ba6b37b6c4300b21"
+        }
+      },
+      "merkle_root": "345744c317edc0232fa212ab62f7f320e726304de2e7109b72adf504cf1d05de",
+      "name": "program first, output key parity 0, epoch 0",
+      "output_key": "2240c4ff02d9251ce4695c95bb6c88b9c172d854326789eaf18c34c709e44f00",
+      "output_key_parity": 0,
+      "params": {
+        "PRINCIPAL_CMR_SET_HASH": "37d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+        "VAULT_ID": "030142692c040045821e6cc1691e6ac0170522d1089cfb44bcac04d1ad99d01e",
+        "VAULT_TOKEN_ASSET": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d"
+      },
+      "script_pubkey": "51202240c4ff02d9251ce4695c95bb6c88b9c172d854326789eaf18c34c709e44f00",
+      "slots": {
+        "FUNDING_EPOCH": "0000000000000000"
+      },
+      "tweak": "0fcb748fc48cab49916073a4d03fbcbec378108ec94117f49ee13a328275399e"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1psucx3p50pd9dhxd53vfl32fvplfrlyl3nqa23a9fn90dysrgfphqkldu0e",
+        "sequentia-testnet": "tb1psucx3p50pd9dhxd53vfl32fvplfrlyl3nqa23a9fn90dysrgfphq240yn8"
+      },
+      "leaves": {
+        "anchor": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0db02f6e50d1fd50d4acfba0d46b3b8d372762e98ce89cccd78d77c2fcad12671",
+          "hash": "962251ce83011f811c77a30d336e9ec843fc4f82ad3dcc91e516423bbb807c31"
+        },
+        "terms": {
+          "data": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3dfdd56bd2f3a3e0456bece24f6d5504ee1fb5fdbad75a1ea062e6b0c7f8d827e5010203040506070837d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+          "hash": "db02f6e50d1fd50d4acfba0d46b3b8d372762e98ce89cccd78d77c2fcad12671"
+        }
+      },
+      "merkle_root": "e55c70e1e6e5b3fd76f05aa7f2a666f16b776534979f721d614aa6d671f35260",
+      "name": "program first, output key parity 0, a later epoch",
+      "output_key": "873068868f0b4adb99b48b13f8a92c0fd23f93f1983aa8f4a9995ed24068486e",
+      "output_key_parity": 0,
+      "params": {
+        "PRINCIPAL_CMR_SET_HASH": "37d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+        "VAULT_ID": "fdd56bd2f3a3e0456bece24f6d5504ee1fb5fdbad75a1ea062e6b0c7f8d827e5",
+        "VAULT_TOKEN_ASSET": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d"
+      },
+      "script_pubkey": "5120873068868f0b4adb99b48b13f8a92c0fd23f93f1983aa8f4a9995ed24068486e",
+      "slots": {
+        "FUNDING_EPOCH": "0102030405060708"
+      },
+      "tweak": "9ac7c397d935cbd845f12e0fda99c3ce8e561d6d49f0a8bbc165cc8c80a67a20"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pl5ysvl22amkff37d896yumct8qrzf7ja46fgxr4a63txsz75rfzqsgmg02",
+        "sequentia-testnet": "tb1pl5ysvl22amkff37d896yumct8qrzf7ja46fgxr4a63txsz75rfzqvzesn5"
+      },
+      "leaves": {
+        "anchor": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac037972ab410d9d345151da2f9d09860ffa416a543991f1d9013c6a02186246d81",
+          "hash": "962251ce83011f811c77a30d336e9ec843fc4f82ad3dcc91e516423bbb807c31"
+        },
+        "terms": {
+          "data": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d8e8693e7e5e2bac81ec409d8aa1455f444c42ab3828c1e71c447e02d6823e7cd000000000000000037d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+          "hash": "37972ab410d9d345151da2f9d09860ffa416a543991f1d9013c6a02186246d81"
+        }
+      },
+      "merkle_root": "025e1d4e2448725e7b98868b678a51ccbb6eaa658c9433dfbf2d39dd5f338b6d",
+      "name": "data leaf first, output key parity 1, epoch 0",
+      "output_key": "fd09067d4aeeec94c7cd39744e6f0b380624fa5dae92830ebdd456680bd41a44",
+      "output_key_parity": 1,
+      "params": {
+        "PRINCIPAL_CMR_SET_HASH": "37d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+        "VAULT_ID": "8e8693e7e5e2bac81ec409d8aa1455f444c42ab3828c1e71c447e02d6823e7cd",
+        "VAULT_TOKEN_ASSET": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d"
+      },
+      "script_pubkey": "5120fd09067d4aeeec94c7cd39744e6f0b380624fa5dae92830ebdd456680bd41a44",
+      "slots": {
+        "FUNDING_EPOCH": "0000000000000000"
+      },
+      "tweak": "6c2ccb88e481c43ae85ea49e6c215c085ba3fa2edf3c64b2c2410d64da11f9da"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1plfk5jv93ht2g9qkxmju7aryc8ga5axmjactraxe5t9npqxy58ncqhxjg7p",
+        "sequentia-testnet": "tb1plfk5jv93ht2g9qkxmju7aryc8ga5axmjactraxe5t9npqxy58ncqtvsszl"
+      },
+      "leaves": {
+        "anchor": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac000b9b398ee53b4b984d1ca91ae63e3c62be33ae0d36eb4976a83d2197d6c4d4c",
+          "hash": "962251ce83011f811c77a30d336e9ec843fc4f82ad3dcc91e516423bbb807c31"
+        },
+        "terms": {
+          "data": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d743b4c84e6e0197a16a76c4144e0461e1a2522cd23650d99f395591c32297d18010203040506070837d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+          "hash": "00b9b398ee53b4b984d1ca91ae63e3c62be33ae0d36eb4976a83d2197d6c4d4c"
+        }
+      },
+      "merkle_root": "5ec43e6cd09a4c3beafa53dacfb6114cde6b612e500ddab404e816c6ebc632ac",
+      "name": "data leaf first, output key parity 1, a later epoch",
+      "output_key": "fa6d4930b1bad48282c6dcb9ee8c983a3b4e9b72ee163e9b3459661018943cf0",
+      "output_key_parity": 1,
+      "params": {
+        "PRINCIPAL_CMR_SET_HASH": "37d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+        "VAULT_ID": "743b4c84e6e0197a16a76c4144e0461e1a2522cd23650d99f395591c32297d18",
+        "VAULT_TOKEN_ASSET": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d"
+      },
+      "script_pubkey": "5120fa6d4930b1bad48282c6dcb9ee8c983a3b4e9b72ee163e9b3459661018943cf0",
+      "slots": {
+        "FUNDING_EPOCH": "0102030405060708"
+      },
+      "tweak": "345d1ba73752f1cea8403e65229732b7e3159b1a2f1199ee3f5db1aa5550445f"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1ppapy8qd0m2qlw6yzaj7ygpjpdflcnr5l98gc0exp8glyxznm582s25slds",
+        "sequentia-testnet": "tb1ppapy8qd0m2qlw6yzaj7ygpjpdflcnr5l98gc0exp8glyxznm582sk7j83w"
+      },
+      "leaves": {
+        "anchor": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac09dc12b435e92c97a91e44879b958f585c4eeb05443448a7b4671f0129bbc50fb",
+          "hash": "962251ce83011f811c77a30d336e9ec843fc4f82ad3dcc91e516423bbb807c31"
+        },
+        "terms": {
+          "data": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d51bcad5732b94ac09ce441476ee939e00d4f430e5a7f3ac8f3f0cf5a64bd572c000000000000000037d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+          "hash": "9dc12b435e92c97a91e44879b958f585c4eeb05443448a7b4671f0129bbc50fb"
+        }
+      },
+      "merkle_root": "5296f96ffbc4ca90009363722d2aaeeba5a617229a522896c3ce76d4c2110e14",
+      "name": "program first, output key parity 1, epoch 0",
+      "output_key": "0f424381afda81f76882ecbc4406416a7f898e9f29d187e4c13a3e430a7ba1d5",
+      "output_key_parity": 1,
+      "params": {
+        "PRINCIPAL_CMR_SET_HASH": "37d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+        "VAULT_ID": "51bcad5732b94ac09ce441476ee939e00d4f430e5a7f3ac8f3f0cf5a64bd572c",
+        "VAULT_TOKEN_ASSET": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d"
+      },
+      "script_pubkey": "51200f424381afda81f76882ecbc4406416a7f898e9f29d187e4c13a3e430a7ba1d5",
+      "slots": {
+        "FUNDING_EPOCH": "0000000000000000"
+      },
+      "tweak": "a1c6174a6b518a45653f1d9aa1dbb97ed60dec67fe56fc8b044d4a4872b9c457"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1p7m95ha85ju9vdlghsdr66pjvrk44kwt0z8pfxq8mrxsdy8t92pdst8qumk",
+        "sequentia-testnet": "tb1p7m95ha85ju9vdlghsdr66pjvrk44kwt0z8pfxq8mrxsdy8t92pdshdzy8g"
+      },
+      "leaves": {
+        "anchor": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0f688505c2b03d32f0e7749cb01e57d9ff51880c6b5e07ee98919d278e9545b52",
+          "hash": "962251ce83011f811c77a30d336e9ec843fc4f82ad3dcc91e516423bbb807c31"
+        },
+        "terms": {
+          "data": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d58ddf019ae20cd7b7d91e32f73692b7037429916dd9b5ebc725cf4bffcfec689010203040506070837d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+          "hash": "f688505c2b03d32f0e7749cb01e57d9ff51880c6b5e07ee98919d278e9545b52"
+        }
+      },
+      "merkle_root": "7a78b8147a60c25c4b0ca7003ad135b29e0de4afd6d55d1f4a05ef2ac3ae8ce5",
+      "name": "program first, output key parity 1, a later epoch",
+      "output_key": "f6cb4bf4f4970ac6fd178347ad064c1dab5b396f11c29300fb19a0d21d65505b",
+      "output_key_parity": 1,
+      "params": {
+        "PRINCIPAL_CMR_SET_HASH": "37d0a8f6f470f69cc20b223ea4be656c902df55c4837c84834b8225dd79a2039",
+        "VAULT_ID": "58ddf019ae20cd7b7d91e32f73692b7037429916dd9b5ebc725cf4bffcfec689",
+        "VAULT_TOKEN_ASSET": "b29fdf410159ecb6feaa5a2df99ae685c060973e10e14840bb8cd12f85187a3d"
+      },
+      "script_pubkey": "5120f6cb4bf4f4970ac6fd178347ad064c1dab5b396f11c29300fb19a0d21d65505b",
+      "slots": {
+        "FUNDING_EPOCH": "0102030405060708"
+      },
+      "tweak": "4edab0e4a1a174e05eaa3fbb777a0e31b5340e93d79e2f1b8610088495f4429d"
+    }
+  ],
+  "template_hash": "454d2f791a9ead07e9f4beb8f5300bd1fead7422b99fe5caab17830281c10fab",
+  "vectors": 2
+}

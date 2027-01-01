@@ -1,0 +1,189 @@
+/* seqdex/principal-anchor: the coin of a SeqDEX perpetuals vault's token that is
+ * always created beside the vault's live principal and always spent with it. It
+ * is what makes that principal the vault's own: anyone can pay a coin to a
+ * principal's script, and no one can make another atom.
+ *
+ * The token has two atoms, the anchor's and the clock's. While the vault is idle
+ * this coin holds both. In a contest it holds one, and a clock program the other.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR),
+ *          H_TapData(VAULT_TOKEN_ASSET || VAULT_ID || FUNDING_EPOCH ||
+ *                    PRINCIPAL_CMR_SET_HASH)))
+ *
+ * params VAULT_TOKEN_ASSET (the vault's token, internal byte order; two atoms
+ *        exist and no reissuance token), VAULT_ID, and PRINCIPAL_CMR_SET_HASH,
+ *        SHA256(vault_cmr || contest_cmr || liq_contest_cmr), the roots of
+ *        seqdex/perp-vault, seqdex/perp-contest and seqdex/perp-liq-contest;
+ * slot   FUNDING_EPOCH.
+ *
+ * The roots are values of an instance, so no program needs another's root to
+ * compile.
+ *
+ * On every spend the principal is input 0 and this coin any later input, and
+ * the two are outputs 0 and 1 of one transaction. Inputs 1 to 5 are thus free
+ * for five oracle beacons, each held again at twice its index. The principal's
+ * script runs one of the three programs. Both paths are anyone's: the principal
+ * decides who moves the vault and where to.
+ *
+ *   CO_SPEND_RECREATE  output 0 is a coin of one of the three programs, and
+ *                      output 1 this coin with the same parameters, a
+ *                      FUNDING_EPOCH no lower, and one or two atoms. When it
+ *                      holds one, output 3 holds the other.
+ *   TERMINAL_BURN      an output of the spender's choice burns both atoms to
+ *                      OP_RETURN.
+ *
+ * Consensus conserves the two atoms, so output 1 holds two only when this coin
+ * did or the clock is spent beside it, and a burn takes both wherever they were.
+ *
+ * The program beside a principal's root is opened here, and the hash beside it
+ * is not: what the next principal holds is for the principal being spent to
+ * check. So is the script at output 3.
+ *
+ * Every input and output read here is explicit. The inputs have no annex, and
+ * the outputs no nonce. This coin's input has no issuance. Input 0 may issue one
+ * explicit atom and no reissuance token, as registering a Bitcoin pledge does,
+ * and nothing else. */
+// include output_reader
+// include attestation
+
+/* SHA256 of the script P2TR(NUMS, TapBranch(leaf, beside)). */
+fn covenant_script(leaf: u256, beside: u256) -> u256 {
+    let nums: u256 = 0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
+    let key: u256 = jet::build_taptweak(nums, jet::build_tapbranch(leaf, beside));
+    att_beacon_script_hash(key)
+}
+
+fn anchor_data(asset: u256, vault: u256, epoch: u64, set: u256) -> u256 {
+    let ctx: Ctx8 = jet::tapdata_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, vault);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, set);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+/* The amount, which must be explicit. */
+fn explicit_amount(amount: Amount1) -> u64 {
+    unwrap_right::<(u1, u256)>(amount)
+}
+
+/* Input 0 issues nothing, or one explicit atom of a new asset with no
+ * reissuance token. An issuance with no token states a token amount of 0, and
+ * so does a reissuance, which is refused by its kind. */
+fn principal_issuance() {
+    match unwrap(jet::issuance(0)) {
+        Some(reissues: bool) => {
+            assert!(jet::eq_1(<bool>::into(reissues), 0));
+            let issued: u64 = explicit_amount(unwrap(unwrap(jet::issuance_asset_amount(0))));
+            assert!(jet::eq_64(issued, 1));
+            let tokens: u64 = explicit_amount(unwrap(unwrap(jet::issuance_token_amount(0))));
+            assert!(jet::eq_64(tokens, 0));
+        },
+        None => (),
+    }
+}
+
+/* One atom of the vault's token, or both. */
+fn one_or_both(atoms: u64) {
+    let one: u1 = <bool>::into(jet::eq_64(atoms, 1));
+    let both: u1 = <bool>::into(jet::eq_64(atoms, 2));
+    assert!(jet::eq_1(jet::or_1(one, both), 1));
+}
+
+/* SHA256 of the script of a principal: one of the three programs, and the hash
+ * of the leaf beside it. */
+fn principal_script(cmrs: (u256, u256, u256), principal: (u256, u256)) -> u256 {
+    let (vault, contest, liq_contest): (u256, u256, u256) = cmrs;
+    let (cmr, beside): (u256, u256) = principal;
+    let is_vault: u1 = <bool>::into(jet::eq_256(cmr, vault));
+    let is_contest: u1 = <bool>::into(jet::eq_256(cmr, contest));
+    let is_liq_contest: u1 = <bool>::into(jet::eq_256(cmr, liq_contest));
+    assert!(jet::eq_1(jet::or_1(is_vault, jet::or_1(is_contest, is_liq_contest)), 1));
+    covenant_script(jet::build_tapleaf_simplicity(cmr), beside)
+}
+
+/* The principal is input 0 and this coin another, outputs 0 and 1 of the
+ * transaction that made them. */
+fn beside_principal(script: u256) {
+    assert!(jet::eq_1(<bool>::into(jet::eq_32(jet::current_index(), 0)), 0));
+    let (txid, vout): (u256, u32) = jet::current_prev_outpoint();
+    let (principal_txid, principal_vout): (u256, u32) = unwrap(jet::input_prev_outpoint(0));
+    assert!(jet::eq_256(txid, principal_txid));
+    assert!(jet::eq_32(principal_vout, 0));
+    assert!(jet::eq_32(vout, 1));
+
+    assert!(is_none::<u256>(unwrap(jet::input_annex_hash(0))));
+    principal_issuance();
+    let (asset, amount): (Asset1, Amount1) = unwrap(jet::input_amount(0));
+    let id: u256 = unwrap_right::<(u1, u256)>(asset);
+    let value: u64 = explicit_amount(amount);
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(0)), script));
+}
+
+/* Output 3 holds the vault's other atom, whatever its script. */
+fn clock_apart(asset: u256) {
+    let (id, value, script): (u256, u64, u256) = out_explicit(3);
+    assert!(jet::eq_256(id, asset));
+    assert!(jet::eq_64(value, 1));
+    out_no_nonce(3);
+}
+
+fn main() {
+    let asset: u256 = witness::VAULT_TOKEN_ASSET;
+    let vault: u256 = witness::VAULT_ID;
+    let epoch: u64 = witness::FUNDING_EPOCH;
+    let set: u256 = witness::PRINCIPAL_CMR_SET_HASH;
+
+    // The parameters and the state are the data leaf's.
+    assert!(jet::eq_256(anchor_data(asset, vault, epoch, set), unwrap(jet::tappath(0))));
+
+    // The coin is clean and is one or two atoms of the vault's token,
+    // explicitly.
+    assert!(is_none::<u256>(unwrap(jet::input_annex_hash(jet::current_index()))));
+    assert!(is_none::<bool>(unwrap(jet::issuance(jet::current_index()))));
+    let (held, atoms): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(held, asset));
+    one_or_both(atoms);
+
+    // The three roots are the ones the set's hash is over.
+    let cmrs: (u256, u256, u256) = witness::PRINCIPAL_CMRS;
+    let (a, b, c): (u256, u256, u256) = cmrs;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_32(ctx, b), c);
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), set));
+    beside_principal(principal_script(cmrs, witness::PRINCIPAL));
+
+    match witness::PATH {
+        Left(next: (u64, (u256, u256))) => {
+            let (next_epoch, principal): (u64, (u256, u256)) = next;
+            assert!(jet::le_64(epoch, next_epoch));
+
+            let (id, value, script): (u256, u64, u256) = out_explicit(0);
+            assert!(jet::lt_64(0, value));
+            assert!(jet::eq_256(script, principal_script(cmrs, principal)));
+            out_no_nonce(0);
+
+            let data: u256 = anchor_data(asset, vault, next_epoch, set);
+            let (token, kept, anchor): (u256, u64, u256) = out_explicit(1);
+            assert!(jet::eq_256(token, asset));
+            assert!(jet::eq_256(anchor, covenant_script(jet::tapleaf_hash(), data)));
+            out_no_nonce(1);
+            one_or_both(kept);
+
+            // The atom this coin does not hold moves in the same transaction. A
+            // clock left at an old epoch could never be spent beside this coin
+            // again, and the vault never closed.
+            match jet::eq_64(kept, 1) {
+                true => clock_apart(asset),
+                false => (),
+            }
+        },
+        Right(burn: u32) => {
+            // SHA256 of the script OP_RETURN, 0x6a.
+            let op_return: u256 = 0x189f40034be7a199f1fa9891668ee3ab6049f82d38c68be70f596eab2e1857b7;
+            out_require(burn, asset, 2, op_return);
+        },
+    };
+}

@@ -1,0 +1,258 @@
+/* seqdex/contest-clock: the second atom of a SeqDEX perpetuals vault's token
+ * while the vault is contested. It holds the earliest time an oracle message may
+ * state to settle the vault, in a coin of its own, so that the time can be
+ * raised without spending the principal and starting its relative lock again.
+ * While the vault is idle there is no clock: seqdex/principal-anchor holds both
+ * atoms.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR),
+ *          H_TapData(VAULT_TOKEN_ASSET || VAULT_ID || FUNDING_EPOCH ||
+ *                    ANCHOR_CMR || PRINCIPAL_CMR_SET_HASH ||
+ *                    LIQ_INIT_CLOCK_CMR || X_T || X_L || WT_T_1 || WT_T_2 ||
+ *                    WT_T_3 || WT_L_1 || WT_L_2 || WT_L_3 || T_FLOOR)))
+ *
+ * params VAULT_TOKEN_ASSET (the vault's token, internal byte order; two atoms
+ *        exist and no reissuance token), VAULT_ID, ANCHOR_CMR (the root of
+ *        seqdex/principal-anchor), PRINCIPAL_CMR_SET_HASH (the anchor's own),
+ *        LIQ_INIT_CLOCK_CMR (the root of seqdex/liq-init-clock), X_T and X_L
+ *        (the trader's and the clearing maker's keys), WT_T_1 to WT_T_3 and
+ *        WT_L_1 to WT_L_3 (each side's watchtower keys);
+ * slots  FUNDING_EPOCH and T_FLOOR, a median time.
+ *
+ *   BUMP_TIME_FLOOR       X_T, X_L, or two of either side's three watchtowers.
+ *                         This coin is input 0, and output 0 is the clock with
+ *                         T_FLOOR at T_now: at least 500,000,000, at least
+ *                         T_FLOOR + 600, and passed by the chain's median time.
+ *                         The keys sign tagged(CLOCK, 0x01 || genesis || txid
+ *                         || vout || T_now), T_now little-endian. The anchor is
+ *                         spent only beside a principal at input 0, so neither
+ *                         can be in this transaction.
+ *   CO_SPEND_WITH_ANCHOR  anyone, beside the vault's anchor at an input of the
+ *                         spender's choice other than 0 and this one, which
+ *                         forces the principal at input 0. One of:
+ *                           kept: output 3 is the clock again, its T_FLOOR and
+ *                         its FUNDING_EPOCH no lower, and output 1 the anchor
+ *                         with one atom under that same epoch;
+ *                           handed off: output 3 is this atom under
+ *                         seqdex/liq-init-clock, and output 1 the anchor with
+ *                         one atom under this clock's own epoch;
+ *                           merged: output 1 is the anchor with both atoms, its
+ *                         FUNDING_EPOCH no lower;
+ *                           burned: an output of the spender's choice burns
+ *                         both atoms to OP_RETURN.
+ *                         Which of them it is, what T_FLOOR and FUNDING_EPOCH
+ *                         become, and what the liquidation clock's data leaf
+ *                         holds are for the principal to check.
+ *
+ * Every input and output read here is explicit. The inputs have no annex and
+ * no issuance, and the outputs no nonce. */
+// include output_reader
+// include attestation
+
+/* The parameters: the token, the vault, the roots of the anchor, the principals
+ * and the liquidation clock, the two parties' keys and the two sides'
+ * watchtowers. */
+type Watch = (Pubkey, Pubkey, Pubkey);
+type Terms = ((u256, u256), (u256, u256, u256), (Pubkey, Pubkey), (Watch, Watch));
+
+/* Up to three signatures, each in its key's place. */
+type Quorum = (Option<Signature>, Option<Signature>, Option<Signature>);
+
+/* SHA256 of the script P2TR(NUMS, TapBranch(leaf, data)). */
+fn covenant_script(leaf: u256, data: u256) -> u256 {
+    let nums: u256 = 0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
+    let key: u256 = jet::build_taptweak(nums, jet::build_tapbranch(leaf, data));
+    att_beacon_script_hash(key)
+}
+
+fn add_watch(ctx: Ctx8, keys: Watch) -> Ctx8 {
+    let (a, b, c): Watch = keys;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, b);
+    jet::sha_256_ctx_8_add_32(ctx, c)
+}
+
+fn clock_data(terms: Terms, epoch: u64, floor: u32) -> u256 {
+    let (ids, roots, parties, watch): Terms = terms;
+    let (asset, vault): (u256, u256) = ids;
+    let (anchor, set, liq_init): (u256, u256, u256) = roots;
+    let (trader, clearing): (Pubkey, Pubkey) = parties;
+    let (watch_t, watch_l): (Watch, Watch) = watch;
+    let ctx: Ctx8 = jet::tapdata_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, vault);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, anchor);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, set);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, liq_init);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, trader);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, clearing);
+    let ctx: Ctx8 = add_watch(add_watch(ctx, watch_t), watch_l);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_4(ctx, floor))
+}
+
+/* SHA256 of the script of this vault's anchor at `epoch`. */
+fn anchor_script(terms: Terms, epoch: u64) -> u256 {
+    let (ids, roots, parties, watch): Terms = terms;
+    let (asset, vault): (u256, u256) = ids;
+    let (anchor, set, liq_init): (u256, u256, u256) = roots;
+    let ctx: Ctx8 = jet::tapdata_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, vault);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, set);
+    covenant_script(jet::build_tapleaf_simplicity(anchor), jet::sha_256_ctx_8_finalize(ctx))
+}
+
+/* Input i has no annex, no issuance and no reissuance. */
+fn clean_input(i: u32) {
+    assert!(is_none::<u256>(unwrap(jet::input_annex_hash(i))));
+    assert!(is_none::<bool>(unwrap(jet::issuance(i))));
+}
+
+/* SHA256 of the script of a liquidation clock whose data leaf hashes to `data`. */
+fn liq_init_script(terms: Terms, data: u256) -> u256 {
+    let (ids, roots, parties, watch): Terms = terms;
+    let (anchor, set, liq_init): (u256, u256, u256) = roots;
+    covenant_script(jet::build_tapleaf_simplicity(liq_init), data)
+}
+
+/* What the keys sign to raise this coin's floor to `now`. */
+fn bump_digest(now: u32) -> u256 {
+    let tag: u256 = 0x0d64e220784fb02a9e6f925179cc856d501e3f4a4a94b96a1443f910035b6cf4;
+    let (txid, vout): (u256, u32) = jet::current_prev_outpoint();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), tag);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, tag);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x01);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, jet::genesis_block_hash());
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, txid);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, vout);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_4(ctx, att_le32(now)))
+}
+
+/* 1 when `key` signed. A signature that is given must be good. */
+fn signed(key: Pubkey, digest: u256, sig: Option<Signature>) -> u1 {
+    match sig {
+        Some(s: Signature) => {
+            jet::bip_0340_verify((key, digest), s);
+            1
+        },
+        None => 0,
+    }
+}
+
+/* At least two of three watchtowers signed. */
+fn two_of_three(keys: Watch, digest: u256, sigs: Quorum) {
+    let (k1, k2, k3): Watch = keys;
+    let (s1, s2, s3): Quorum = sigs;
+    assert!(jet::eq_1(jet::maj_1(signed(k1, digest, s1), signed(k2, digest, s2), signed(k3, digest, s3)), 1));
+}
+
+/* This coin alone moves, from input 0 to output 0, its floor raised to `now`. */
+fn bump(terms: Terms, epoch: u64, floor: u32, now: u32, auth: Either<Either<Signature, Signature>, Either<Quorum, Quorum>>) {
+    let (ids, roots, parties, watch): Terms = terms;
+    let (asset, vault): (u256, u256) = ids;
+    let (trader, clearing): (Pubkey, Pubkey) = parties;
+    let (watch_t, watch_l): (Watch, Watch) = watch;
+    assert!(jet::eq_32(jet::current_index(), 0));
+
+    assert!(jet::le_32(500000000, now));
+    let (carry, least): (bool, u32) = jet::add_32(floor, 600);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    assert!(jet::le_32(least, now));
+    jet::check_lock_time(now);
+
+    let digest: u256 = bump_digest(now);
+    match auth {
+        Left(party: Either<Signature, Signature>) => match party {
+            Left(sig: Signature) => jet::bip_0340_verify((trader, digest), sig),
+            Right(sig: Signature) => jet::bip_0340_verify((clearing, digest), sig),
+        },
+        Right(quorum: Either<Quorum, Quorum>) => match quorum {
+            Left(sigs: Quorum) => two_of_three(watch_t, digest, sigs),
+            Right(sigs: Quorum) => two_of_three(watch_l, digest, sigs),
+        },
+    };
+    out_require(0, asset, 1, covenant_script(jet::tapleaf_hash(), clock_data(terms, epoch, now)));
+}
+
+/* Input i, neither input 0 nor this one, is this vault's anchor with one atom at
+ * this clock's epoch. Its own program then runs and holds input 0 to be the
+ * principal beside it. */
+fn beside_anchor(terms: Terms, epoch: u64, i: u32) {
+    let (ids, roots, parties, watch): Terms = terms;
+    let (asset, vault): (u256, u256) = ids;
+    assert!(jet::eq_1(<bool>::into(jet::eq_32(i, 0)), 0));
+    assert!(jet::eq_1(<bool>::into(jet::eq_32(i, jet::current_index())), 0));
+    clean_input(i);
+    let (held, atoms): (Asset1, Amount1) = unwrap(jet::input_amount(i));
+    assert!(jet::eq_256(unwrap_right::<(u1, u256)>(held), asset));
+    assert!(jet::eq_64(unwrap_right::<(u1, u256)>(atoms), 1));
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(i)), anchor_script(terms, epoch)));
+}
+
+fn main() {
+    let asset: u256 = witness::VAULT_TOKEN_ASSET;
+    let watch_t: Watch = (witness::WT_T_1, witness::WT_T_2, witness::WT_T_3);
+    let watch_l: Watch = (witness::WT_L_1, witness::WT_L_2, witness::WT_L_3);
+    let terms: Terms = (
+        (asset, witness::VAULT_ID),
+        (witness::ANCHOR_CMR, witness::PRINCIPAL_CMR_SET_HASH, witness::LIQ_INIT_CLOCK_CMR),
+        (witness::X_T, witness::X_L),
+        (watch_t, watch_l),
+    );
+    let epoch: u64 = witness::FUNDING_EPOCH;
+    let floor: u32 = witness::T_FLOOR;
+
+    // The parameters and the state are the data leaf's.
+    assert!(jet::eq_256(clock_data(terms, epoch, floor), unwrap(jet::tappath(0))));
+
+    // The coin is clean and is one atom of the vault's token, explicitly.
+    clean_input(jet::current_index());
+    let (held, atoms): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(held, asset));
+    assert!(jet::eq_64(atoms, 1));
+
+    match witness::PATH {
+        Left(raise: (u32, Either<Either<Signature, Signature>, Either<Quorum, Quorum>>)) => {
+            let (now, auth): (u32, Either<Either<Signature, Signature>, Either<Quorum, Quorum>>) = raise;
+            bump(terms, epoch, floor, now, auth);
+        },
+        Right(move: (u32, Either<Either<(u64, u32), u256>, Either<u64, u32>>)) => {
+            let (anchor_input_idx, outcome): (u32, Either<Either<(u64, u32), u256>, Either<u64, u32>>) = move;
+            beside_anchor(terms, epoch, anchor_input_idx);
+            match outcome {
+                Left(apart: Either<(u64, u32), u256>) => {
+                    // The anchor's epoch and the script of the atom beside it.
+                    let (next_epoch, script): (u64, u256) = match apart {
+                        Left(next: (u64, u32)) => {
+                            let (next_epoch, next_floor): (u64, u32) = next;
+                            assert!(jet::le_64(epoch, next_epoch));
+                            assert!(jet::le_32(floor, next_floor));
+                            let data: u256 = clock_data(terms, next_epoch, next_floor);
+                            (next_epoch, covenant_script(jet::tapleaf_hash(), data))
+                        },
+                        Right(next_data_hash: u256) => (epoch, liq_init_script(terms, next_data_hash)),
+                    };
+                    // One epoch for both, or they could never be spent
+                    // together again.
+                    out_require(1, asset, 1, anchor_script(terms, next_epoch));
+                    out_require(3, asset, 1, script);
+                },
+                Right(joined: Either<u64, u32>) => match joined {
+                    Left(next_epoch: u64) => {
+                        assert!(jet::le_64(epoch, next_epoch));
+                        out_require(1, asset, 2, anchor_script(terms, next_epoch));
+                    },
+                    Right(burn: u32) => {
+                        // SHA256 of the script OP_RETURN, 0x6a.
+                        let op_return: u256 = 0x189f40034be7a199f1fa9891668ee3ab6049f82d38c68be70f596eab2e1857b7;
+                        out_require(burn, asset, 2, op_return);
+                    },
+                },
+            };
+        },
+    };
+}

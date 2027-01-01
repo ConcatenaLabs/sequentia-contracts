@@ -1,0 +1,254 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/contest-clock",
+    "params": [
+      {
+        "label": "The vault's token, of which two atoms exist and no reissuance token",
+        "name": "VAULT_TOKEN_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The vault",
+        "name": "VAULT_ID",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Root of the seqdex/principal-anchor program",
+        "name": "ANCHOR_CMR",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "SHA256 of the roots of seqdex/perp-vault, seqdex/perp-contest and seqdex/perp-liq-contest, in that order",
+        "name": "PRINCIPAL_CMR_SET_HASH",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Root of the seqdex/liq-init-clock program",
+        "name": "LIQ_INIT_CLOCK_CMR",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Trader's key",
+        "name": "X_T",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Clearing maker's key",
+        "name": "X_L",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Trader's watchtower key 1 of 3",
+        "name": "WT_T_1",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Trader's watchtower key 2 of 3",
+        "name": "WT_T_2",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Trader's watchtower key 3 of 3",
+        "name": "WT_T_3",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Clearing maker's watchtower key 1 of 3",
+        "name": "WT_L_1",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Clearing maker's watchtower key 2 of 3",
+        "name": "WT_L_2",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Clearing maker's watchtower key 3 of 3",
+        "name": "WT_L_3",
+        "role": "pubkey",
+        "type": "Pubkey"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "At input 0: output 0 is this clock with T_FLOOR at T_now, one atom, explicitly. T_now is at least 500,000,000 and at least T_FLOOR + 600, and the transaction's lock time proves that the median time has passed it. Each key signs, BIP340, tagged(\"SeqDEX/perp/clock\", 0x01 || genesis hash || this coin's txid || vout as 4 bytes big-endian || T_now as 4 bytes little-endian).",
+        "leaf": "clock",
+        "name": "bump_time_floor",
+        "who": "the holder of X_T or X_L, or two of either side's three watchtower keys"
+      },
+      {
+        "effect": "Beside the vault's seqdex/principal-anchor coin of one atom and the same FUNDING_EPOCH, at an input the spender names that is neither 0 nor this one, one of: output 3 is this clock with a FUNDING_EPOCH and a T_FLOOR no lower, one atom, and output 1 the anchor at that epoch, one atom; output 3 is one atom under the program LIQ_INIT_CLOCK_CMR beside a data leaf whose hash the spender gives, and output 1 the anchor at this epoch, one atom; output 1 is the anchor with both atoms at a FUNDING_EPOCH no lower; or an output of the spender's choice burns exactly 2 atoms of VAULT_TOKEN_ASSET to the script OP_RETURN. All explicit.",
+        "leaf": "clock",
+        "name": "co_spend_with_anchor",
+        "who": "anyone, with the vault's anchor and principal"
+      }
+    ],
+    "slots": [
+      {
+        "label": "The vault's funding epoch",
+        "name": "FUNDING_EPOCH",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "Earliest time an oracle message may state to settle the vault",
+        "name": "T_FLOOR",
+        "role": "time",
+        "type": "u32"
+      }
+    ],
+    "summary": "The second atom of a SeqDEX perpetuals vault's token while the vault is contested, holding the earliest time an oracle message may state to settle the vault: raised by either party or its watchtowers without touching the principal, and otherwise moved, handed to the liquidation clock, merged into the vault's anchor or burned only together with that anchor. No spend carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "clock",
+          "simplicity": {
+            "cmr": "21439477aafe0d6204054b04967ed12cf636c0cd4eb020812dde7dde924011b9",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 2073,
+            "source": "seqdex_perp_contest_clock.simf",
+            "source_sha256": "0aa1b3ef723a405aec5bd7ad94887c2e55c31316e195f15032af57a102a18134",
+            "witness": [
+              {
+                "name": "VAULT_TOKEN_ASSET",
+                "source": "param:VAULT_TOKEN_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "VAULT_ID",
+                "source": "param:VAULT_ID",
+                "type": "u256"
+              },
+              {
+                "name": "FUNDING_EPOCH",
+                "source": "slot:FUNDING_EPOCH",
+                "type": "u64"
+              },
+              {
+                "name": "ANCHOR_CMR",
+                "source": "param:ANCHOR_CMR",
+                "type": "u256"
+              },
+              {
+                "name": "PRINCIPAL_CMR_SET_HASH",
+                "source": "param:PRINCIPAL_CMR_SET_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "LIQ_INIT_CLOCK_CMR",
+                "source": "param:LIQ_INIT_CLOCK_CMR",
+                "type": "u256"
+              },
+              {
+                "name": "X_T",
+                "source": "param:X_T",
+                "type": "Pubkey"
+              },
+              {
+                "name": "X_L",
+                "source": "param:X_L",
+                "type": "Pubkey"
+              },
+              {
+                "name": "WT_T_1",
+                "source": "param:WT_T_1",
+                "type": "Pubkey"
+              },
+              {
+                "name": "WT_T_2",
+                "source": "param:WT_T_2",
+                "type": "Pubkey"
+              },
+              {
+                "name": "WT_T_3",
+                "source": "param:WT_T_3",
+                "type": "Pubkey"
+              },
+              {
+                "name": "WT_L_1",
+                "source": "param:WT_L_1",
+                "type": "Pubkey"
+              },
+              {
+                "name": "WT_L_2",
+                "source": "param:WT_L_2",
+                "type": "Pubkey"
+              },
+              {
+                "name": "WT_L_3",
+                "source": "param:WT_L_3",
+                "type": "Pubkey"
+              },
+              {
+                "name": "T_FLOOR",
+                "source": "slot:T_FLOOR",
+                "type": "u32"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<(u32, Either<Either<Signature, Signature>, Either<(Option<Signature>, Option<Signature>, Option<Signature>), (Option<Signature>, Option<Signature>, Option<Signature>)>>), (u32, Either<Either<(u64, u32), u256>, Either<u64, u32>>)>"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "VAULT_TOKEN_ASSET",
+            "VAULT_ID",
+            "FUNDING_EPOCH",
+            "ANCHOR_CMR",
+            "PRINCIPAL_CMR_SET_HASH",
+            "LIQ_INIT_CLOCK_CMR",
+            "X_T",
+            "X_L",
+            "WT_T_1",
+            "WT_T_2",
+            "WT_T_3",
+            "WT_L_1",
+            "WT_L_2",
+            "WT_L_3",
+            "T_FLOOR"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "e5c926597121868979f99c054f55e361e42ffaf2efa63789a6b988fcbb2072cd",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}
