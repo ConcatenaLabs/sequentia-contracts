@@ -66,6 +66,8 @@ class X5(SimBase, BitcoinTestFramework):
 
     def set_test_params(self):
         self.chain_params()
+        # Test drives manual drip spends directly; disable automatic block-assembly drips.
+        self.extra_args[0].append("-dripstakerfees=0")
 
     def attach(self, tx, program_bytes, annex=None):
         """Attach the constant 4-item Simplicity witness stack to every input
