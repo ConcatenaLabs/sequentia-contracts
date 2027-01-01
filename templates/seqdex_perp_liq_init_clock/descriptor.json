@@ -1,0 +1,224 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/liq-init-clock",
+    "params": [
+      {
+        "label": "The vault's token, of which two atoms exist and no reissuance token",
+        "name": "VAULT_TOKEN_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The vault",
+        "name": "VAULT_ID",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Root of the seqdex/principal-anchor program",
+        "name": "ANCHOR_CMR",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "SHA256 of the roots of seqdex/perp-vault, seqdex/perp-contest and seqdex/perp-liq-contest, in that order",
+        "name": "PRINCIPAL_CMR_SET_HASH",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Root of the seqdex/contest-clock program",
+        "name": "CONTEST_CLOCK_CMR",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Trader's key",
+        "name": "X_T",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Trader's watchtower key 1 of 3",
+        "name": "WT_T_1",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Trader's watchtower key 2 of 3",
+        "name": "WT_T_2",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Trader's watchtower key 3 of 3",
+        "name": "WT_T_3",
+        "role": "pubkey",
+        "type": "Pubkey"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "At input 0, while MATURED is 0 and once this coin has waited 30 blocks by its own sequence: output 0 is this clock with MATURED 1, one atom, explicitly.",
+        "leaf": "clock",
+        "name": "mature_liq_clock",
+        "who": "anyone"
+      },
+      {
+        "effect": "While MATURED is 0, beside the vault's seqdex/principal-anchor coin of one atom and the same FUNDING_EPOCH, at an input the spender names that is neither 0 nor this one: output 3 is one atom under the program CONTEST_CLOCK_CMR beside a data leaf whose hash the spender gives, and output 1 the anchor at this epoch, one atom, all explicit. T_now is at least 500,000,000 and more than MIN_T0 + 7,200, and the transaction's lock time proves that the median time has passed it. Each key signs, BIP340, tagged(\"SeqDEX/perp/liq-clock\", 0x01 || genesis hash || this coin's txid || vout as 4 bytes big-endian || T_now as 4 bytes little-endian).",
+        "leaf": "clock",
+        "name": "abort_stale_liq",
+        "who": "the holder of X_T, or two of its three watchtower keys"
+      },
+      {
+        "effect": "Beside the vault's seqdex/principal-anchor coin of one atom and the same FUNDING_EPOCH, at an input the spender names that is neither 0 nor this one, one of: output 3 is one atom under the program CONTEST_CLOCK_CMR beside a data leaf whose hash the spender gives, and output 1 the anchor at this epoch, one atom; or, once MATURED is 1 or this coin has waited 30 blocks by its own sequence, an output of the spender's choice burns exactly 2 atoms of VAULT_TOKEN_ASSET to the script OP_RETURN; or output 3 is this clock again, one atom, its data leaf the same but for MATURED, which is the 0 or 1 the spender names and never lower than it was, and output 1 the anchor at this epoch, one atom. All explicit.",
+        "leaf": "clock",
+        "name": "co_spend_with_anchor",
+        "who": "anyone, with the vault's anchor and principal"
+      }
+    ],
+    "slots": [
+      {
+        "label": "The vault's funding epoch",
+        "name": "FUNDING_EPOCH",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "Earliest of the times the liquidation's oracle messages state",
+        "name": "MIN_T0",
+        "role": "time",
+        "type": "u32"
+      },
+      {
+        "label": "0 while the liquidation can be aborted as stale, 1 once that time is over",
+        "name": "MATURED",
+        "role": "number",
+        "type": "u8"
+      }
+    ],
+    "summary": "The second atom of a SeqDEX perpetuals vault's token while a liquidation is contested, holding the earliest time its oracle messages state: matured by anyone after 30 blocks, aborted as stale by the trader's side before that, and otherwise handed to the contest clock, burned or made again only together with the vault's anchor. No spend carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "clock",
+          "simplicity": {
+            "cmr": "02b6fc2d81db3a4ba910e24d01ed07d948bf1184fc205546f8dac50cb7777d04",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 1763,
+            "source": "seqdex_perp_liq_init_clock.simf",
+            "source_sha256": "8ec0d5278312916f2b303ed07fe04406ca44e4c0f1619873d0d1b6002cc7a013",
+            "witness": [
+              {
+                "name": "VAULT_TOKEN_ASSET",
+                "source": "param:VAULT_TOKEN_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "VAULT_ID",
+                "source": "param:VAULT_ID",
+                "type": "u256"
+              },
+              {
+                "name": "FUNDING_EPOCH",
+                "source": "slot:FUNDING_EPOCH",
+                "type": "u64"
+              },
+              {
+                "name": "ANCHOR_CMR",
+                "source": "param:ANCHOR_CMR",
+                "type": "u256"
+              },
+              {
+                "name": "PRINCIPAL_CMR_SET_HASH",
+                "source": "param:PRINCIPAL_CMR_SET_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "CONTEST_CLOCK_CMR",
+                "source": "param:CONTEST_CLOCK_CMR",
+                "type": "u256"
+              },
+              {
+                "name": "X_T",
+                "source": "param:X_T",
+                "type": "Pubkey"
+              },
+              {
+                "name": "WT_T_1",
+                "source": "param:WT_T_1",
+                "type": "Pubkey"
+              },
+              {
+                "name": "WT_T_2",
+                "source": "param:WT_T_2",
+                "type": "Pubkey"
+              },
+              {
+                "name": "WT_T_3",
+                "source": "param:WT_T_3",
+                "type": "Pubkey"
+              },
+              {
+                "name": "MIN_T0",
+                "source": "slot:MIN_T0",
+                "type": "u32"
+              },
+              {
+                "name": "MATURED",
+                "source": "slot:MATURED",
+                "type": "u8"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<(), Either<(u32, u32, u256, Either<Signature, (Option<Signature>, Option<Signature>, Option<Signature>)>), (u32, Either<u256, Either<u32, u8>>)>>"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "VAULT_TOKEN_ASSET",
+            "VAULT_ID",
+            "FUNDING_EPOCH",
+            "ANCHOR_CMR",
+            "PRINCIPAL_CMR_SET_HASH",
+            "CONTEST_CLOCK_CMR",
+            "X_T",
+            "WT_T_1",
+            "WT_T_2",
+            "WT_T_3",
+            "MIN_T0",
+            "MATURED"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "3bca869b2b2f19c71945f7e6dbc5c4116e767eca2a67f11c0c035118b828e599",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

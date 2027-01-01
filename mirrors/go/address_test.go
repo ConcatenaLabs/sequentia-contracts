@@ -104,6 +104,44 @@ func TestStakerFeeTemplates(t *testing.T) {
 	}
 }
 
+// TestPerpLiqAuxTemplates pins the perpetuals liquidation clock and auxiliary
+// escrow, and the order of the values in their data leaves.
+func TestPerpLiqAuxTemplates(t *testing.T) {
+	for _, c := range []struct{ name, hash, fields string }{
+		{"seqdex_perp_liq_init_clock", "3bca869b2b2f19c71945f7e6dbc5c4116e767eca2a67f11c0c035118b828e599",
+			"VAULT_TOKEN_ASSET VAULT_ID FUNDING_EPOCH ANCHOR_CMR PRINCIPAL_CMR_SET_HASH CONTEST_CLOCK_CMR " +
+				"X_T WT_T_1 WT_T_2 WT_T_3 MIN_T0 MATURED"},
+		{"seqdex_perp_aux_escrow", "75dd4bb9660d0a4762a588b6531428390076570fea1a537542ce1546d85806b9",
+			"VAULT_TOKEN_ASSET VAULT_ID FUNDING_EPOCH ANCHOR_CMR PRINCIPAL_CMR_SET_HASH AUX_ASSET X_T X_L"},
+	} {
+		dir := filepath.Join("..", "..", "templates", c.name)
+		d, err := ParseDescriptor(readFile(t, filepath.Join(dir, "descriptor.json")))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if d.TemplateHash != c.hash {
+			t.Fatalf("%s: template hash %s, want %s", c.name, d.TemplateHash, c.hash)
+		}
+		var v vectorsV2
+		if err := json.Unmarshal(readFile(t, filepath.Join(dir, "vectors.json")), &v); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range v.Addresses {
+			data := ""
+			for _, f := range strings.Fields(c.fields) {
+				data += a.Params[f] + a.Slots[f]
+			}
+			got, err := DeriveTree(d, a.Params, a.Slots)
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if got.Leaves["terms"].Data != data {
+				t.Fatalf("%s: %s: data leaf %s, want %s", c.name, a.Name, got.Leaves["terms"].Data, data)
+			}
+		}
+	}
+}
+
 // TestVectors checks the Go mirror against every template's and fixture's golden vectors.
 func TestVectors(t *testing.T) {
 	sawTree := false
