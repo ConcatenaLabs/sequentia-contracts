@@ -47,6 +47,8 @@ class X8(SimBase, BitcoinTestFramework):
 
     def set_test_params(self):
         self.chain_params()
+        # Test drives manual drip spends directly; disable automatic block-assembly drips.
+        self.extra_args[0].append("-dripstakerfees=0")
 
     # -- the instance ----------------------------------------------------------
     def genesis_tx(self, coin, spk=None, token_out=None):

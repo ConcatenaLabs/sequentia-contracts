@@ -130,7 +130,7 @@ writing the witness, and sign the funding inputs last.
 | 2 | 2,883 B | 223 B | 3,210 B | 7,017 WU | 12,890 WU |
 | 16 | 2,883 B | 699 B | 3,688 B | 7,017 WU | 14,802 WU |
 
-The budget covers the cost with no annex, which the program refuses.
+The budget covers the cost with no annex, which the program refuses. The descriptor's unpruned `max_cost_wu` is 7,021 WU (4 WU above the pruned 7,017 WU bound).
 
 ## Reproduction
 
