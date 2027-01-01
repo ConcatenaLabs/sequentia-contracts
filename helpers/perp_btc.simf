@@ -1,0 +1,146 @@
+/* A SeqDEX perpetuals vault's Bitcoin coin: the output key that a pledge's terms
+ * give, and the tapscript that proves the coin was paid.
+ *
+ * The coin is P2TR(NUMS, {L_reclaim, {L_liquidate, L_longstop}}) on Bitcoin, whose
+ * tags are "TapLeaf", "TapBranch" and "TapTweak". The taproot jets use Elements'
+ * tags, so the tree is hashed here and the key tweaked with the curve's jets.
+ * Include with `// include perp_btc`, beside `attestation`, `wide_arith`,
+ * `perp_state`, `perp_scripts` and `perp_terms`. */
+
+/* K_2 to K_7 each follow the last key's checksig and these eleven bytes: OP_SWAP
+ * OP_SIZE OP_0NOTEQUAL OP_IF OP_SIZE <64> OP_EQUALVERIFY OP_ENDIF OP_SWAP and the
+ * push. `checksig` is OP_CHECKSIG after K_1 and OP_CHECKSIGADD after the others. */
+fn perp_add_member(ctx: Ctx8, checksig: u8, signer: PerpSigner) -> Ctx8 {
+    let (key, beacon_asset): PerpSigner = signer;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(jet::sha_256_ctx_8_add_1(ctx, checksig), 0x7c82926382014088);
+    jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_add_1(ctx, 0x68), 0x7c20), key)
+}
+
+/* Bitcoin's TapLeaf hash of L_liquidate, 414 bytes, as seqdex/oracle-bond-v2
+ * builds it:
+ *
+ *   <VAULT_ID> OP_DROP <PLEDGE_TOKEN_ASSET> OP_DROP
+ *   OP_SIZE <64> OP_EQUALVERIFY <P_clearing> OP_CHECKSIGVERIFY
+ *   OP_SIZE OP_0NOTEQUAL OP_IF OP_SIZE <64> OP_EQUALVERIFY OP_ENDIF <K_1> OP_CHECKSIG
+ *   OP_SWAP OP_SIZE OP_0NOTEQUAL OP_IF OP_SIZE <64> OP_EQUALVERIFY OP_ENDIF OP_SWAP
+ *       <K_i> OP_CHECKSIGADD                                 for i = 2 to 7
+ *   OP_5 OP_GREATERTHANOREQUAL
+ */
+fn perp_liquidate_leaf(vault: u256, asset: u256, clearing: u256, signers: [PerpSigner; 7]) -> u256 {
+    let [(k1, b1), s2, s3, s4, s5, s6, s7]: [PerpSigner; 7] = signers;
+    let ctx: Ctx8 = perp_tagged(0xaeea8fdc4208983105734b58081d1e2638d35f1cb54008d4d357ca03be78e9ee);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_4(ctx, 0xc0fd9e01), 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_add_32(ctx, vault), 0x7520);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(jet::sha_256_ctx_8_add_32(ctx, asset), 0x75820140);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_2(ctx, 0x8820), clearing);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_add_8(ctx, 0xad82926382014088), 0x6820);
+    let ctx: Ctx8 = perp_add_member(jet::sha_256_ctx_8_add_32(ctx, k1), 0xac, s2);
+    let ctx: Ctx8 = perp_add_member(perp_add_member(ctx, 0xba, s3), 0xba, s4);
+    let ctx: Ctx8 = perp_add_member(perp_add_member(ctx, 0xba, s5), 0xba, s6);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(perp_add_member(ctx, 0xba, s7), 0xba55);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, 0xa2))
+}
+
+/* The TapLeaf hash of L_reclaim, OP_SHA256 <H_rel> OP_EQUALVERIFY <P_trader>
+ * OP_CHECKSIG, 69 bytes. */
+fn perp_reclaim_leaf(h_rel: u256, trader: u256) -> u256 {
+    let ctx: Ctx8 = perp_tagged(0xaeea8fdc4208983105734b58081d1e2638d35f1cb54008d4d357ca03be78e9ee);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_4(ctx, 0xc045a820), h_rel);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_2(ctx, 0x8820), trader);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, 0xac))
+}
+
+/* The TapLeaf hash of L_longstop, <height> OP_CHECKLOCKTIMEVERIFY OP_DROP
+ * <P_trader> OP_CHECKSIG. The height is pushed in the fewest bytes: two from 128
+ * to 2^15 - 1, which only a test chain has a longstop in, and three to 2^23 - 1.
+ * Any other is refused. */
+fn perp_longstop_leaf(height: u32, trader: u256) -> u256 {
+    assert!(jet::le_32(128, height));
+    assert!(jet::le_32(height, 8388607));
+    let ctx: Ctx8 = perp_tagged(0xaeea8fdc4208983105734b58081d1e2638d35f1cb54008d4d357ca03be78e9ee);
+    let ((b0, b1), (b2, b3)): ((u8, u8), (u8, u8)) = <u32>::into(att_le32(height));
+    let ctx: Ctx8 = match jet::le_32(height, 32767) {
+        true => {
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_add_1(ctx, 0xc0), 0x2702);
+            jet::sha_256_ctx_8_add_2(ctx, <(u8, u8)>::into((b0, b1)))
+        },
+        false => {
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_add_1(ctx, 0xc0), 0x2803);
+            jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_2(ctx, <(u8, u8)>::into((b0, b1))), b2)
+        },
+    };
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_2(ctx, 0xb175), 0x20);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_32(ctx, trader), 0xac))
+}
+
+/* Bitcoin's TapBranch hash, the lesser child first. */
+fn perp_btc_branch(a: u256, b: u256) -> u256 {
+    let (a_high, a_low): (u128, u128) = <u256>::into(a);
+    let (b_high, b_low): (u128, u128) = <u256>::into(b);
+    let less: bool = match jet::eq_256(<(u128, u128)>::into((a_high, 0)), <(u128, u128)>::into((b_high, 0))) {
+        true => wide_lt(a_low, b_low),
+        false => wide_lt(a_high, b_high),
+    };
+    let ctx: Ctx8 = perp_tagged(0x1941a1f2e56eb95fa2a9f194be5c01f7216f33ed82b091463490d05bf516a015);
+    jet::sha_256_ctx_8_finalize(match less {
+        true => perp_add_pair(ctx, a, b),
+        false => perp_add_pair(ctx, b, a),
+    })
+}
+
+/* The x-only output key NUMS + tagged("TapTweak", NUMS || root) * G. */
+fn perp_btc_key(root: u256) -> u256 {
+    let nums: u256 = 0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
+    let ctx: Ctx8 = perp_tagged(0xe80fe1639c9ca050e3af1b39c143c63e429cbceb15d940fbb5c5a1f4af57c5e9);
+    let hash: u256 = jet::sha_256_ctx_8_finalize(perp_add_pair(ctx, nums, root));
+    let tweak: Scalar = jet::scalar_normalize(hash);
+    assert!(jet::eq_256(tweak, hash));
+    let point: Ge = unwrap(jet::decompress((0, nums)));
+    let (x, y): Ge = unwrap(jet::gej_normalize(jet::gej_ge_add(jet::generate(tweak), point)));
+    x
+}
+
+/* Q_vault of this pledge to vault `vault` and these signers. */
+fn perp_vault_key(pledge: PerpPledge, vault: u256, signers: [PerpSigner; 7]) -> u256 {
+    let (asset, registration, sats, coin, users, spk, h_rel, heights, bond, q_vault): PerpPledge = pledge;
+    let (trader, clearing): (u256, u256) = users;
+    let (fund, longstop): (u32, u32) = heights;
+    let inner: u256 = perp_btc_branch(perp_liquidate_leaf(vault, asset, clearing, signers), perp_longstop_leaf(longstop, trader));
+    perp_btc_key(perp_btc_branch(perp_reclaim_leaf(h_rel, trader), inner))
+}
+
+/* SHA256 of the script P2TR(NUMS, TapLeaf_0xc4(gate)), the gate being these 149
+ * bytes, each number 4 bytes little-endian and made a script number by
+ * OP_LE32TOLE64 OP_LE64TOSCRIPTNUM, e2e1:
+ *
+ *   OP_1 OP_INSPECTINPUTASSET OP_1 OP_EQUALVERIFY <vault token> OP_EQUALVERIFY
+ *   <h_fund + 5> e2e1 OP_CHECKANCHORHEIGHTVERIFY OP_DROP
+ *   OP_INSPECTBTCPAYMENT OP_DROP <h_fund> e2e1 OP_EQUALVERIFY
+ *   OP_2 OP_INSPECTBTCTX <txid> OP_EQUALVERIFY
+ *   <vout> e2e1 OP_0 OP_INSPECTBTCTX OP_1 OP_EQUALVERIFY <Q_vault> OP_EQUALVERIFY
+ *   <sats, 8 bytes little-endian> OP_EQUALVERIFY OP_1
+ *
+ * It opens beside this vault's token at input 1, with a proof that Bitcoin block
+ * h_fund holds the pledge's transaction and that its output pays `sats` to
+ * Q_vault, once the chain is anchored at h_fund + 5: six confirmations. */
+fn perp_gate_script(token: u256, pledge: PerpPledge) -> u256 {
+    let (asset, registration, sats, coin, users, spk, h_rel, heights, bond, q_vault): PerpPledge = pledge;
+    let (txid, vout): (u256, u32) = coin;
+    let (fund, longstop): (u32, u32) = heights;
+    // A number of 2^31 or more is no four-byte script number.
+    assert!(jet::le_32(vout, 0x7fffffff));
+    let (carry, buried): (bool, u32) = jet::add_32(fund, 5);
+    let ctx: Ctx8 = perp_tagged(0x69ffb55ab8c81c21f58b2adcb0835a08608af59d042f033764339cd8e6ba33e7);
+    // The leaf version and the script's length.
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xc495);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_4(ctx, 0x51c85188), 0x20), token);
+    let ctx: Ctx8 = perp_u32(jet::sha_256_ctx_8_add_2(ctx, 0x8804), buried);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_add_4(ctx, 0xe2e1e775), 0xe575);
+    let ctx: Ctx8 = perp_u32(jet::sha_256_ctx_8_add_1(ctx, 0x04), fund);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_add_4(ctx, 0xe2e18852), 0xe620);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_add_32(ctx, txid), 0x8804);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(perp_u32(ctx, vout), 0xe2e100e6);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_2(ctx, 0x5188), 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_add_32(ctx, q_vault), 0x8808);
+    perp_nums_script(jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_2(perp_u64(ctx, sats), 0x8851)))
+}

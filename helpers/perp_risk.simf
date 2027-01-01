@@ -1,0 +1,197 @@
+/* A SeqDEX perpetuals portfolio against five signers' markets roots: whether it
+ * is below maintenance margin at both the mark and the 60-second average.
+ *
+ * A market is opened once against the vault's catalog and once against each of
+ * the five roots, all at the same place: the tree has 256 places, a market's is
+ * its id, lowest bit first. A leaf is
+ *
+ *   catalog  SHA256(0x00 || id:2 || base:32 || quote:32 || decimals:1 || imr:2
+ *                   || mmr:2 || liq_pen:2 || beta:2 || regime:1)
+ *   oracle   SHA256(0x00 || id:2 || base:32 || quote:32 || mark:8 || twap60:8
+ *                   || funding:16 || decimals:1 || flags:1)
+ *
+ * with integers little-endian. Prices and funding are each the median of the
+ * five. All amounts are in units of 10^-8 dollar.
+ *
+ * Each side of the comparison is a sum of its own, so nothing is negative:
+ *
+ *   have = collateral + gains,   need = maintenance margin + losses,
+ *
+ * and the portfolio can be liquidated when have < need at both prices.
+ * Include with `// include perp_risk`, beside `attestation`, `wide_arith`,
+ * `merkle`, `perp_math` and `perp_state`. */
+
+/* A market's catalog entry and its proof: (base, quote), decimals, the initial,
+ * maintenance and penalty rates and beta, and the regime. */
+type PerpMarket = ((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]);
+
+/* One signer's leaf of that market and its proof: mark, twap60, funding, flags. */
+type PerpQuote = (u64, u64, u128, u8, [u256; 8]);
+
+/* A market, and the quote of each of the five signers in order. */
+type PerpOpening = (PerpMarket, [PerpQuote; 5]);
+
+/* The vault's catalog root and the five signers' roots in order. */
+type PerpRoots = (u256, [u256; 5]);
+
+/* What the valuation reads of a market: 10^decimals as `perp_unit` gives it, the
+ * decimals, the maintenance rate, (mark, twap60), and the funding, biased. */
+type PerpView = ((u32, u32), u8, u16, (u64, u64), u128);
+
+/* (have, need) at the mark, then at the average. */
+type PerpBook = ((u128, u128), (u128, u128));
+
+fn perp_level(sibling: u256, acc: (u256, u8)) -> (u256, u8) {
+    let (node, place): (u256, u8) = acc;
+    let parent: u256 = match <u1>::into(jet::rightmost_8_1(place)) {
+        true => merkle_node(sibling, node),
+        false => merkle_node(node, sibling),
+    };
+    (parent, jet::right_shift_8(1, place))
+}
+
+/* `leaf` is at place `place` of the tree with this root. */
+fn perp_opens(root: u256, leaf: u256, place: u8, proof: [u256; 8]) {
+    let (top, rest): (u256, u8) = array_fold::<perp_level, 8>(proof, (leaf, place));
+    assert!(jet::eq_256(top, root));
+}
+
+/* One signer's quote, opened against its root. `start` holds the leaf up to the
+ * mark. The flags have two bits. */
+fn perp_quote(start: Ctx8, place: u8, decimals: u8, root: u256, quote: PerpQuote) -> (u64, u64, u128) {
+    let (mark, twap, funding, flags, proof): PerpQuote = quote;
+    let biased: u128 = perp_bias(funding);
+    perp_check_price(mark);
+    perp_check_price(twap);
+    perp_check_funding(biased);
+    assert!(jet::le_8(flags, 3));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(perp_u64(perp_u64(start, mark), twap), perp_le128(funding));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_1(ctx, decimals), flags);
+    perp_opens(root, jet::sha_256_ctx_8_finalize(ctx), place, proof);
+    (mark, twap, biased)
+}
+
+/* Market `id`, opened against the catalog and the five roots. Its rates are in
+ * order, 0 < penalty < maintenance < initial <= 50%, and market 0, Bitcoin, has
+ * 8 decimals. */
+fn perp_view(roots: PerpRoots, id: u16, opening: PerpOpening) -> PerpView {
+    let (catalog, signed): PerpRoots = roots;
+    let (market, quotes): PerpOpening = opening;
+    let (feed, decimals, rates, regime, proof): PerpMarket = market;
+    let (base, quote): (u256, u256) = feed;
+    let (initial, maintenance, penalty, beta): (u16, u16, u16, u16) = rates;
+    let (high, place): (u8, u8) = <u16>::into(id);
+    assert!(jet::eq_8(high, 0));
+    assert!(jet::lt_16(0, penalty));
+    assert!(jet::lt_16(penalty, maintenance));
+    assert!(jet::lt_16(maintenance, initial));
+    assert!(jet::le_16(initial, 5000));
+    assert!(jet::eq_1(jet::or_1(<bool>::into(jet::some_8(place)), <bool>::into(jet::eq_8(decimals, 8))), 1));
+
+    let start: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_init(), 0x00);
+    let start: Ctx8 = perp_add_pair(perp_u16(start, id), base, quote);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(start, decimals);
+    let ctx: Ctx8 = perp_u16(perp_u16(ctx, initial), maintenance);
+    let ctx: Ctx8 = perp_u16(perp_u16(ctx, penalty), beta);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, regime);
+    perp_opens(catalog, jet::sha_256_ctx_8_finalize(ctx), place, proof);
+
+    let [r1, r2, r3, r4, r5]: [u256; 5] = signed;
+    let [q1, q2, q3, q4, q5]: [PerpQuote; 5] = quotes;
+    let (m1, t1, f1): (u64, u64, u128) = perp_quote(start, place, decimals, r1, q1);
+    let (m2, t2, f2): (u64, u64, u128) = perp_quote(start, place, decimals, r2, q2);
+    let (m3, t3, f3): (u64, u64, u128) = perp_quote(start, place, decimals, r3, q3);
+    let (m4, t4, f4): (u64, u64, u128) = perp_quote(start, place, decimals, r4, q4);
+    let (m5, t5, f5): (u64, u64, u128) = perp_quote(start, place, decimals, r5, q5);
+    let prices: (u64, u64) = (perp_median_64(m1, m2, m3, m4, m5), perp_median_64(t1, t2, t3, t4, t5));
+    (perp_unit(decimals), decimals, maintenance, prices, perp_median_128(f1, f2, f3, f4, f5))
+}
+
+/* x * 2^32. */
+fn perp_q32(x: u64) -> u128 {
+    let (high, low): (u32, u32) = <u64>::into(x);
+    <((u32, u32), (u32, u32))>::into(((0, high), (low, 0)))
+}
+
+/* A position at one price:
+ *
+ *   PnL = floor(q * ((P - P_entry) * 2^32 - (I - I_entry)) / (10^d * 2^32)),
+ *   N   = ceil(|q| * P / 10^d),   margin = ceil(N * mmr / 10,000).
+ *
+ * P * 2^32 + I_entry against P_entry * 2^32 + I, both biased by 2^127, are below
+ * 2^128. Their distance is below 2^102 and the quantity below 2^54. */
+fn perp_hold(side: (u128, u128), price: u64, position: PerpPosition, view: PerpView) -> (u128, u128) {
+    let (have, need): (u128, u128) = side;
+    let (market, quantity, entry, entry_funding): PerpPosition = position;
+    let (unit, decimals, maintenance, prices, funding): PerpView = view;
+    let (short, size): (bool, u64) = perp_sign_64(quantity);
+
+    let (notional, left): (u128, u1) = perp_div_unit(jet::multiply_64(size, price), unit);
+    let notional: u128 = perp_round_up(notional, left);
+    let (margin, left): (u128, u1) = perp_div(perp_mul(notional, jet::left_pad_low_16_64(maintenance)), 10000);
+    let need: u128 = wide_add(need, perp_round_up(margin, left));
+
+    let now: u128 = wide_add(perp_q32(price), perp_bias(entry_funding));
+    let then: u128 = wide_add(perp_q32(entry), funding);
+    let (fell, change): (bool, u128) = perp_distance(now, then);
+    let (value, dropped): (u128, u1) = perp_mul_q32(change, size);
+    let (value, left): (u128, u1) = perp_div_unit(value, unit);
+    let loses: bool = <u1>::into(jet::xor_1(<bool>::into(short), <bool>::into(fell)));
+    match loses {
+        true => (have, wide_add(need, perp_round_up(value, jet::or_1(dropped, left)))),
+        false => (wide_add(have, value), need),
+    }
+}
+
+/* Collateral at one price: floor(balance * P * weight / (10^d * 10,000)). */
+fn perp_credit(side: (u128, u128), balance: u64, price: u64, weight: u16, unit: (u32, u32)) -> (u128, u128) {
+    let (have, need): (u128, u128) = side;
+    let value: u128 = perp_mul(jet::multiply_64(balance, price), jet::left_pad_low_16_64(weight));
+    let (value, left): (u128, u1) = perp_div_unit(value, unit);
+    let (value, left): (u128, u1) = perp_div(value, 10000);
+    (wide_add(have, value), need)
+}
+
+/* `balance` of a market's asset at both prices, weighted in basis points. */
+fn perp_collateral(book: PerpBook, balance: u64, weight: u16, view: PerpView) -> PerpBook {
+    let (at_mark, at_twap): PerpBook = book;
+    let (unit, decimals, maintenance, prices, funding): PerpView = view;
+    let (mark, twap): (u64, u64) = prices;
+    (perp_credit(at_mark, balance, mark, weight, unit), perp_credit(at_twap, balance, twap, weight, unit))
+}
+
+/* A portfolio before its positions: the trader's settlement balance at `scale`
+ * units per atom, and realized PnL. */
+fn perp_cash(balance: u64, scale: u64, realized: u128) -> PerpBook {
+    let cash: u128 = jet::multiply_64(balance, scale);
+    let (lost, size): (bool, u128) = perp_distance(perp_bias(realized), 170141183460469231731687303715884105728);
+    let side: (u128, u128) = match lost {
+        true => (cash, size),
+        false => (wide_add(cash, size), 0),
+    };
+    (side, side)
+}
+
+/* The digest, the next market id, the count, the book and the roots. */
+type PerpWalk = ((Ctx8, u16, u8), PerpBook, PerpRoots);
+
+/* One position, into the state's digest and the book. */
+fn perp_walk(entry: (PerpPosition, PerpOpening), acc: PerpWalk) -> PerpWalk {
+    let (position, opening): (PerpPosition, PerpOpening) = entry;
+    let (state, book, roots): PerpWalk = acc;
+    let (at_mark, at_twap): PerpBook = book;
+    let (market, quantity, price, funding): PerpPosition = position;
+    let view: PerpView = perp_view(roots, market, opening);
+    let (unit, decimals, maintenance, prices, index): PerpView = view;
+    let (mark, twap): (u64, u64) = prices;
+    let book: PerpBook = (perp_hold(at_mark, mark, position, view), perp_hold(at_twap, twap, position, view));
+    (perp_add_position(position, state), book, roots)
+}
+
+/* have < need at both prices. */
+fn perp_below(book: PerpBook) -> u1 {
+    let (at_mark, at_twap): PerpBook = book;
+    let (have_mark, need_mark): (u128, u128) = at_mark;
+    let (have_twap, need_twap): (u128, u128) = at_twap;
+    jet::and_1(<bool>::into(wide_lt(have_mark, need_mark)), <bool>::into(wide_lt(have_twap, need_twap)))
+}

@@ -1,0 +1,229 @@
+/* The co-signed state of a SeqDEX perpetuals vault: its bytes, the digest both
+ * parties sign over them, and the rules every state keeps.
+ *
+ *   digest = tagged("SeqDEX/perp-state",
+ *                   genesis || VAULT_ID || funding_epoch:8 || state)
+ *   state  = seq:8 || time:4 || min_seq_height:4
+ *            || T_0:8 || L_0:8 || F_fee:8 || B_rel:8 || realized_pnl:16
+ *            || n:1 || last_aux_price:8 (n times) || aux_bal:8 (n times)
+ *            || pledge || m:1 || position (m times)
+ *   pledge = registered:1 || token:32 || registration outpoint:36 || sats:8
+ *            || Bitcoin outpoint:36 || P_trader:32 || P_clearing:32
+ *            || length:1 || clearing script || H_rel:32 || h_fund:4
+ *            || h_btc_longstop:4 || b_rel_min:8 || Q_vault:32
+ *   position = market_id:2 || q:8 || entry price:8 || entry funding:16
+ *
+ * Integers are little-endian, and signed ones two's complement. Without a pledge
+ * all its fields are there and zero. SeqDEX's perpmath package writes the same
+ * bytes. Include with `// include perp_state`, beside `attestation`,
+ * `wide_arith` and `perp_math`.
+ */
+
+/* A registered pledge: the token, the registration outpoint, the satoshis, the
+ * Bitcoin outpoint, the trader's and the clearing maker's Bitcoin keys, the
+ * clearing maker's script, the release hash, the funding and longstop heights,
+ * the least release bond and the Bitcoin output key. */
+type PerpPledge = (u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256);
+
+/* An auxiliary asset's last agreed price, and its balance. */
+type PerpAux = (u64, u64);
+
+/* A position: the market, the signed quantity, the entry price and the signed
+ * cumulative funding at entry. */
+type PerpPosition = (u16, u64, u64, u128);
+
+/* At most sixteen positions, in order. */
+type PerpPositions = (Option<PerpPosition>, List<PerpPosition, 16>);
+
+/* A state up to its positions: (seq, time, min_seq_height), the four buckets
+ * (T_0, L_0, F_fee, B_rel), realized PnL, the auxiliary assets in the vault's
+ * order, the pledge, and how many positions follow. */
+type PerpHead = ((u64, u32, u32), (u64, u64, u64, u64), u128, (Option<PerpAux>, Option<PerpAux>), Option<PerpPledge>, u8);
+
+/* A Bitcoin outpoint's 36 bytes. */
+fn perp_outpoint(ctx: Ctx8, outpoint: (u256, u32)) -> Ctx8 {
+    let (txid, vout): (u256, u32) = outpoint;
+    jet::sha_256_ctx_8_add_4(jet::sha_256_ctx_8_add_32(ctx, txid), att_le32(vout))
+}
+
+fn perp_u64(ctx: Ctx8, x: u64) -> Ctx8 {
+    jet::sha_256_ctx_8_add_8(ctx, att_le64(x))
+}
+
+fn perp_u32(ctx: Ctx8, x: u32) -> Ctx8 {
+    jet::sha_256_ctx_8_add_4(ctx, att_le32(x))
+}
+
+fn perp_u16(ctx: Ctx8, x: u16) -> Ctx8 {
+    jet::sha_256_ctx_8_add_2(ctx, att_le16(x))
+}
+
+fn perp_add_pair(ctx: Ctx8, a: u256, b: u256) -> Ctx8 {
+    jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_32(ctx, a), b)
+}
+
+/* The start of SHA256(tag || tag || ...). */
+fn perp_tagged(tag: u256) -> Ctx8 {
+    perp_add_pair(jet::sha_256_ctx_8_init(), tag, tag)
+}
+
+fn perp_count_byte(byte: u8, n: u8) -> u8 {
+    let (carry, next): (bool, u8) = jet::increment_8(n);
+    next
+}
+
+fn perp_add_byte(byte: u8, ctx: Ctx8) -> Ctx8 {
+    jet::sha_256_ctx_8_add_1(ctx, byte)
+}
+
+/* A registered pledge's bytes, from `registered` to Q_vault. A receipt's
+ * PLEDGE_STATIC_HASH starts with the same bytes. */
+fn perp_add_pledge(ctx: Ctx8, pledge: PerpPledge) -> Ctx8 {
+    let (asset, registration, sats, coin, users, spk, h_rel, heights, bond, q_vault): PerpPledge = pledge;
+    let (trader, clearing): (u256, u256) = users;
+    let (fund, longstop): (u32, u32) = heights;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_1(ctx, 0x01), asset);
+    let ctx: Ctx8 = perp_outpoint(perp_u64(perp_outpoint(ctx, registration), sats), coin);
+    let ctx: Ctx8 = perp_add_pair(ctx, trader, clearing);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, fold::<perp_count_byte, 64>(spk, 0));
+    let ctx: Ctx8 = fold::<perp_add_byte, 64>(spk, ctx);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, h_rel);
+    let ctx: Ctx8 = perp_u64(perp_u32(perp_u32(ctx, fund), longstop), bond);
+    jet::sha_256_ctx_8_add_32(ctx, q_vault)
+}
+
+/* What every registered pledge keeps: at least 50,000 satoshis and no more than
+ * there are, a clearing script of at most 34 bytes, a longstop 4,320 to 4,608
+ * blocks after the funding, both of them heights, and a release bond. */
+fn perp_check_pledge(pledge: PerpPledge) {
+    let (asset, registration, sats, coin, users, spk, h_rel, heights, bond, q_vault): PerpPledge = pledge;
+    let (fund, longstop): (u32, u32) = heights;
+    assert!(jet::le_64(50000, sats));
+    assert!(jet::le_64(sats, 2100000000000000));
+    assert!(jet::le_8(fold::<perp_count_byte, 64>(spk, 0), 34));
+    assert!(jet::lt_32(longstop, 500000000));
+    let (borrow, blocks): (bool, u32) = jet::subtract_32(longstop, fund);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    assert!(jet::le_32(4320, blocks));
+    assert!(jet::le_32(blocks, 4608));
+    assert!(jet::lt_64(0, bond));
+}
+
+/* 1 <= price <= 10^16. */
+fn perp_check_price(price: u64) {
+    assert!(jet::le_64(1, price));
+    assert!(jet::le_64(price, 10000000000000000));
+}
+
+/* A cumulative funding index, biased: at most 10^20 * 2^32 either way. */
+fn perp_check_funding(biased: u128) {
+    assert!(wide_le(170141183030972502131687303715884105728, biased));
+    assert!(wide_le(biased, 170141183889965961331687303715884105728));
+}
+
+/* An auxiliary asset's price, its balance and how many there are. */
+fn perp_aux_price(ctx: Ctx8, aux: Option<PerpAux>) -> Ctx8 {
+    match aux {
+        Some(a: PerpAux) => {
+            let (price, balance): (u64, u64) = a;
+            perp_check_price(price);
+            perp_u64(ctx, price)
+        },
+        None => ctx,
+    }
+}
+
+fn perp_aux_balance(ctx: Ctx8, aux: Option<PerpAux>) -> Ctx8 {
+    match aux {
+        Some(a: PerpAux) => {
+            let (price, balance): (u64, u64) = a;
+            perp_u64(ctx, balance)
+        },
+        None => ctx,
+    }
+}
+
+fn perp_present(aux: Option<PerpAux>) -> u8 {
+    match aux {
+        Some(a: PerpAux) => 1,
+        None => 0,
+    }
+}
+
+/* The digest's start, from the tag to the count of positions, for a state that
+ * keeps the rules that read nothing but itself. An auxiliary asset stands second
+ * only after a first. */
+fn perp_state_head(vault: u256, epoch: u64, head: PerpHead) -> Ctx8 {
+    let (times, buckets, realized, aux, pledge, count): PerpHead = head;
+    let (seq, time, min_height): (u64, u32, u32) = times;
+    let (trader, reserve, fees, release_bond): (u64, u64, u64, u64) = buckets;
+    let (first, second): (Option<PerpAux>, Option<PerpAux>) = aux;
+    assert!(jet::le_32(500000000, time));
+    assert!(jet::lt_32(min_height, 500000000));
+    // Realized PnL is at most 10^18 either way.
+    let biased: u128 = perp_bias(realized);
+    assert!(wide_le(170141183460469231730687303715884105728, biased));
+    assert!(wide_le(biased, 170141183460469231732687303715884105728));
+    assert!(jet::le_8(perp_present(second), perp_present(first)));
+
+    // SHA256("SeqDEX/perp-state").
+    let ctx: Ctx8 = perp_tagged(0x9b783429883774993ccb9b8e46caf8ab15b64824c0f2734940d65777922c9fad);
+    let ctx: Ctx8 = perp_u64(perp_add_pair(ctx, jet::genesis_block_hash(), vault), epoch);
+    let ctx: Ctx8 = perp_u32(perp_u32(perp_u64(ctx, seq), time), min_height);
+    let ctx: Ctx8 = perp_u64(perp_u64(perp_u64(perp_u64(ctx, trader), reserve), fees), release_bond);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, perp_le128(realized));
+    let (carry, n): (bool, u8) = jet::add_8(perp_present(first), perp_present(second));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, n);
+    let ctx: Ctx8 = perp_aux_price(perp_aux_price(ctx, first), second);
+    let ctx: Ctx8 = perp_aux_balance(perp_aux_balance(ctx, first), second);
+    let ctx: Ctx8 = match pledge {
+        Some(p: PerpPledge) => {
+            let (asset, registration, sats, coin, users, spk, h_rel, heights, least, q_vault): PerpPledge = p;
+            perp_check_pledge(p);
+            assert!(jet::le_64(least, release_bond));
+            perp_add_pledge(ctx, p)
+        },
+        None => {
+            assert!(jet::eq_64(release_bond, 0));
+            // 258 zero bytes.
+            let ctx: Ctx8 = perp_add_pair(perp_add_pair(ctx, 0, 0), 0, 0);
+            let ctx: Ctx8 = perp_add_pair(perp_add_pair(ctx, 0, 0), 0, 0);
+            jet::sha_256_ctx_8_add_2(ctx, 0x0000)
+        },
+    };
+    jet::sha_256_ctx_8_add_1(ctx, count)
+}
+
+/* One position after those so far: its market above the last one's and below
+ * 256, its quantity not zero and at most 10^16 either way. The accumulator is
+ * the digest, the least market id allowed next, and how many positions there
+ * have been. */
+fn perp_add_position(position: PerpPosition, acc: (Ctx8, u16, u8)) -> (Ctx8, u16, u8) {
+    let (market, quantity, price, funding): PerpPosition = position;
+    let (ctx, least, n): (Ctx8, u16, u8) = acc;
+    assert!(jet::le_16(least, market));
+    assert!(jet::le_16(market, 255));
+    let (short, size): (bool, u64) = perp_sign_64(quantity);
+    assert!(jet::le_64(1, size));
+    assert!(jet::le_64(size, 10000000000000000));
+    perp_check_price(price);
+    perp_check_funding(perp_bias(funding));
+    let ctx: Ctx8 = perp_u64(perp_u64(perp_u16(ctx, market), quantity), price);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, perp_le128(funding));
+    let (carry, next): (bool, u16) = jet::increment_16(market);
+    let (carry, count): (bool, u8) = jet::increment_8(n);
+    (ctx, next, count)
+}
+
+/* The digest of a state, from its head's hash and its positions. */
+fn perp_state_digest(head: Ctx8, count: u8, positions: PerpPositions) -> u256 {
+    let (first, rest): PerpPositions = positions;
+    let acc: (Ctx8, u16, u8) = (head, 0, 0);
+    let acc: (Ctx8, u16, u8) = match first {
+        Some(p: PerpPosition) => perp_add_position(p, acc),
+        None => acc,
+    };
+    let (ctx, next, n): (Ctx8, u16, u8) = fold::<perp_add_position, 16>(rest, acc);
+    assert!(jet::eq_8(n, count));
+    jet::sha_256_ctx_8_finalize(ctx)
+}

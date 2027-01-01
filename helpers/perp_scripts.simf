@@ -1,0 +1,157 @@
+/* The coins of a SeqDEX perpetuals vault: the hash of each one's script, and the
+ * reading of an input that must be one of them.
+ *
+ * Every coin is P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR), H_TapData(values))). The
+ * companions are merged programs and their roots are written here. None of them
+ * contains a principal's root, so nothing refers to itself. The byte order of
+ * each number is the one that coin's own program reads.
+ * Include with `// include perp_scripts`, beside `attestation`, `output_reader`
+ * and `perp_state`. */
+
+/* seqdex/principal-anchor. */
+fn perp_anchor_cmr() -> u256 {
+    0xf416e96297125dc81095fe01ec013358b5af1650da94d68de8799a00346f272c
+}
+
+/* seqdex/contest-clock. */
+fn perp_contest_clock_cmr() -> u256 {
+    0x21439477aafe0d6204054b04967ed12cf636c0cd4eb020812dde7dde924011b9
+}
+
+/* seqdex/liq-init-clock. */
+fn perp_liq_clock_cmr() -> u256 {
+    0x02b6fc2d81db3a4ba910e24d01ed07d948bf1184fc205546f8dac50cb7777d04
+}
+
+/* SHA256 of seqdex/fee-drip's script at DRIP_DENOM 1,440. */
+fn perp_drip_script() -> u256 {
+    0x9b23a404d91a40c8938349b6d02052118530a43b9f571de93e1b58f6757f56c9
+}
+
+/* A principal's 327 bytes of data, in order: (VAULT_ID, funding_epoch,
+ * epoch_data_hash), (X_T, X_L, operator key), cmr_set_hash, (expiry_height,
+ * exit_delta), (settle_asset, settle_total, exit_fee), vault_token_asset,
+ * (pledge_present, pledge_token_asset), committed_fee_floor. */
+type PerpVault = ((u256, u64, u256), (Pubkey, Pubkey, u256), u256, (u32, u16), (u256, u64, u64), u256, (u8, u256), u64);
+
+/* A party's three watchtowers. */
+type PerpWatch = (Pubkey, Pubkey, Pubkey);
+
+/* A pledge's receipt while it is ACTIVE: its PLEDGE_STATIC_HASH, and whether its
+ * credit and its seizure have expired. */
+type PerpReceipt = (u256, u8, u8);
+
+/* H_TapData of a principal up to the end of those 327 bytes, the numbers
+ * little-endian. seqdex/perp-vault ends here. */
+fn perp_vault_data(v: PerpVault) -> Ctx8 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (vault, epoch, terms): (u256, u64, u256) = ids;
+    let (trader, clearing, operator): (Pubkey, Pubkey, u256) = keys;
+    let (expiry, delta): (u32, u16) = exit;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (present, pledge_token): (u8, u256) = pledge;
+    let ctx: Ctx8 = perp_u64(jet::sha_256_ctx_8_add_32(jet::tapdata_init(), vault), epoch);
+    let ctx: Ctx8 = perp_add_pair(perp_add_pair(ctx, terms, trader), clearing, operator);
+    let ctx: Ctx8 = perp_u16(perp_u32(jet::sha_256_ctx_8_add_32(ctx, set), expiry), delta);
+    let ctx: Ctx8 = perp_u64(perp_u64(jet::sha_256_ctx_8_add_32(ctx, settle), total), exit_fee);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_32(ctx, token), present);
+    perp_u64(jet::sha_256_ctx_8_add_32(ctx, pledge_token), floor)
+}
+
+/* SHA256 of the script P2TR(NUMS, root). */
+fn perp_nums_script(root: u256) -> u256 {
+    let nums: u256 = 0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
+    att_beacon_script_hash(jet::build_taptweak(nums, root))
+}
+
+/* SHA256 of the script of the program whose leaf is `leaf`, with this data. */
+fn perp_script(leaf: u256, data: Ctx8) -> u256 {
+    perp_nums_script(jet::build_tapbranch(leaf, jet::sha_256_ctx_8_finalize(data)))
+}
+
+/* The same for the program whose root is `cmr`. */
+fn perp_program(cmr: u256, data: Ctx8) -> u256 {
+    perp_script(jet::build_tapleaf_simplicity(cmr), data)
+}
+
+/* vault_token_asset || VAULT_ID || funding_epoch, big-endian: how every
+ * companion's data starts. */
+fn perp_companion_data(v: PerpVault) -> Ctx8 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (vault, epoch, terms): (u256, u64, u256) = ids;
+    jet::sha_256_ctx_8_add_8(perp_add_pair(jet::tapdata_init(), token, vault), epoch)
+}
+
+/* seqdex/principal-anchor of this vault and epoch. */
+fn perp_anchor_script(v: PerpVault) -> u256 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    perp_program(perp_anchor_cmr(), jet::sha_256_ctx_8_add_32(perp_companion_data(v), set))
+}
+
+fn perp_add_watch(ctx: Ctx8, watch: PerpWatch) -> Ctx8 {
+    let (w1, w2, w3): PerpWatch = watch;
+    jet::sha_256_ctx_8_add_32(perp_add_pair(ctx, w1, w2), w3)
+}
+
+/* seqdex/contest-clock with this T_FLOOR, big-endian. */
+fn perp_contest_clock(v: PerpVault, watch: (PerpWatch, PerpWatch), t_floor: u32) -> u256 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (trader, clearing, operator): (Pubkey, Pubkey, u256) = keys;
+    let (watch_t, watch_l): (PerpWatch, PerpWatch) = watch;
+    let ctx: Ctx8 = perp_add_pair(perp_companion_data(v), perp_anchor_cmr(), set);
+    let ctx: Ctx8 = perp_add_pair(jet::sha_256_ctx_8_add_32(ctx, perp_liq_clock_cmr()), trader, clearing);
+    let ctx: Ctx8 = perp_add_watch(perp_add_watch(ctx, watch_t), watch_l);
+    perp_program(perp_contest_clock_cmr(), jet::sha_256_ctx_8_add_4(ctx, t_floor))
+}
+
+/* seqdex/liq-init-clock with this MIN_T0, big-endian, and MATURED at 0. */
+fn perp_liq_clock(v: PerpVault, watch_t: PerpWatch, min_t0: u32) -> u256 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (trader, clearing, operator): (Pubkey, Pubkey, u256) = keys;
+    let ctx: Ctx8 = perp_add_pair(perp_companion_data(v), perp_anchor_cmr(), set);
+    let ctx: Ctx8 = perp_add_watch(perp_add_pair(ctx, perp_contest_clock_cmr(), trader), watch_t);
+    perp_program(perp_liq_clock_cmr(), jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_4(ctx, min_t0), 0))
+}
+
+/* seqdex/perp-aux-escrow of this vault and epoch, for one asset. */
+fn perp_escrow(v: PerpVault, asset: u256) -> u256 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (trader, clearing, operator): (Pubkey, Pubkey, u256) = keys;
+    let ctx: Ctx8 = perp_add_pair(perp_companion_data(v), perp_anchor_cmr(), set);
+    let ctx: Ctx8 = perp_add_pair(jet::sha_256_ctx_8_add_32(ctx, asset), trader, clearing);
+    perp_program(0xa5b951e8b1f8ca6cbac8104cd80a1028558a78f5b70c74cb57f6ccf2cc865156, ctx)
+}
+
+/* seqdex/btc-pledge-receipt bound to this vault and epoch, little-endian, with
+ * `status` 0 ACTIVE or 1 RELEASED and nothing certified. Its VAULT_BINDING_HASH
+ * is SHA256(vault_token_asset || the anchor's root || cmr_set_hash || the root of
+ * seqdex/oracle-bond-v2). */
+fn perp_receipt_script(v: PerpVault, receipt: PerpReceipt, status: u8) -> u256 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (vault, epoch, terms): (u256, u64, u256) = ids;
+    let (static_hash, credit_expired, seize_expired): PerpReceipt = receipt;
+    let ctx: Ctx8 = perp_add_pair(jet::sha_256_ctx_8_init(), token, perp_anchor_cmr());
+    let ctx: Ctx8 = perp_add_pair(ctx, set, 0xa784e8cde1b0f480c5109eb7d7800127a3f0515110a7d6390146851b91c719a8);
+    let binding: u256 = jet::sha_256_ctx_8_finalize(ctx);
+    let ctx: Ctx8 = perp_u64(perp_add_pair(jet::tapdata_init(), static_hash, binding), epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_1(ctx, credit_expired), seize_expired);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_1(ctx, status), 0);
+    perp_program(0xbff929f0fa17d2b14baa4fb4230e202f2380073d88d15c80c1f72a661a0d8c40, ctx)
+}
+
+/* The asset, amount and script of input i, which is explicit, with no annex, no
+ * issuance and no reissuance. */
+fn perp_read_input(i: u32) -> (u256, u64, u256) {
+    assert!(is_none::<u256>(unwrap(jet::input_annex_hash(i))));
+    assert!(is_none::<bool>(unwrap(jet::issuance(i))));
+    let (asset, amount): (Asset1, Amount1) = unwrap(jet::input_amount(i));
+    (unwrap_right::<(u1, u256)>(asset), unwrap_right::<(u1, u256)>(amount), unwrap(jet::input_script_hash(i)))
+}
+
+/* Input i is exactly this coin. */
+fn perp_require_input(i: u32, asset: u256, amount: u64, script: u256) {
+    let (held, value, at): (u256, u64, u256) = perp_read_input(i);
+    assert!(jet::eq_256(held, asset));
+    assert!(jet::eq_64(value, amount));
+    assert!(jet::eq_256(at, script));
+}

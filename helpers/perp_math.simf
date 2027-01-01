@@ -1,0 +1,150 @@
+/* Integer arithmetic for SeqDEX perpetuals: 128-bit products and divisions, and
+ * medians of five.
+ *
+ * Nothing here is signed. A signed number is a sign bit and a magnitude, and a
+ * signed 128-bit number is ordered by flipping its top bit (`perp_bias`), which
+ * maps -2^127 to 0. A sum of gains and losses is two sums, one per side.
+ *
+ * Every function refuses a result that does not fit. Include with
+ * `// include perp_math`, beside `attestation` and `wide_arith`.
+ */
+
+/* a + b; refuses a sum that does not fit in 64 bits. */
+fn perp_plus(a: u64, b: u64) -> u64 {
+    let (carry, sum): (bool, u64) = jet::add_64(a, b);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    sum
+}
+
+/* The bytes of x in the other order. */
+fn perp_le128(x: u128) -> u128 {
+    let (high, low): (u64, u64) = <u128>::into(x);
+    <(u64, u64)>::into((att_le64(low), att_le64(high)))
+}
+
+/* A two's complement number as an unsigned one in the same order. */
+fn perp_bias(x: u128) -> u128 {
+    let (high, low): (u64, u64) = <u128>::into(x);
+    <(u64, u64)>::into((jet::xor_64(high, 0x8000000000000000), low))
+}
+
+/* The sign and magnitude of a two's complement number. */
+fn perp_sign_64(x: u64) -> (bool, u64) {
+    let negative: bool = <u1>::into(jet::leftmost_64_1(x));
+    let magnitude: u64 = match negative {
+        true => {
+            let (borrow, opposite): (bool, u64) = jet::negate_64(x);
+            opposite
+        },
+        false => x,
+    };
+    (negative, magnitude)
+}
+
+/* Whether a < b, and the distance between them. */
+fn perp_distance(a: u128, b: u128) -> (bool, u128) {
+    match wide_lt(a, b) {
+        true => (true, wide_sub(b, a)),
+        false => (false, wide_sub(a, b)),
+    }
+}
+
+/* a * b; refuses a product that does not fit in 128 bits. */
+fn perp_mul(a: u128, b: u64) -> u128 {
+    let (high, low): (u64, u64) = <u128>::into(a);
+    let (carried, l0): (u64, u64) = <u128>::into(jet::multiply_64(low, b));
+    let (over, l1): (u64, u64) = <u128>::into(jet::full_multiply_64(high, b, carried, 0));
+    assert!(jet::eq_64(over, 0));
+    <(u64, u64)>::into((l1, l0))
+}
+
+/* floor(a * b / 2^32), and whether that dropped anything. Refuses a result that
+ * does not fit in 128 bits. */
+fn perp_mul_q32(a: u128, b: u64) -> (u128, u1) {
+    let (high, low): (u64, u64) = <u128>::into(a);
+    let (carried, l0): (u64, u64) = <u128>::into(jet::multiply_64(low, b));
+    let (l2, l1): (u64, u64) = <u128>::into(jet::full_multiply_64(high, b, carried, 0));
+    let (w5, w4): (u32, u32) = <u64>::into(l2);
+    let (w3, w2): (u32, u32) = <u64>::into(l1);
+    let (w1, w0): (u32, u32) = <u64>::into(l0);
+    assert!(jet::eq_32(w5, 0));
+    (<((u32, u32), (u32, u32))>::into(((w4, w3), (w2, w1))), <bool>::into(jet::some_32(w0)))
+}
+
+/* One digit of a division in base 2^32. The remainder is below the divisor, so
+ * the quotient fits in 32 bits. */
+fn perp_div_digit(remainder: u32, digit: u32, divisor: u32) -> (u32, u32) {
+    let (q, r): (u64, u64) = jet::div_mod_64(<(u32, u32)>::into((remainder, digit)), jet::left_pad_low_32_64(divisor));
+    (jet::rightmost_64_32(q), jet::rightmost_64_32(r))
+}
+
+/* floor(n / divisor), and whether anything was left over. */
+fn perp_div(n: u128, divisor: u32) -> (u128, u1) {
+    assert!(jet::lt_32(0, divisor));
+    let ((n3, n2), (n1, n0)): ((u32, u32), (u32, u32)) = <u128>::into(n);
+    let (q3, r): (u32, u32) = perp_div_digit(0, n3, divisor);
+    let (q2, r): (u32, u32) = perp_div_digit(r, n2, divisor);
+    let (q1, r): (u32, u32) = perp_div_digit(r, n1, divisor);
+    let (q0, r): (u32, u32) = perp_div_digit(r, n0, divisor);
+    (<((u32, u32), (u32, u32))>::into(((q3, q2), (q1, q0))), <bool>::into(jet::some_32(r)))
+}
+
+/* floor(n / 10^d) for the two factors of 10^d that `perp_unit` gives, and
+ * whether anything was left over. Flooring twice floors once. */
+fn perp_div_unit(n: u128, unit: (u32, u32)) -> (u128, u1) {
+    let (first, second): (u32, u32) = unit;
+    let (q, left): (u128, u1) = perp_div(n, first);
+    let (q, more): (u128, u1) = perp_div(q, second);
+    (q, jet::or_1(left, more))
+}
+
+/* q, or q + 1 when something was left over. */
+fn perp_round_up(q: u128, left: u1) -> u128 {
+    wide_add(q, <(u64, u64)>::into((0, jet::left_pad_low_1_64(left))))
+}
+
+/* One factor of a power of ten. */
+fn perp_factor(bit: u1, factor: u32) -> u32 {
+    match <u1>::into(bit) {
+        true => factor,
+        false => 1,
+    }
+}
+
+/* 10^d for d <= 12, as two factors below 2^32. */
+fn perp_unit(d: u8) -> (u32, u32) {
+    assert!(jet::le_8(d, 12));
+    let (zero, bits): (u4, u4) = <u8>::into(d);
+    let ((b3, b2), (b1, b0)): ((u1, u1), (u1, u1)) = <u4>::into(bits);
+    let small: u64 = jet::multiply_32(perp_factor(b0, 10), perp_factor(b1, 100));
+    let first: u64 = jet::multiply_32(jet::rightmost_64_32(small), perp_factor(b2, 10000));
+    (jet::rightmost_64_32(first), perp_factor(b3, 100000000))
+}
+
+/* The median of five. Of the two lesser of each pair the greater, of the two
+ * greater the lesser, and the fifth: the median of those three. */
+fn perp_median_64(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+    let low: u64 = jet::max_64(jet::min_64(a, b), jet::min_64(c, d));
+    let high: u64 = jet::min_64(jet::max_64(a, b), jet::max_64(c, d));
+    jet::median_64(low, high, e)
+}
+
+/* The lesser and the greater. */
+fn perp_sort(a: u128, b: u128) -> (u128, u128) {
+    match wide_lt(b, a) {
+        true => (b, a),
+        false => (a, b),
+    }
+}
+
+/* The median of five at 128 bits, in the same way. */
+fn perp_median_128(a: u128, b: u128, c: u128, d: u128, e: u128) -> u128 {
+    let (ab_low, ab_high): (u128, u128) = perp_sort(a, b);
+    let (cd_low, cd_high): (u128, u128) = perp_sort(c, d);
+    let (dropped_low, low): (u128, u128) = perp_sort(ab_low, cd_low);
+    let (high, dropped_high): (u128, u128) = perp_sort(ab_high, cd_high);
+    let (low, high): (u128, u128) = perp_sort(low, high);
+    let (least, upper): (u128, u128) = perp_sort(low, e);
+    let (median, greatest): (u128, u128) = perp_sort(upper, high);
+    median
+}

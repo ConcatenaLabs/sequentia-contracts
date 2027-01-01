@@ -1,0 +1,80 @@
+/* Five of a SeqDEX perpetuals vault's seven oracle signers, each over its own
+ * markets root, and the live beacon each one names.
+ *
+ * A signature is over sequentia-oracle's format-3 message, 110 bytes: 0x03 ||
+ * key:32 || time:4 || 0x08 || root:32 || seq:8 || beacon:32, integers
+ * little-endian, tagged "Sequentia/oracle/perp-root". The five beacons are inputs
+ * 1 to 5 in the signers' order, and input k's goes on unchanged at output 2k.
+ * Include with `// include perp_quorum`, beside `attestation`, `output_reader`,
+ * `perp_state`, `perp_scripts` and `perp_terms`. */
+
+/* One signer's message: time, root, sequence, beacon and signature. */
+type PerpVote = (u32, u256, u64, u256, Signature);
+
+/* A root as a contest keeps it: the signer's index from 1, the time, the root. */
+type PerpRoot = (u8, u32, u256);
+
+/* The last five roots, the next input, and the earliest and latest times. */
+type PerpTally = ([PerpRoot; 5], u32, (u32, u32));
+
+/* Signer `index`, if it is one of the five. Its time is no earlier than
+ * `floor`, which is a time and not a height. */
+fn perp_vote(tally: PerpTally, floor: u32, index: u8, signer: PerpSigner, vote: Option<PerpVote>) -> PerpTally {
+    match vote {
+        Some(message: PerpVote) => {
+            let (roots, k, times): PerpTally = tally;
+            let (key, beacon_asset): PerpSigner = signer;
+            let (time, root, seq, beacon, sig): PerpVote = message;
+            assert!(jet::le_32(floor, time));
+            perp_not(beacon, 0);
+            let ctx: Ctx8 = perp_tagged(0x04f9b4b5362359ba6ca6a54cd7eda8bb680ed8f0946ab8e818b47be8f907beed);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_1(ctx, 0x03), key);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(perp_u32(ctx, time), 0x08);
+            let ctx: Ctx8 = perp_u64(jet::sha_256_ctx_8_add_32(ctx, root), seq);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, beacon);
+            jet::bip_0340_verify((key, jet::sha_256_ctx_8_finalize(ctx)), sig);
+
+            let script: u256 = att_beacon_script_hash(beacon);
+            perp_require_input(k, beacon_asset, 1, script);
+            let (carry, twice): (bool, u32) = jet::add_32(k, k);
+            out_require(twice, beacon_asset, 1, script);
+
+            let [dropped, r1, r2, r3, r4]: [PerpRoot; 5] = roots;
+            let (first, last): (u32, u32) = times;
+            let (carry, next): (bool, u32) = jet::increment_32(k);
+            ([r1, r2, r3, r4, (index, time, root)], next, (jet::min_32(first, time), jet::max_32(last, time)))
+        },
+        None => tally,
+    }
+}
+
+/* Exactly five signers, whose times differ by at most 120 seconds: the earliest
+ * time, and their roots in ascending order of index. */
+fn perp_quorum(floor: u32, signers: [PerpSigner; 7], votes: [Option<PerpVote>; 7]) -> (u32, [PerpRoot; 5]) {
+    let [s1, s2, s3, s4, s5, s6, s7]: [PerpSigner; 7] = signers;
+    let [v1, v2, v3, v4, v5, v6, v7]: [Option<PerpVote>; 7] = votes;
+    let tally: PerpTally = ([(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)], 1, (0xffffffff, 0));
+    let tally: PerpTally = perp_vote(tally, floor, 1, s1, v1);
+    let tally: PerpTally = perp_vote(tally, floor, 2, s2, v2);
+    let tally: PerpTally = perp_vote(tally, floor, 3, s3, v3);
+    let tally: PerpTally = perp_vote(tally, floor, 4, s4, v4);
+    let tally: PerpTally = perp_vote(tally, floor, 5, s5, v5);
+    let tally: PerpTally = perp_vote(tally, floor, 6, s6, v6);
+    let (roots, next, times): PerpTally = perp_vote(tally, floor, 7, s7, v7);
+    assert!(jet::eq_32(next, 6));
+    let (first, last): (u32, u32) = times;
+    let (borrow, apart): (bool, u32) = jet::subtract_32(last, first);
+    assert!(jet::le_32(apart, 120));
+    (first, roots)
+}
+
+/* The roots as a contest's data holds them, 185 bytes, the times little-endian. */
+fn perp_add_root(root: PerpRoot, ctx: Ctx8) -> Ctx8 {
+    let (index, time, hash): PerpRoot = root;
+    jet::sha_256_ctx_8_add_32(perp_u32(jet::sha_256_ctx_8_add_1(ctx, index), time), hash)
+}
+
+fn perp_root_hashes(roots: [PerpRoot; 5]) -> [u256; 5] {
+    let [(i1, t1, r1), (i2, t2, r2), (i3, t3, r3), (i4, t4, r4), (i5, t5, r5)]: [PerpRoot; 5] = roots;
+    [r1, r2, r3, r4, r5]
+}
