@@ -47,6 +47,13 @@ static PROGRAM: LazyLock<CompiledProgram> = LazyLock::new(|| {
     let expanded = sequentia_contracts::expand(&raw).unwrap();
     sequentia_contracts::compile(&expanded, Default::default()).unwrap()
 });
+/// The root of `seqdex/btc-pledge-receipt`, from its descriptor.
+static RECEIPT_CMR: LazyLock<[u8; 32]> = LazyLock::new(|| {
+    let d = Descriptor::load(Path::new(&format!("{DIR}/../seqdex_btc_pledge_receipt/descriptor.json"))).unwrap();
+    unhex(d.template["tree"]["branch"][0]["simplicity"]["cmr"].as_str().unwrap()).try_into().unwrap()
+});
+/// The root of `seqdex/principal-anchor`.
+const ANCHOR_CMR: &str = "f416e96297125dc81095fe01ec013358b5af1650da94d68de8799a00346f272c";
 static DESCRIPTOR: LazyLock<Descriptor> =
     LazyLock::new(|| Descriptor::load(Path::new(&format!("{DIR}/descriptor.json"))).unwrap());
 
@@ -125,7 +132,7 @@ impl Bond {
             oracle,
             asset: h("SEQ"),
             notice: DELAY,
-            receipt_cmr: h("seqdex/btc-pledge-receipt"),
+            receipt_cmr: *RECEIPT_CMR,
             state: 0,
         }
     }
@@ -382,6 +389,7 @@ impl Pledge {
 #[derive(Clone)]
 struct Receipt {
     cmr: [u8; 32],
+    binding: [u8; 32],
     epoch: u64,
     credit_expired: u8,
     seize_expired: u8,
@@ -391,7 +399,7 @@ struct Receipt {
 
 impl Receipt {
     fn data(&self, pledge: &Pledge) -> Vec<u8> {
-        [&sha(&[&pledge.encoded()])[..], &self.epoch.to_le_bytes(),
+        [&sha(&[&pledge.encoded()])[..], &self.binding, &self.epoch.to_le_bytes(),
             &[self.credit_expired, self.seize_expired, self.status], &self.expected].concat()
     }
 
@@ -400,7 +408,8 @@ impl Receipt {
     }
 
     fn witness(&self) -> String {
-        format!("({}, {}, {}, {}, {})", self.epoch, self.credit_expired, self.seize_expired, self.status, x(&self.expected))
+        format!("({}, {}, {}, {}, {}, {})", x(&self.binding), self.epoch, self.credit_expired, self.seize_expired,
+            self.status, x(&self.expected))
     }
 }
 
@@ -610,6 +619,9 @@ fn pledge() -> (Pledge, Receipt, Seizure) {
     let btc = Seizure::new(&p);
     let r = Receipt {
         cmr: Bond::of(1).receipt_cmr,
+        // The vault's token, the anchor's root, the anchor's set of principals
+        // and this program's root.
+        binding: sha(&[&h("vault token"), &unhex(ANCHOR_CMR), &h("principals"), PROGRAM.commit().cmr().as_ref()]),
         epoch: 0x0102_0304_0506_0708,
         credit_expired: 1,
         seize_expired: 0,
@@ -909,6 +921,8 @@ fn the_document_states_this_program() {
     shown("cost bound", format!("| {} WU |", n(program["max_cost_wu"].as_u64().unwrap())));
     let (p, r, _) = pledge();
     shown("pledge_static_hash", hex(&sha(&[&p.encoded()])));
+    assert_eq!(r.data(&p).len(), 107);
+    shown("vault_binding_hash", hex(&r.binding));
     shown("receipt script", hex(r.script(&p).as_bytes()));
     shown("leaf hash", hex(&p.leaf()));
     for (name, s) in measured() {
@@ -1387,7 +1401,7 @@ fn a_signature_over_another_leaf_frames_no_one() {
 #[test]
 fn every_field_of_the_receipt_is_opened() {
     type Change = fn(&mut Pledge, &mut Receipt);
-    let changes: [(&str, Change); 22] = [
+    let changes: [(&str, Change); 23] = [
         ("registration txid", |p, _| p.registration.0 = h("other")),
         ("registration vout", |p, _| p.registration.1 = 2),
         ("satoshis", |p, _| p.sats += 1),
@@ -1405,6 +1419,7 @@ fn every_field_of_the_receipt_is_opened() {
         ("output key", |p, _| p.q_vault = h("other")),
         ("vault", |p, _| p.vault = h("other")),
         ("signers", |p, _| p.keys[3] = h("other")),
+        ("vault_binding_hash", |_, r| r.binding = h("other")),
         ("epoch", |_, r| r.epoch += 1),
         ("credit_expired", |_, r| r.credit_expired = 0),
         ("seize_expired", |_, r| r.seize_expired = 1),
@@ -1432,6 +1447,23 @@ fn every_field_of_the_receipt_is_opened() {
     for n in [0, 22, 23, 25, 34] {
         Case::early().with(|c| c.pledge.clearing_spk = vec![7; n]).slashes("a script's length");
     }
+}
+
+#[test]
+fn a_receipt_that_binds_no_vault_is_not_one() {
+    // The data without vault_binding_hash, or with it elsewhere: the coin
+    // would be one whose anchor anyone could forge.
+    let c = Case::early();
+    let data = c.receipt.data(&c.pledge);
+    let ok = c.spend(BOND);
+    let held_by = |data: &[u8]| {
+        let spk = covenant(&c.receipt.cmr, data).0;
+        ok.with(|s| (s.utxos[1].script_pubkey, s.tx.output[2].script_pubkey) = (spk.clone(), spk))
+    };
+    held_by(&data).accepted();
+    held_by(&[&data[..32], &data[64..]].concat()).refused("75 bytes");
+    held_by(&[&data[32..64], &data[..32], &data[64..]].concat()).refused("the two hashes swapped");
+    held_by(&[&data[..32], &data[64..72], &data[32..64], &data[72..]].concat()).refused("the epoch first");
 }
 
 #[test]

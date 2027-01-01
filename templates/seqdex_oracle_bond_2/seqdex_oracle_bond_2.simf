@@ -57,9 +57,10 @@ type Vote = (u64, u16, [Option<Row>; 25], Signature);
  * the least release bond, the Bitcoin output key, VAULT_ID and K_1 to K_7. */
 type Pledge = (u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256, u256, [u256; 7]);
 
-/* A receipt's own state: epoch, credit_expired, seize_expired, status and
+/* A receipt beyond its pledge: vault_binding_hash, which is not opened here, then
+ * its state: epoch, credit_expired, seize_expired, status and
  * expected_sha_outputs. */
-type Receipt = (u64, u8, u8, u8, u256);
+type Receipt = (u256, u64, u8, u8, u8, u256);
 
 /* What a BIP341 digest commits of the coins it spends: with ANYONECANPAY off,
  * the four hashes and the input's index; with it on, the input's outpoint,
@@ -256,12 +257,13 @@ fn pledge_hash(pledge: Pledge) -> u256 {
     jet::sha_256_ctx_8_finalize(array_fold::<add_key, 7>(keys, ctx))
 }
 
-/* H_TapData(pledge_static_hash || bound_funding_epoch:8 || credit_expired:1 ||
- * seize_expired:1 || status:1 || expected_sha_outputs), the epoch
- * little-endian: a receipt's data leaf. */
+/* H_TapData(pledge_static_hash || vault_binding_hash || bound_funding_epoch:8 ||
+ * credit_expired:1 || seize_expired:1 || status:1 || expected_sha_outputs), the
+ * epoch little-endian: a receipt's data leaf, 107 bytes. */
 fn receipt_data(static_hash: u256, state: Receipt) -> u256 {
-    let (epoch, credit_expired, seize_expired, status, expected): (u64, u8, u8, u8, u256) = state;
+    let (binding, epoch, credit_expired, seize_expired, status, expected): Receipt = state;
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), static_hash);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, binding);
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, att_le64(epoch));
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, credit_expired);
     let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, seize_expired);
@@ -393,7 +395,7 @@ fn certified(digest: Digest, pledge: Pledge, state: Receipt) -> u1 {
     let (hash_type, version, lock_time, spent, annex, outputs): Digest = digest;
     let (asset, registration, sats, coin, users, clearing_spk, h_rel, heights, bond, q_vault, vault, keys): Pledge = pledge;
     let (fund, longstop): (u32, u32) = heights;
-    let (epoch, credit_expired, seize_expired, status, expected): (u64, u8, u8, u8, u256) = state;
+    let (binding, epoch, credit_expired, seize_expired, status, expected): Receipt = state;
     match spent {
         Left(all: (u256, u256, u256, u256, u32)) => {
             let (prevouts, amounts, scripts, sequences, index): (u256, u256, u256, u256, u32) = all;
