@@ -1,0 +1,181 @@
+/* A SeqDEX perpetuals vault's terms for one funding epoch, which its data commits
+ * as epoch_data_hash = SHA256 of these 887 bytes:
+ *
+ *   0x01 || WT_T_1..3:96 || WT_L_1..3:96 || TRADER_SPK_HASH:32
+ *   || CLEARING_SPK_HASH:32 || settle_scale:1 || liq_bond_atoms:8 || fee_bps:2
+ *   || aux_count:1 || aux_1:47 || aux_2:47 || MARKET_CATALOG_ROOT:32
+ *   || (oracle key:32 || beacon asset:32) seven times || pledge_static_hash:32
+ *   || timelocks:12
+ *   aux = asset:32 || market_id:2 || decimals:1 || init_weight:2
+ *         || maint_weight:2 || aux_bal:8
+ *   timelocks = CHALLENGE_HOP0:2 || CHALLENGE_HOP1:2 || CHALLENGE_DEBOUNCE:2
+ *         || ESC_CAP:2 || LIQ_CHALLENGE:2 || ORACLE_HALT_BLOCKS:2
+ *
+ * with integers little-endian, an absent auxiliary asset 47 zero bytes, and no
+ * pledge a hash of zero. The timelocks are always 120, 60, 30, 16, 60 and 7,200.
+ * Include with `// include perp_terms`, beside `perp_state`, `perp_math`,
+ * `perp_scripts` and `wide_arith`. */
+
+/* (asset, market id, decimals, (initial, maintenance weight), balance). */
+type PerpAuxTerms = (u256, u16, u8, (u16, u16), u64);
+
+/* A signer's key and its beacon asset. */
+type PerpSigner = (Pubkey, u256);
+
+/* The watchtowers of the trader and of the clearing maker, the script hashes
+ * their settlements pay, (settle_scale, liq_bond_atoms, fee_bps), the auxiliary
+ * assets, the catalog's root, the seven signers, and the pledge's static hash. */
+type PerpTerms = ((PerpWatch, PerpWatch), (u256, u256), (u8, u64, u16), (Option<PerpAuxTerms>, Option<PerpAuxTerms>), u256, [PerpSigner; 7], u256);
+
+fn perp_add_aux_terms(ctx: Ctx8, aux: Option<PerpAuxTerms>) -> Ctx8 {
+    let (asset, market, decimals, weights, balance): PerpAuxTerms = match aux {
+        Some(terms: PerpAuxTerms) => terms,
+        None => (0, 0, 0, (0, 0), 0),
+    };
+    let (initial, maintenance): (u16, u16) = weights;
+    let ctx: Ctx8 = perp_u16(jet::sha_256_ctx_8_add_32(ctx, asset), market);
+    let ctx: Ctx8 = perp_u16(jet::sha_256_ctx_8_add_1(ctx, decimals), initial);
+    perp_u64(perp_u16(ctx, maintenance), balance)
+}
+
+fn perp_add_signer(signer: PerpSigner, ctx: Ctx8) -> Ctx8 {
+    let (key, beacon_asset): PerpSigner = signer;
+    perp_add_pair(ctx, key, beacon_asset)
+}
+
+fn perp_has_aux(aux: Option<PerpAuxTerms>) -> u8 {
+    match aux {
+        Some(terms: PerpAuxTerms) => 1,
+        None => 0,
+    }
+}
+
+/* epoch_data_hash. The pledge's hash stands apart from the terms, so a
+ * registration can set it and keep the rest. */
+fn perp_terms_hash(terms: PerpTerms, pledge_static_hash: u256) -> u256 {
+    let (watch, payouts, scale, aux, catalog, signers, own_hash): PerpTerms = terms;
+    let (watch_t, watch_l): (PerpWatch, PerpWatch) = watch;
+    let (trader, clearing): (u256, u256) = payouts;
+    let (settle_scale, bond, fee_bps): (u8, u64, u16) = scale;
+    let (first, second): (Option<PerpAuxTerms>, Option<PerpAuxTerms>) = aux;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_init(), 0x01);
+    let ctx: Ctx8 = perp_add_pair(perp_add_watch(perp_add_watch(ctx, watch_t), watch_l), trader, clearing);
+    let ctx: Ctx8 = perp_u16(perp_u64(jet::sha_256_ctx_8_add_1(ctx, settle_scale), bond), fee_bps);
+    let (carry, count): (bool, u8) = jet::add_8(perp_has_aux(first), perp_has_aux(second));
+    let ctx: Ctx8 = perp_add_aux_terms(perp_add_aux_terms(jet::sha_256_ctx_8_add_1(ctx, count), first), second);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, catalog);
+    let ctx: Ctx8 = array_fold::<perp_add_signer, 7>(signers, ctx);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, pledge_static_hash);
+    // The six timelocks.
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x78003c001e001000);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_4(ctx, 0x3c00201c))
+}
+
+/* A pledge's static hash: its bytes in the state, then VAULT_ID and the seven
+ * keys. Its receipt and seqdex/oracle-bond-v2 hash the same. */
+fn perp_add_key(signer: PerpSigner, ctx: Ctx8) -> Ctx8 {
+    let (key, beacon_asset): PerpSigner = signer;
+    jet::sha_256_ctx_8_add_32(ctx, key)
+}
+
+fn perp_static_hash(pledge: PerpPledge, vault: u256, signers: [PerpSigner; 7]) -> u256 {
+    let ctx: Ctx8 = perp_add_pledge(jet::sha_256_ctx_8_init(), pledge);
+    jet::sha_256_ctx_8_finalize(array_fold::<perp_add_key, 7>(signers, jet::sha_256_ctx_8_add_32(ctx, vault)))
+}
+
+/* How often one key is among the seven. */
+fn perp_same_key(signer: PerpSigner, acc: (Pubkey, u8)) -> (Pubkey, u8) {
+    let (key, beacon_asset): PerpSigner = signer;
+    let (wanted, n): (Pubkey, u8) = acc;
+    let (carry, next): (bool, u8) = jet::full_add_8(jet::eq_256(key, wanted), n, 0);
+    (wanted, next)
+}
+
+fn perp_key_once(signer: PerpSigner, signers: [PerpSigner; 7]) -> [PerpSigner; 7] {
+    let (key, beacon_asset): PerpSigner = signer;
+    let (wanted, n): (Pubkey, u8) = array_fold::<perp_same_key, 7>(signers, (key, 0));
+    assert!(jet::eq_8(n, 1));
+    signers
+}
+
+fn perp_not(a: u256, b: u256) {
+    assert!(jet::eq_1(<bool>::into(jet::eq_256(a, b)), 0));
+}
+
+/* An auxiliary asset is none of the vault's others, and its maintenance weight is
+ * at most 100% and no less than its initial one. Its balance is the state's. An
+ * asset that is absent, here and in the state, is a balance of 0. */
+fn perp_check_aux(v: PerpVault, aux: Option<PerpAuxTerms>, held: Option<PerpAux>) -> (u256, u64) {
+    match aux {
+        Some(terms: PerpAuxTerms) => {
+            let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+            let (settle, total, exit_fee): (u256, u64, u64) = money;
+            let (present, pledge_token): (u8, u256) = pledge;
+            let (asset, market, decimals, weights, balance): PerpAuxTerms = terms;
+            let (initial, maintenance): (u16, u16) = weights;
+            let (price, in_state): PerpAux = unwrap(held);
+            perp_not(asset, settle);
+            perp_not(asset, token);
+            perp_not(asset, pledge_token);
+            perp_not(asset, 0);
+            assert!(jet::le_16(initial, maintenance));
+            assert!(jet::le_16(maintenance, 10000));
+            assert!(jet::eq_64(balance, in_state));
+            (asset, balance)
+        },
+        None => {
+            assert!(is_none::<PerpAux>(held));
+            (0, 0)
+        },
+    }
+}
+
+/* `atoms` of the settlement asset are worth at least $100. */
+fn perp_hundred_dollars(atoms: u64, settle_scale: u8) {
+    assert!(wide_le(10000000000, jet::multiply_64(atoms, jet::left_pad_low_8_64(settle_scale))));
+}
+
+/* The terms the data commits, and what they say of this state: the auxiliary
+ * balances and the pledge are the state's, the seven keys differ, a settlement
+ * atom is 1 or 100 units of 10^-8 dollar, and the liquidation bond is at least
+ * $100 and at most 10^15 atoms. The vault's coins, its bond, two saturated
+ * contest bonds and 10^12 atoms for fees and change stay within MAX_MONEY, which
+ * bounds the sum of a transaction's outputs. Gives each auxiliary asset and its
+ * balance. */
+fn perp_check_terms(v: PerpVault, terms: PerpTerms, head: PerpHead) -> ((u256, u64), (u256, u64)) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (vault, epoch, data_hash): (u256, u64, u256) = ids;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (watch, payouts, scale, aux, catalog, signers, static_hash): PerpTerms = terms;
+    let (settle_scale, bond, fee_bps): (u8, u64, u16) = scale;
+    let (times, buckets, realized, held, pledged, count): PerpHead = head;
+    assert!(jet::eq_256(perp_terms_hash(terms, static_hash), data_hash));
+
+    let one: u1 = <bool>::into(jet::eq_8(settle_scale, 1));
+    assert!(jet::eq_1(jet::or_1(one, <bool>::into(jet::eq_8(settle_scale, 100))), 1));
+    perp_hundred_dollars(bond, settle_scale);
+    assert!(jet::le_64(bond, 1000000000000000));
+    let checked: [PerpSigner; 7] = array_fold::<perp_key_once, 7>(signers, signers);
+
+    match pledged {
+        Some(p: PerpPledge) => {
+            let (asset, registration, sats, coin, users, spk, h_rel, heights, least, q_vault): PerpPledge = p;
+            perp_hundred_dollars(least, settle_scale);
+            assert!(jet::eq_256(perp_static_hash(p, vault, signers), static_hash));
+        },
+        None => assert!(jet::eq_256(static_hash, 0)),
+    };
+
+    let (first, second): (Option<PerpAuxTerms>, Option<PerpAuxTerms>) = aux;
+    let (held_first, held_second): (Option<PerpAux>, Option<PerpAux>) = held;
+    let (asset1, balance1): (u256, u64) = perp_check_aux(v, first, held_first);
+    let (asset2, balance2): (u256, u64) = perp_check_aux(v, second, held_second);
+    match second {
+        Some(given: PerpAuxTerms) => perp_not(asset1, asset2),
+        None => (),
+    };
+    let contest_bonds: u64 = jet::divide_64(32768000000000, jet::left_pad_low_8_64(settle_scale));
+    let sum: u64 = perp_plus(perp_plus(total, bond), perp_plus(contest_bonds, 1000000000000));
+    assert!(jet::le_64(perp_plus(sum, perp_plus(balance1, balance2)), 40000000000000000));
+    ((asset1, balance1), (asset2, balance2))
+}
