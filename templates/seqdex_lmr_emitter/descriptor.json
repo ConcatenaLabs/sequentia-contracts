@@ -1,0 +1,157 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/lmr-emitter",
+    "params": [],
+    "paths": [
+      {
+        "effect": "From CLAIM_START(EPOCH_NEXT) the committee skips an epoch with no award: output 0 is the emitter at the next epoch with the whole reserve. IS_ROTATE_KEY is false and EPOCH_AWARD is 0.",
+        "leaf": "emitter",
+        "name": "skip",
+        "who": "the committee key"
+      },
+      {
+        "effect": "From CLAIM_START(EPOCH_NEXT) the committee releases EPOCH_AWARD, at most min(REMAINING_RESERVE, Cap(e) - CUM_RELEASED, 2 * E_e), into that epoch's seqdex/lmr-vault version 2 at output 0, and output 1 is the emitter at the next epoch with the rest. IS_ROTATE_KEY is false.",
+        "leaf": "emitter",
+        "name": "emit",
+        "who": "the committee key"
+      },
+      {
+        "effect": "From CLAIM_START(EPOCH_NEXT) the committee releases the whole reserve, within the same limit, into that epoch's seqdex/lmr-vault version 2 at output 0, with nothing else but an optional fee output. IS_ROTATE_KEY is false.",
+        "leaf": "emitter",
+        "name": "exhaust",
+        "who": "the committee key"
+      },
+      {
+        "effect": "At any height the committee names NEW_KEY as its successor: output 0 is the emitter with the new key, the same epoch and the whole reserve. IS_ROTATE_KEY is true.",
+        "leaf": "emitter",
+        "name": "rotate_key",
+        "who": "the committee key"
+      }
+    ],
+    "slots": [
+      {
+        "label": "SHA256 of ASSET, H_GENESIS, CLIFF_BLOCKS, R_TOTAL, EPOCH_NEXT, CUM_RELEASED, REMAINING_RESERVE and COMMITTEE_EPOCH_KEY",
+        "name": "STATE",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "summary": "The LMR reserve from genesis: the committee key releases each epoch's award, capped per epoch, into a version 2 vault, or rotates itself.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "emitter",
+          "simplicity": {
+            "cmr": "1926f8705a3c360ef7fa0b40bd3f224318961ad62b1b7ce7a529490655771140",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 1213,
+            "source": "seqdex_lmr_emitter.simf",
+            "source_sha256": "4b554774e8e913dfe06a7cf064741a9e8abaac586db9c9efaa0e9e872f49318d",
+            "witness": [
+              {
+                "name": "ASSET",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "H_GENESIS",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "CLIFF_BLOCKS",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "R_TOTAL",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "EPOCH_NEXT",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "CUM_RELEASED",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "REMAINING_RESERVE",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "COMMITTEE_EPOCH_KEY",
+                "source": "spender",
+                "type": "Pubkey"
+              },
+              {
+                "name": "IS_ROTATE_KEY",
+                "source": "spender",
+                "type": "bool"
+              },
+              {
+                "name": "NEW_KEY",
+                "source": "spender",
+                "type": "Pubkey"
+              },
+              {
+                "name": "DEPTH",
+                "source": "spender",
+                "type": "u8"
+              },
+              {
+                "name": "MERKLE_ROOT",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "EPOCH_AWARD",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "SIG",
+                "source": "spender",
+                "type": "Signature"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "STATE"
+          ],
+          "leaf": "state"
+        }
+      ]
+    },
+    "version": 2
+  },
+  "template_hash": "b892af5b43b325914b3b1e3ff1efac202c2c0a1fe5e83a352ddacdd13260123b",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

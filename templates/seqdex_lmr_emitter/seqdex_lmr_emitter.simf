@@ -1,0 +1,206 @@
+/* seqdex/lmr-emitter: the LMR reserve from genesis, released one epoch at a
+ * time into seqdex/lmr-vault version 2 under the committee's key.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR), H_TapData(STATE)))
+ *     STATE = SHA256(ASSET || H_GENESIS || CLIFF_BLOCKS || R_TOTAL
+ *                    || EPOCH_NEXT || CUM_RELEASED || REMAINING_RESERVE
+ *                    || COMMITTEE_EPOCH_KEY)
+ *
+ * with the heights and the epoch in 4 bytes and the amounts in 8, big-endian.
+ * The first four fields never change. At genesis the last four are
+ * (1, 0, R_TOTAL, K_0), and CUM_RELEASED + REMAINING_RESERVE = R_TOTAL always.
+ *
+ * With e = EPOCH_NEXT, C = CUM_RELEASED and 1,800 Stage-1 epochs:
+ *
+ *     S(x)   = floor(x * R_TOTAL / 1,800)
+ *     E_e    = S(e) - S(e - 1), the same for e and e + 1,800
+ *     Cap(e) = S(e)                           for e <= 1,800
+ *            = min(R_TOTAL, C + E_1800)       above
+ *
+ *   EMIT        the key signs the epoch's award A_e, 0 <= A_e <=
+ *               min(REMAINING_RESERVE, Cap(e) - C, 2 * E_e), from CLAIM_START(e)
+ *               on, while STAGE2_END(e) is below 500,000,000 (so e <= E_max).
+ *               A_e = 0 rolls the emitter to e + 1 at output 0; otherwise
+ *               output 0 funds epoch e's vault with A_e, and output 1 rolls the
+ *               emitter with the rest, unless nothing is left.
+ *   ROTATE_KEY  the key names its successor; output 0 is the emitter with the
+ *               new key and everything else unchanged.
+ *
+ * The key signs tagged(TAG, kind || sig_all_hash || e || ...), TAG being
+ * "SeqDEX/lmr-emitter", kind 1 for EMIT and 2 for ROTATE_KEY. */
+// include output_reader
+// include state
+// include lmr
+
+/* a + b; refuses a sum that does not fit in 32 bits. */
+fn add_height(a: u32, b: u32) -> u32 {
+    let (carry, sum): (bool, u32) = jet::add_32(a, b);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    sum
+}
+
+/* a + b; refuses a sum that does not fit in 64 bits. */
+fn add_amount(a: u64, b: u64) -> u64 {
+    let (carry, sum): (bool, u64) = jet::add_64(a, b);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    sum
+}
+
+/* a - b; refuses a difference below zero. */
+fn sub_amount(a: u64, b: u64) -> u64 {
+    let (borrow, d): (bool, u64) = jet::subtract_64(a, b);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    d
+}
+
+/* CLAIM_START = H_GENESIS + CLIFF_BLOCKS + 1,440 * EPOCH, in 32 bits. */
+fn claim_start(genesis: u32, cliff: u32, epoch: u32) -> u32 {
+    let (high, blocks): (u32, u32) = <u64>::into(jet::multiply_32(epoch, 1440));
+    assert!(jet::eq_32(high, 0));
+    add_height(add_height(genesis, cliff), blocks)
+}
+
+/* floor(x * R_TOTAL / 1,800) for x <= 1,800, where R_TOTAL = 1,800 * q + r:
+ * x * q, which is at most R_TOTAL, plus floor(x * r / 1,800), exactly. */
+fn share(x: u32, split: (u64, u64)) -> u64 {
+    let (q, r): (u64, u64) = split;
+    let (high, whole): (u64, u64) = <u128>::into(jet::multiply_64(<(u32, u32)>::into((0, x)), q));
+    assert!(jet::eq_64(high, 0));
+    let (zero, small): (u32, u32) = <u64>::into(r);
+    let part: u64 = jet::divide_64(jet::multiply_32(x, small), 1800);
+    add_amount(whole, part)
+}
+
+/* The most EMIT may release at `epoch`: min(REMAINING_RESERVE, Cap(e) - C,
+ * 2 * E_e). C + REMAINING_RESERVE = R_TOTAL, so above epoch 1,800
+ * Cap(e) - C = min(REMAINING_RESERVE, E_1800). */
+fn award_limit(total: u64, epoch: u32, cum: u64, rest: u64) -> u64 {
+    let split: (u64, u64) = jet::div_mod_64(total, 1800);
+    let (borrow, before): (bool, u32) = jet::subtract_32(epoch, 1);
+    let m: u32 = jet::modulo_32(before, 1800);
+    let baseline: u64 = sub_amount(share(add_height(m, 1), split), share(m, split));
+    let headroom: u64 = match jet::le_32(epoch, 1800) {
+        true => sub_amount(share(epoch, split), cum),
+        false => sub_amount(total, share(1799, split)),
+    };
+    jet::min_64(jet::min_64(rest, headroom), add_amount(baseline, baseline))
+}
+
+fn emitter_state(params: Ctx8, epoch: u32, cum: u64, rest: u64, key: Pubkey) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(params, epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, cum);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, rest);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, key))
+}
+
+/* SHA256 of the script of seqdex/lmr-vault version 2 for epoch `epoch`, with
+ * its state SHA256(ASSET || H_GENESIS || CLIFF_BLOCKS || EPOCH_ID || DEPTH ||
+ * MERKLE_ROOT). The root is that program's, pinned here. */
+fn vault_script(asset: u256, genesis: u32, cliff: u32, epoch: u32, depth: u8, root: u256) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, genesis);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, cliff);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, depth);
+    let state: u256 = jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, root));
+    let cmr: u256 = 0x08e5f39bb26269ee8d205b285442029868cbe31df073bb5cbfe53104018729b9;
+    let branch: u256 = jet::build_tapbranch(jet::build_tapleaf_simplicity(cmr), state_tapdata(state));
+    let key: u256 = jet::build_taptweak(jet::internal_key(), branch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_init(), 0x5120);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, key))
+}
+
+/* The start of every digest the key signs: the tag twice, the kind, the
+ * transaction's sig_all_hash and the epoch. */
+fn digest(kind: u8, epoch: u32) -> Ctx8 {
+    let tag: u256 = 0x324051ea1b58e0dd853e71846e668a0809ed1b618e6dc92758926a5efcaf755b;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, tag);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, tag);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, kind);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, jet::sig_all_hash());
+    jet::sha_256_ctx_8_add_4(ctx, epoch)
+}
+
+fn main() {
+    // Each value is read in a statement of its own, so that two equal values
+    // are never one shared node and the program does not depend on the state.
+    let asset: u256 = witness::ASSET;
+    let genesis: u32 = witness::H_GENESIS;
+    let cliff: u32 = witness::CLIFF_BLOCKS;
+    let total: u64 = witness::R_TOTAL;
+    let epoch: u32 = witness::EPOCH_NEXT;
+    let cum: u64 = witness::CUM_RELEASED;
+    let rest: u64 = witness::REMAINING_RESERVE;
+    let key: Pubkey = witness::COMMITTEE_EPOCH_KEY;
+    let sig: Signature = witness::SIG;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, genesis);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, cliff);
+    let params: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, total);
+    state_require_current(emitter_state(params, epoch, cum, rest, key));
+    assert!(jet::eq_64(add_amount(cum, rest), total));
+
+    // The coin holds exactly REMAINING_RESERVE, at least one atom.
+    let (value, height): (u64, u32) = lmr_input(asset, 0xffffffffffffffff);
+    assert!(jet::eq_64(value, rest));
+
+    match witness::IS_ROTATE_KEY {
+        true => {
+            let next: Pubkey = witness::NEW_KEY;
+            // The new key is a point, its x below the field's prime, so that
+            // the emitter stays spendable.
+            let point: Ge = unwrap(jet::decompress((0, next)));
+            assert!(jet::eq_256(jet::fe_normalize(next), next));
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(digest(2, epoch), next);
+            jet::bip_0340_verify((key, jet::sha_256_ctx_8_finalize(ctx)), sig);
+            out_require(0, asset, rest, state_script_hash(emitter_state(params, epoch, cum, rest, next)));
+        },
+        false => {
+            let depth: u8 = witness::DEPTH;
+            let root: u256 = witness::MERKLE_ROOT;
+            let award: u64 = witness::EPOCH_AWARD;
+            assert!(jet::le_32(1, epoch));
+            assert!(jet::le_8(16, depth));
+            assert!(jet::le_8(depth, 48));
+            // STAGE2_END(e) < 500,000,000 is e <= E_max, and the lock time is
+            // a height from CLAIM_START(e) on.
+            let start: u32 = claim_start(genesis, cliff, epoch);
+            assert!(jet::lt_32(add_height(start, 518400), 500000000));
+            assert!(jet::le_32(start, height));
+            assert!(jet::le_64(award, award_limit(total, epoch, cum, rest)));
+
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(digest(1, epoch), depth);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, award);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, root);
+            jet::bip_0340_verify((key, jet::sha_256_ctx_8_finalize(ctx)), sig);
+
+            let after: u32 = add_height(epoch, 1);
+            match jet::eq_64(award, 0) {
+                true => out_require(0, asset, rest, state_script_hash(emitter_state(params, after, cum, rest, key))),
+                false => {
+                    out_require(0, asset, award, vault_script(asset, genesis, cliff, epoch, depth, root));
+                    let left: u64 = sub_amount(rest, award);
+                    match jet::eq_64(left, 0) {
+                        true => match jet::eq_32(jet::num_outputs(), 1) {
+                            true => (),
+                            false => {
+                                assert!(jet::eq_32(jet::num_outputs(), 2));
+                                assert!(unwrap(jet::output_is_fee(1)));
+                            },
+                        },
+                        false => {
+                            let released: u64 = add_amount(cum, award);
+                            let next: u256 = emitter_state(params, after, released, left, key);
+                            out_require(1, asset, left, state_script_hash(next));
+                        },
+                    };
+                },
+            };
+        },
+    };
+}
