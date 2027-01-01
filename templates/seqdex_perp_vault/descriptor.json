@@ -140,14 +140,14 @@
         {
           "leaf": "vault",
           "simplicity": {
-            "cmr": "97a9adcb043e710f5b3d14f32166371b25c212097c8245c21405e7eb359c88a8",
+            "cmr": "de373bcf6547ef01954533d51abaa50f5d0ac9067ab5bff283fc799b8f0366d3",
             "compiler": {
               "name": "simplicityhl",
               "version": "0.7.2"
             },
             "max_cost_wu": 170293,
             "source": "seqdex_perp_vault.simf",
-            "source_sha256": "894a316b4abd284a74aa17efe4ea16aa707ba041f64e13d794ee6d133c56c91a",
+            "source_sha256": "4f8253d05b11d12c2abe31c9b9da47fd6e2e7fef4407624a64481b90b917dcb7",
             "witness": [
               {
                 "name": "VAULT_ID",
@@ -282,7 +282,7 @@
     },
     "version": 1
   },
-  "template_hash": "f60b81bea17f3cdefbcb8dcbb8b9378a750828e4e6ea6c9aa9c34bc09685d7dd",
+  "template_hash": "5a8f96d0e7fa16569d1554bbde3527a5d67594e0d9c700fb7b6942252336f307",
   "chains": [
     {
       "name": "sequentia-testnet",

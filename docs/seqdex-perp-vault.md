@@ -13,10 +13,10 @@ principal must check ([below](#what-the-companions-leave-to-it)).
 
 | | |
 | --- | --- |
-| Root (CMR) | `97a9adcb043e710f5b3d14f32166371b25c212097c8245c21405e7eb359c88a8` |
-| Source SHA256 | `894a316b4abd284a74aa17efe4ea16aa707ba041f64e13d794ee6d133c56c91a` |
-| Template hash | `f60b81bea17f3cdefbcb8dcbb8b9378a750828e4e6ea6c9aa9c34bc09685d7dd` |
-| Committed program, without witness | 16,622 bytes |
+| Root (CMR) | `de373bcf6547ef01954533d51abaa50f5d0ac9067ab5bff283fc799b8f0366d3` |
+| Source SHA256 | `4f8253d05b11d12c2abe31c9b9da47fd6e2e7fef4407624a64481b90b917dcb7` |
+| Template hash | `5a8f96d0e7fa16569d1554bbde3527a5d67594e0d9c700fb7b6942252336f307` |
+| Committed program, without witness | 16,631 bytes |
 | Cost bound, every branch kept | 170,293 WU |
 | `TapData` preimage | 327 bytes |
 
@@ -399,12 +399,12 @@ Where sources differ or leave something open, this is what the program does.
 | close, no position and no fees | 3,307 | 714 | 4,127 | 1,918 | 16,558 | 64,014 |
 | close, a pledge released | 5,360 | 1,073 | 6,539 | 3,954 | 26,206 | 96,326 |
 | close, a pledge released, 16 positions | 5,418 | 1,583 | 7,107 | 6,641 | 28,478 | 112,646 |
-| roll, fees carried | 4,227 | 834 | 5,167 | 3,157 | 20,718 | 82,205 |
-| roll, fees paid | 4,328 | 834 | 5,268 | 3,226 | 21,122 | 82,205 |
-| roll, a pledge carried | 5,893 | 1,159 | 7,158 | 5,041 | 28,682 | 132,070 |
-| roll, a pledge released, fees paid | 5,989 | 1,159 | 7,254 | 5,090 | 29,066 | 129,455 |
-| register | 8,610 | 1,872 | 10,588 | 8,967 | 42,402 | 255,915 |
-| register, fees paid, 16 positions | 8,770 | 2,382 | 11,258 | 11,740 | 45,082 | 272,235 |
+| roll, fees carried | 4,237 | 834 | 5,177 | 3,163 | 20,758 | 82,205 |
+| roll, fees paid | 4,338 | 834 | 5,278 | 3,232 | 21,162 | 82,205 |
+| roll, a pledge carried | 5,902 | 1,159 | 7,167 | 5,047 | 28,718 | 132,070 |
+| roll, a pledge released, fees paid | 5,999 | 1,159 | 7,264 | 5,096 | 29,106 | 129,455 |
+| register | 8,619 | 1,872 | 10,597 | 8,974 | 42,438 | 255,915 |
+| register, fees paid, 16 positions | 8,779 | 2,382 | 11,267 | 11,746 | 45,118 | 272,235 |
 | exit, a party | 6,514 | 1,463 | 8,083 | 17,566 | 32,382 | 158,134 |
 | exit, a party, no position | 6,142 | 1,429 | 7,677 | 17,391 | 30,758 | 157,318 |
 | exit, two watchtowers | 6,604 | 1,528 | 8,238 | 17,765 | 33,002 | 163,269 |

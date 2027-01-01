@@ -143,6 +143,7 @@ fn check_next(v: PerpVault) {
     let (settle, total, exit_fee): (u256, u64, u64) = money;
     perp_not(operator, trader);
     perp_not(operator, clearing);
+    perp_not(trader, clearing);
     assert!(jet::lt_32(0, expiry));
     assert!(jet::lt_32(expiry, 500000000));
     assert!(jet::lt_16(0, delta));

@@ -1610,6 +1610,13 @@ fn the_vault_goes_on_at_the_next_epoch() {
     ] {
         roll_to(&s, f).refused(why);
     }
+    let same_party = fees(700).change(|v| v.clearing = v.trader);
+    roll(&same_party, false)
+        .with(|s| {
+            s.state_keys = [X_T, X_T];
+            s.tx_keys = [X_T, X_T];
+        })
+        .refused("the trader as clearing maker in check_next");
     for f in [(|n: &mut Vault| n.total = n.floor) as fn(&mut Vault), |n| n.expiry = 499_999_999, |n| n.operator = h("any"), |n| n.total = 1 << 50] {
         roll_to(&s, f).accepted();
     }
