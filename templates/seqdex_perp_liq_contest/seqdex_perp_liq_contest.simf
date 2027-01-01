@@ -1,0 +1,165 @@
+/* seqdex/perp-liq-contest. Input 0 holds the vault, liquidation bond
+ * and any supersession bond. Input 1 is its sibling anchor and input 2
+ * the liquidation clock. The five roots and credit bit never move in time.
+ *
+ * CHALLENGE_HIGHER_STATE replaces only the signed state and the bid.
+ * ABORT_STALE_LIQ and LIQ_WITHHOLD_TIMEOUT return to the ordinary contest.
+ * FINALIZE_LIQUIDATION either makes the same transition or settles in full. */
+// include output_reader
+// include attestation
+// include wide_arith
+// include merkle
+// include perp_math
+// include perp_state
+// include perp_scripts
+// include perp_terms
+// include perp_risk
+// include perp_quorum
+// include perp_btc
+
+// include relative_lock
+// include perp_liq_contest
+
+fn main() {
+    let vault: u256 = witness::VAULT_ID;
+    let epoch: u64 = att_le64(witness::FUNDING_EPOCH_LE);
+    let set: u256 = witness::CMR_SET_HASH;
+    let settle: u256 = witness::SETTLE_ASSET;
+    let total: u64 = att_le64(witness::SETTLE_TOTAL_LE);
+    let present: u8 = witness::PLEDGE_PRESENT;
+    let pledge_token: u256 = witness::PLEDGE_TOKEN_ASSET;
+    let floor: u64 = att_le64(witness::COMMITTED_FEE_FLOOR_LE);
+    let v: PerpVault = (
+        (vault, epoch, witness::EPOCH_DATA_HASH),
+        (witness::TRADER_KEY, witness::CLEARING_KEY, witness::OPERATOR_KEY),
+        set,
+        (att_le32(witness::EXPIRY_HEIGHT_LE), att_le16(witness::EXIT_DELTA_LE)),
+        (settle, total, att_le64(witness::EXIT_FEE_LE)),
+        witness::VAULT_TOKEN_ASSET,
+        (present, pledge_token),
+        floor,
+    );
+
+    let r1: PerpRoot = (witness::INDEX_1, att_le32(witness::TIME_1_LE), witness::ROOT_1);
+    let r2: PerpRoot = (witness::INDEX_2, att_le32(witness::TIME_2_LE), witness::ROOT_2);
+    let r3: PerpRoot = (witness::INDEX_3, att_le32(witness::TIME_3_LE), witness::ROOT_3);
+    let r4: PerpRoot = (witness::INDEX_4, att_le32(witness::TIME_4_LE), witness::ROOT_4);
+    let r5: PerpRoot = (witness::INDEX_5, att_le32(witness::TIME_5_LE), witness::ROOT_5);
+    let roots: [PerpRoot; 5] = [r1, r2, r3, r4, r5];
+    let credit: u8 = witness::BTC_CREDIT_ACTIVE_T0;
+    let snapshot: LiqSnapshot = (roots, credit);
+    let digest: u256 = witness::STATE_DIGEST;
+    let hop: u32 = att_le32(witness::HOP_LE);
+    let balance: u64 = att_le64(witness::CHALLENGER_BOND_BAL_LE);
+    let challenger: u256 = witness::CHALLENGER_SPK_HASH;
+    let bid: LiqBid = (hop, balance, challenger);
+    let data: Ctx8 = liq_data(v, digest, bid, snapshot);
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(data), unwrap(jet::tappath(0))));
+    let contest: u256 = witness::CONTEST_CMR;
+    let vault_cmr: u256 = 0xde373bcf6547ef01954533d51abaa50f5d0ac9067ab5bff283fc799b8f0366d3;
+    let ctx: Ctx8 = perp_add_pair(jet::sha_256_ctx_8_init(), vault_cmr, contest);
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, jet::script_cmr())), set));
+
+    let [(i1, t1, a), (i2, t2, b), (i3, t3, c), (i4, t4, d), (i5, t5, e)]: [PerpRoot; 5] = roots;
+    assert!(jet::lt_8(0, i1));
+    assert!(jet::lt_8(i1, i2));
+    assert!(jet::lt_8(i2, i3));
+    assert!(jet::lt_8(i3, i4));
+    assert!(jet::lt_8(i4, i5));
+    assert!(jet::le_8(i5, 7));
+    let earliest: u32 = jet::min_32(jet::min_32(t1, t2), jet::min_32(t3, jet::min_32(t4, t5)));
+    let latest: u32 = jet::max_32(jet::max_32(t1, t2), jet::max_32(t3, jet::max_32(t4, t5)));
+    let (borrow, span): (bool, u32) = jet::subtract_32(latest, earliest);
+    assert!(jet::le_32(span, 120));
+    assert!(jet::le_32(500000000, earliest));
+    assert!(jet::le_8(credit, present));
+
+    // HEAD is the state that wins this spend, including on replacement.
+    let head: PerpHead = witness::HEAD;
+    let start: Ctx8 = liq_head(v, head);
+    let (times, buckets, realized, held, pledged, count): PerpHead = head;
+    let (seq, time, height): (u64, u32, u32) = times;
+    let terms: PerpTerms = witness::TERMS;
+    let aux: LiqAssets = perp_check_terms(v, terms, head);
+    let (watch, payouts, amounts, specs, catalog, signers, static_hash): PerpTerms = terms;
+    let (watch_t, watch_l): (PerpWatch, PerpWatch) = watch;
+    let (unit, bond, fee_bps): (u8, u64, u16) = amounts;
+    let scale: u64 = jet::left_pad_low_8_64(unit);
+    let base: u64 = perp_plus(total, bond);
+    assert!(jet::eq_64(balance, liq_bond(hop, scale)));
+    assert!(jet::eq_1(<bool>::into(jet::eq_64(balance, 0)), <bool>::into(jet::eq_256(challenger, 0))));
+    let matured: u8 = witness::MATURED;
+    liq_inputs(v, perp_plus(base, balance), liq_clock(v, watch_t, earliest, matured));
+    let path: LiqPath = witness::PATH;
+    match path {
+        Left(change: LiqChallenge) => {
+            // Neither the escrows nor the receipt may be spent here.
+            liq_scan_inputs(v, ((0, 0), (0, 0)), 0, 0);
+            liq_challenge(v, head, start, digest, bid, snapshot, scale, base, watch_t, earliest, matured, change);
+        },
+        Right(end: Either<LiqFallback, LiqFinalize>) => {
+            let at: u32 = liq_pay(2, settle, balance, challenger);
+            let next_floor: u32 = jet::max_32(time, earliest);
+            match end {
+                Left(fallback: LiqFallback) => {
+                    let (positions, abort): LiqFallback = fallback;
+                    assert!(jet::eq_256(perp_state_digest(start, count, positions), digest));
+                    liq_scan_inputs(v, aux, 0, 0);
+                    let clock_time: u32 = match abort {
+                        Some(request: (u32, LiqAuth)) => {
+                            let (now, auth): (u32, LiqAuth) = request;
+                            let (ids, keys, roots_hash, exit, money, token, pledge, fees): PerpVault = v;
+                            let (trader, clearing, operator): (Pubkey, Pubkey, u256) = keys;
+                            liq_abort(trader, watch_t, earliest, matured, now, auth);
+                            now
+                        },
+                        None => {
+                            rel_lock_blocks(180);
+                            next_floor
+                        },
+                    };
+                    liq_resume(v, terms, digest, contest, clock_time, aux);
+                },
+                Right(finalize: LiqFinalize) => {
+                    let delay: u16 = match jet::le_32(hop, 1) {
+                        true => 60,
+                        false => 30,
+                    };
+                    rel_lock_blocks(delay);
+                    liq_ready(matured);
+                    let (receipt, proof): LiqFinalize = finalize;
+                    let active: u256 = liq_receipt(v, static_hash, receipt, aux);
+                    let resume: bool = match proof {
+                        Left(stale: PerpPositions) => {
+                            assert!(jet::lt_32(earliest, time));
+                            assert!(jet::eq_256(perp_state_digest(start, count, stale), digest));
+                            true
+                        },
+                        Right(takes: LiqTakes) => {
+                            assert!(jet::le_32(time, earliest));
+                            let valuation: LiqValue = liq_value(head, start, digest, terms, snapshot, witness::COLLATERAL, witness::BOOK);
+                            let (below, pnl, target, prices): LiqValue = valuation;
+                            match <u1>::into(below) {
+                                true => {
+                                    liq_settle(v, terms, head, at, receipt, valuation, takes);
+                                    false
+                                },
+                                false => true,
+                            }
+                        },
+                    };
+                    match resume {
+                        true => {
+                            match jet::eq_8(present, 1) {
+                                true => out_require(4, pledge_token, 1, active),
+                                false => (),
+                            };
+                            liq_resume(v, terms, digest, contest, next_floor, aux);
+                        },
+                        false => (),
+                    };
+                },
+            };
+        },
+    };
+}
