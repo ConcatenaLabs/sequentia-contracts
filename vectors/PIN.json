@@ -3,5 +3,11 @@
  "repository": "https://github.com/ConcatenaLabs/sequentia-oracle",
  "path": "vectors/attestations.json",
  "commit": "f9d581f98604cfb66ff8a682ca0810e7f64df271",
- "sha256": "1ad5a23964aad413fb0a3d903b879ad3139e66c51383a4857b303bef6f0abec3"
+ "sha256": "1ad5a23964aad413fb0a3d903b879ad3139e66c51383a4857b303bef6f0abec3",
+ "perp_format3": {
+  "_note": "vectors/perp-format3.json, pinned the same way.",
+  "path": "vectors/perp-format3.json",
+  "commit": "fb591ac220dbd11745a887c0ac3e63d6965a1f8e",
+  "sha256": "58ff7748d30f46cd72abd92cd92b1ab3afdd85a0a85df5d92e607ad867b404dd"
+ }
 }
