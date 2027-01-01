@@ -1,0 +1,520 @@
+/* What the contests of a SeqDEX perpetuals vault share: their data, the waits
+ * and bonds of a challenge, the reading of every input, a state's settlement at
+ * five signers' prices, and the waterfall that pays a vault out.
+ *
+ * All dollar amounts are in units of 10^-8. Nothing is signed: a signed sum is
+ * its gains and its losses. Include with `// include perp_contest`, beside
+ * `output_reader` and the other `perp_*` helpers, all of which it uses. */
+
+/* What a contest holds beside the vault's data: the state's digest, the hop, the
+ * last challenger's bond, and the hash of the script it goes back to. */
+type PerpContest = (u256, u32, u64, u256);
+
+/* The 403 bytes both contests start with, the numbers little-endian. */
+fn perp_contest_data(v: PerpVault, contest: PerpContest) -> Ctx8 {
+    let (digest, hop, bond, challenger): PerpContest = contest;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(perp_vault_data(v), digest);
+    jet::sha_256_ctx_8_add_32(perp_u64(perp_u32(ctx, hop), bond), challenger)
+}
+
+/* a - b; refuses a difference below zero. */
+fn perp_minus(a: u64, b: u64) -> u64 {
+    let (borrow, rest): (bool, u64) = jet::subtract_64(a, b);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    rest
+}
+
+/* The hop after this one. The last one a number can hold is its own next, so a
+ * higher state always has a place. */
+fn perp_next_hop(hop: u32) -> u32 {
+    let (carry, next): (bool, u32) = jet::increment_32(hop);
+    match carry {
+        true => hop,
+        false => next,
+    }
+}
+
+/* The blocks a contest at this hop waits before it can be settled. */
+fn perp_contest_wait(hop: u32) -> u16 {
+    match jet::eq_32(hop, 0) {
+        true => 120,
+        false => match jet::eq_32(hop, 1) {
+            true => 60,
+            false => 30,
+        },
+    }
+}
+
+/* The bond of the challenge that makes hop `hop`, in settlement atoms: nothing to
+ * hop 1, $10 to hop 2, and twice as much each hop up to $163,840 from hop 16 on. */
+fn perp_contest_bond(hop: u32, settle_scale: u8) -> u64 {
+    match jet::le_32(hop, 1) {
+        true => 0,
+        false => {
+            let (borrow, doublings): (bool, u32) = jet::subtract_32(jet::min_32(hop, 16), 2);
+            let first: u64 = jet::divide_64(1000000000, jet::left_pad_low_8_64(settle_scale));
+            jet::left_shift_64(jet::rightmost_32_8(doublings), first)
+        },
+    }
+}
+
+/* --- The inputs --- */
+
+/* How many inputs are the escrow of the first auxiliary asset, of the second,
+ * and the pledge's token. */
+type PerpSeen = (u8, u8, u8);
+
+/* Each auxiliary asset and its balance. */
+type PerpBalances = ((u256, u64), (u256, u64));
+
+/* Input j, when there is one. An escrow of this vault and epoch, of any asset, is
+ * one of the two whole balances, and the pledge's token is at `receipt`. */
+fn perp_scan_input(seen: PerpSeen, ctx: (PerpVault, PerpBalances, u256), j: u4) -> Either<(), PerpSeen> {
+    let i: u32 = <(u16, u16)>::into((0, <(u8, u8)>::into((0, <(u4, u4)>::into((0, j))))));
+    match jet::lt_32(i, jet::num_inputs()) {
+        true => {
+            let (v, aux, receipt): (PerpVault, PerpBalances, u256) = ctx;
+            let ((asset1, balance1), (asset2, balance2)): PerpBalances = aux;
+            let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+            let (present, pledge_token): (u8, u256) = pledge;
+            let (n1, n2, n3): PerpSeen = seen;
+            let (asset, amount, script): (u256, u64, u256) = perp_read_input(i);
+            let escrow: u1 = <bool>::into(jet::eq_256(script, perp_escrow(v, asset)));
+            let first: u1 = jet::and_1(<bool>::into(jet::eq_256(asset, asset1)), <bool>::into(jet::eq_64(amount, balance1)));
+            let second: u1 = jet::and_1(<bool>::into(jet::eq_256(asset, asset2)), <bool>::into(jet::eq_64(amount, balance2)));
+            assert!(jet::eq_1(jet::or_1(jet::complement_1(escrow), jet::or_1(first, second)), 1));
+            let pledged: u1 = <bool>::into(jet::eq_256(asset, pledge_token));
+            let in_receipt: u1 = jet::and_1(<bool>::into(jet::eq_256(script, receipt)), <bool>::into(jet::eq_64(amount, 1)));
+            assert!(jet::eq_1(jet::or_1(jet::complement_1(pledged), in_receipt), 1));
+            let (carry, n1): (bool, u8) = jet::full_add_8(<u1>::into(jet::and_1(escrow, first)), n1, 0);
+            let (carry, n2): (bool, u8) = jet::full_add_8(<u1>::into(jet::and_1(escrow, second)), n2, 0);
+            let (carry, n3): (bool, u8) = jet::full_add_8(<u1>::into(pledged), n3, 0);
+            Right((n1, n2, n3))
+        },
+        false => Right(seen),
+    }
+}
+
+/* At most 16 inputs, every one explicit and clean. Each auxiliary asset with a
+ * balance here is spent once from its escrow, no other escrow of this epoch is,
+ * and the pledge's token is spent `receipts` times. */
+fn perp_scan_inputs(v: PerpVault, aux: PerpBalances, receipt: u256, receipts: u8) {
+    let ((asset1, balance1), (asset2, balance2)): PerpBalances = aux;
+    assert!(jet::le_32(jet::num_inputs(), 16));
+    match for_while::<perp_scan_input>((0, 0, 0), (v, aux, receipt)) {
+        Left(none: ()) => panic!(),
+        Right(seen: PerpSeen) => {
+            let (n1, n2, n3): PerpSeen = seen;
+            assert!(jet::eq_8(n1, jet::left_pad_low_1_8(<bool>::into(jet::some_64(balance1)))));
+            assert!(jet::eq_8(n2, jet::left_pad_low_1_8(<bool>::into(jet::some_64(balance2)))));
+            assert!(jet::eq_8(n3, receipts));
+        },
+    }
+}
+
+/* --- The pledge's receipt --- */
+
+/* seqdex/btc-pledge-receipt as `perp_receipt_script` has it, with what a CERTIFIED
+ * one, status 2, expects of the Bitcoin transaction. */
+fn perp_receipt_at(v: PerpVault, receipt: PerpReceipt, status: u8, expected: u256) -> u256 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (vault, epoch, terms): (u256, u64, u256) = ids;
+    let (static_hash, credit_expired, seize_expired): PerpReceipt = receipt;
+    let ctx: Ctx8 = perp_add_pair(jet::sha_256_ctx_8_init(), token, perp_anchor_cmr());
+    let ctx: Ctx8 = perp_add_pair(ctx, set, 0xa784e8cde1b0f480c5109eb7d7800127a3f0515110a7d6390146851b91c719a8);
+    let binding: u256 = jet::sha_256_ctx_8_finalize(ctx);
+    let ctx: Ctx8 = perp_u64(perp_add_pair(jet::tapdata_init(), static_hash, binding), epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_1(ctx, credit_expired), seize_expired);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_1(ctx, status), expected);
+    perp_program(0xbff929f0fa17d2b14baa4fb4230e202f2380073d88d15c80c1f72a661a0d8c40, ctx)
+}
+
+/* The script of the vault's ACTIVE receipt and how many there are. A vault with a
+ * pledge shows its own, and one without shows none. */
+fn perp_own_receipt(v: PerpVault, static_hash: u256, receipt: Option<PerpReceipt>) -> (u256, u8) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (present, pledge_token): (u8, u256) = pledge;
+    match receipt {
+        Some(r: PerpReceipt) => {
+            let (own_hash, credit_expired, seize_expired): PerpReceipt = r;
+            assert!(jet::eq_8(present, 1));
+            assert!(jet::eq_256(own_hash, static_hash));
+            (perp_receipt_at(v, r, 0, 0), 1)
+        },
+        None => {
+            assert!(jet::eq_8(present, 0));
+            (0, 0)
+        },
+    }
+}
+
+/* SHA256 of the outputs of the one Bitcoin transaction that seizes `raw` satoshis
+ * of a pledge: the clearing maker's script, and what is left, if that is 330 or
+ * more, in P2TR(NUMS, <144> OP_CHECKSEQUENCEVERIFY OP_DROP <P_trader>
+ * OP_CHECKSIG). A smaller rest is seized too. */
+fn perp_seizure_outputs(pledge: PerpPledge, raw: u64) -> u256 {
+    let (asset, registration, sats, coin, users, spk, h_rel, heights, bond, q_vault): PerpPledge = pledge;
+    let (trader, clearing): (u256, u256) = users;
+    let rest: u64 = perp_minus(sats, raw);
+    let splits: bool = jet::le_64(330, rest);
+    let seized: u64 = match splits {
+        true => raw,
+        false => sats,
+    };
+    let ctx: Ctx8 = perp_u64(jet::sha_256_ctx_8_init(), seized);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, fold::<perp_count_byte, 64>(spk, 0));
+    let ctx: Ctx8 = fold::<perp_add_byte, 64>(spk, ctx);
+    jet::sha_256_ctx_8_finalize(match splits {
+        true => {
+            // SHA256("TapLeaf"), the leaf's version and its 39 bytes.
+            let leaf: Ctx8 = perp_tagged(0xaeea8fdc4208983105734b58081d1e2638d35f1cb54008d4d357ca03be78e9ee);
+            let leaf: Ctx8 = jet::sha_256_ctx_8_add_8(leaf, 0xc027029000b27520);
+            let leaf: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_32(leaf, trader), 0xac);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(perp_u64(ctx, rest), 0x22);
+            jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_2(ctx, 0x5120), perp_btc_key(jet::sha_256_ctx_8_finalize(leaf)))
+        },
+        false => ctx,
+    })
+}
+
+/* seqdex/solvent-release-escrow for this pledge's release bond. */
+fn perp_release_script(settle: u256, h_rel: u256, payouts: (u256, u256)) -> u256 {
+    let (trader, clearing): (u256, u256) = payouts;
+    let ctx: Ctx8 = perp_add_pair(perp_add_pair(jet::tapdata_init(), settle, h_rel), clearing, trader);
+    perp_program(0xa42318be9f7224681887495857e48e818b08f1a18d72a2e376d356d1ca4e1a83, ctx)
+}
+
+/* --- A state at five signers' prices --- */
+
+/* Collateral to sweep: its atoms, 10^decimals as `perp_unit` gives it, and the
+ * price of 10^decimals atoms. */
+type PerpLot = (u64, (u32, u32), u64);
+
+/* The market of each auxiliary asset with a balance, and Bitcoin's. */
+type PerpCollateral = (Option<PerpOpening>, Option<PerpOpening>, Option<PerpOpening>);
+
+/* The state's positions, each with its market. */
+type PerpEntries = (Option<(PerpPosition, PerpOpening)>, List<(PerpPosition, PerpOpening), 16>);
+
+/* Sums over the positions so far: (gains, losses) at the mark, (gains, losses and
+ * maintenance margin) at the average, (maintenance margin, penalty) at the mark,
+ * and 1 once a market was neither open nor halted. */
+type PerpSums = ((u128, u128), (u128, u128), (u128, u128), u1);
+
+/* A state's digest, 1 if it is below maintenance margin at both prices, 1 if one
+ * of its markets is neither open nor halted, its gains and losses and its penalty
+ * at the mark, and its auxiliary assets and bitcoin there. */
+type PerpWorth = (u256, u1, u1, (u128, u128), u128, (PerpLot, PerpLot, PerpLot));
+
+fn perp_no_lot() -> PerpLot {
+    (0, (1, 1), 1)
+}
+
+/* ceil(notional * rate / 10,000). */
+fn perp_charge(sum: u128, notional: u128, rate: u16) -> u128 {
+    let (q, left): (u128, u1) = perp_div(perp_mul(notional, jet::left_pad_low_16_64(rate)), 10000);
+    wide_add(sum, perp_round_up(q, left))
+}
+
+/* 1 when at least three of five are. */
+fn perp_three_of_five(a: u1, b: u1, c: u1, d: u1, e: u1) -> u1 {
+    let low: u1 = jet::or_1(jet::and_1(a, b), jet::and_1(c, d));
+    let high: u1 = jet::and_1(jet::or_1(a, b), jet::or_1(c, d));
+    jet::maj_1(low, high, e)
+}
+
+/* A quote's flags: whether the feed is halted, its second bit, and whether the
+ * session is open, its first. */
+fn perp_flags(quote: PerpQuote) -> (u1, u1) {
+    let (mark, twap, funding, flags, proof): PerpQuote = quote;
+    (jet::rightmost_8_1(jet::right_shift_8(1, flags)), jet::rightmost_8_1(flags))
+}
+
+/* 1 unless three of the five say the market is open, or three that it is halted.
+ * The opening is one `perp_view` took. */
+fn perp_closed(opening: PerpOpening) -> u1 {
+    let (market, quotes): PerpOpening = opening;
+    let [q1, q2, q3, q4, q5]: [PerpQuote; 5] = quotes;
+    let (h1, o1): (u1, u1) = perp_flags(q1);
+    let (h2, o2): (u1, u1) = perp_flags(q2);
+    let (h3, o3): (u1, u1) = perp_flags(q3);
+    let (h4, o4): (u1, u1) = perp_flags(q4);
+    let (h5, o5): (u1, u1) = perp_flags(q5);
+    jet::complement_1(jet::or_1(perp_three_of_five(o1, o2, o3, o4, o5), perp_three_of_five(h1, h2, h3, h4, h5)))
+}
+
+/* A position's market, without the proofs: `perp_view`'s, the penalty rate, and
+ * whether it is closed. `perp_view` takes the whole opening, so the rate and the
+ * flags read here are the catalog's and the signers'. */
+type PerpPriced = (PerpView, u16, u1);
+
+fn perp_penalty_rate(opening: PerpOpening) -> u16 {
+    let ((feed, decimals, (initial, maintenance, penalty, beta), regime, proof), quotes): PerpOpening = opening;
+    penalty
+}
+
+fn perp_price(roots: PerpRoots, position: PerpPosition, opening: PerpOpening) -> PerpPriced {
+    let (market, quantity, entry, funding): PerpPosition = position;
+    (perp_view(roots, market, opening), perp_penalty_rate(opening), perp_closed(opening))
+}
+
+/* One position's place in the sums. Its size times the mark is rounded up once for
+ * both charges. */
+fn perp_sum_position(sums: PerpSums, position: PerpPosition, priced: PerpPriced) -> PerpSums {
+    let (at_mark, at_twap, charges, closed): PerpSums = sums;
+    let (margin, penalties): (u128, u128) = charges;
+    let (view, penalty, shut): PerpPriced = priced;
+    let (unit, decimals, maintenance, prices, index): PerpView = view;
+    let (mark, twap): (u64, u64) = prices;
+    let (market, quantity, entry, funding): PerpPosition = position;
+    let (short, size): (bool, u64) = perp_sign_64(quantity);
+    let (notional, left): (u128, u1) = perp_div_unit(jet::multiply_64(size, mark), unit);
+    let notional: u128 = perp_round_up(notional, left);
+    (
+        // At a maintenance rate of 0 a position adds its gain or its loss alone.
+        perp_hold(at_mark, mark, position, (unit, decimals, 0, prices, index)),
+        perp_hold(at_twap, twap, position, view),
+        (perp_charge(margin, notional, maintenance), perp_charge(penalties, notional, penalty)),
+        jet::or_1(closed, shut),
+    )
+}
+
+/* The digest, the next market id and the count, the sums, and the roots. */
+type PerpCourse = ((Ctx8, u16, u8), PerpSums, PerpRoots);
+
+/* One position, into the state's digest and the sums. */
+fn perp_settle_position(entry: (PerpPosition, PerpOpening), acc: PerpCourse) -> PerpCourse {
+    let ((position, opening), (state, sums, roots)): ((PerpPosition, PerpOpening), PerpCourse) = (entry, acc);
+    (perp_add_position(position, state), perp_sum_position(sums, position, perp_price(roots, position, opening)), roots)
+}
+
+fn perp_settle_first(first: Option<(PerpPosition, PerpOpening)>, acc: PerpCourse) -> PerpCourse {
+    match first {
+        Some(entry: (PerpPosition, PerpOpening)) => perp_settle_position(entry, acc),
+        None => acc,
+    }
+}
+
+/* All of the state's positions, from its digest's start and its realized PnL: the
+ * digest and the sums. */
+fn perp_settle_positions(entries: PerpEntries, course: PerpCourse) -> PerpCourse {
+    let ((first, rest), course): (PerpEntries, PerpCourse) = (entries, course);
+    fold::<perp_settle_position, 16>(rest, perp_settle_first(first, course))
+}
+
+/* An auxiliary asset with a balance, at its market's prices and its maintenance
+ * weight, and the lot it is at the mark. Its decimals are its market's. */
+fn perp_value_aux(book: PerpBook, roots: PerpRoots, aux: Option<PerpAuxTerms>, opening: Option<PerpOpening>) -> (PerpBook, PerpLot) {
+    match opening {
+        Some(market: PerpOpening) => {
+            let (asset, id, own_decimals, weights, balance): PerpAuxTerms = unwrap(aux);
+            let (initial, maintenance): (u16, u16) = weights;
+            let view: PerpView = perp_view(roots, id, market);
+            let (unit, decimals, rate, prices, funding): PerpView = view;
+            let (mark, twap): (u64, u64) = prices;
+            assert!(jet::eq_8(decimals, own_decimals));
+            (perp_collateral(book, balance, maintenance, view), (balance, unit, mark))
+        },
+        None => {
+            let (asset, id, own_decimals, weights, balance): PerpAuxTerms = match aux {
+                Some(given: PerpAuxTerms) => given,
+                None => (0, 0, 0, (0, 0), 0),
+            };
+            assert!(jet::eq_64(balance, 0));
+            (book, perp_no_lot())
+        },
+    }
+}
+
+/* A pledge's bitcoin, when its market is needed: a lot at the mark, and 95% of it
+ * in the book while its credit counts. */
+fn perp_value_bitcoin(book: PerpBook, roots: PerpRoots, pledge: Option<PerpPledge>, needed: bool, credit: bool, opening: Option<PerpOpening>) -> (PerpBook, PerpLot) {
+    match needed {
+        true => {
+            let (asset, registration, sats, coin, users, spk, h_rel, heights, least, q_vault): PerpPledge = unwrap(pledge);
+            let view: PerpView = perp_view(roots, 0, unwrap(opening));
+            let (unit, decimals, rate, prices, funding): PerpView = view;
+            let (mark, twap): (u64, u64) = prices;
+            let book: PerpBook = match credit {
+                true => perp_collateral(book, sats, 9500, view),
+                false => book,
+            };
+            (book, (sats, unit, mark))
+        },
+        false => {
+            assert!(is_none::<PerpOpening>(opening));
+            (book, perp_no_lot())
+        },
+    }
+}
+
+/* The collateral at the roots, the settlement asset's included, and what it is at
+ * the mark. `bitcoin` says whether Bitcoin's market is needed, and whether the
+ * pledge's credit counts. */
+fn perp_value_collateral(cash: PerpBook, specs: (Option<PerpAuxTerms>, Option<PerpAuxTerms>), pledge: Option<PerpPledge>, roots: PerpRoots, bitcoin: (bool, bool), collateral: PerpCollateral) -> (PerpBook, (PerpLot, PerpLot, PerpLot)) {
+    let (first, second): (Option<PerpAuxTerms>, Option<PerpAuxTerms>) = specs;
+    let (market1, market2, market3): PerpCollateral = collateral;
+    let (needed, credit): (bool, bool) = bitcoin;
+    let (book, lot1): (PerpBook, PerpLot) = perp_value_aux(cash, roots, first, market1);
+    let (book, lot2): (PerpBook, PerpLot) = perp_value_aux(book, roots, second, market2);
+    let (book, lot3): (PerpBook, PerpLot) = perp_value_bitcoin(book, roots, pledge, needed, credit, market3);
+    (book, (lot1, lot2, lot3))
+}
+
+/* The two together. */
+fn perp_worth(collateral: (PerpBook, (PerpLot, PerpLot, PerpLot)), course: PerpCourse, count: u8) -> PerpWorth {
+    let (book, lots): (PerpBook, (PerpLot, PerpLot, PerpLot)) = collateral;
+    let (state, sums, roots): PerpCourse = course;
+    let (ctx, next, n): (Ctx8, u16, u8) = state;
+    assert!(jet::eq_8(n, count));
+    let (at_mark, at_twap, charges, closed): PerpSums = sums;
+    let (gains, losses): (u128, u128) = at_mark;
+    let (have_twap, need_twap): (u128, u128) = at_twap;
+    let (margin, penalty): (u128, u128) = charges;
+    let ((worth_mark, none_mark), (worth_twap, none_twap)): PerpBook = book;
+    let below: u1 = perp_below((
+        (wide_add(worth_mark, gains), wide_add(margin, losses)),
+        (wide_add(worth_twap, have_twap), need_twap),
+    ));
+    (jet::sha_256_ctx_8_finalize(ctx), below, closed, at_mark, penalty, lots)
+}
+
+/* The settlement balance as a book, and the sums before any position: realized PnL
+ * at both prices. */
+fn perp_cash_book(trader: u64, settle_scale: u8) -> PerpBook {
+    perp_cash(trader, jet::left_pad_low_8_64(settle_scale), 0)
+}
+
+fn perp_realized(realized: u128) -> PerpSums {
+    let (carried, same): PerpBook = perp_cash(0, 0, realized);
+    (carried, carried, (0, 0), 0)
+}
+
+/* --- The waterfall --- */
+
+/* The whole atoms the spender says each step takes, which the program checks: of
+ * the settlement asset and of each auxiliary one, for the loss and then for the
+ * penalty, and the satoshis for what is left of both. */
+type PerpTaken = ((u64, u64), (u64, u64), (u64, u64), u64);
+
+/* What becomes of a lot: the trader's atoms, the clearing maker's, the stakers'. */
+type PerpShares = (u64, u64, u64);
+
+/* The least atoms of a lot worth `debt`, or all of them when they are worth less:
+ * min(balance, ceil(debt * unit / price)). In the second case debt * unit is at
+ * most balance * price, so it fits. */
+fn perp_collect(lot: PerpLot, debt: u128, taken: u64) -> u64 {
+    let (balance, unit, price): PerpLot = lot;
+    let (worth, left): (u128, u1) = perp_div_unit(jet::multiply_64(balance, price), unit);
+    match wide_lt(worth, debt) {
+        true => balance,
+        false => {
+            let (first, second): (u32, u32) = unit;
+            let owed: u128 = perp_mul(perp_mul(debt, jet::left_pad_low_32_64(first)), jet::left_pad_low_32_64(second));
+            let over: u128 = wide_sub(jet::multiply_64(taken, price), owed);
+            assert!(wide_lt(over, <(u64, u64)>::into((0, price))));
+            taken
+        },
+    }
+}
+
+/* What is left of a debt after `atoms` of a lot, and how far they went past it. */
+fn perp_repay(debt: u128, atoms: u64, lot: PerpLot) -> (u128, u128) {
+    let (balance, unit, price): PerpLot = lot;
+    let (paid, left): (u128, u1) = perp_div_unit(jet::multiply_64(atoms, price), unit);
+    let (past, apart): (bool, u128) = perp_distance(debt, paid);
+    match past {
+        true => (0, apart),
+        false => (apart, 0),
+    }
+}
+
+/* A lot against (the loss, the penalty) still owed. The loss is taken first, all
+ * of it for the clearing maker, and what its last atom is worth beyond the loss
+ * counts toward the penalty. A fifth of what the penalty takes is the stakers'. */
+fn perp_sweep(debts: (u128, u128), lot: PerpLot, taken: (u64, u64)) -> ((u128, u128), PerpShares) {
+    let (loss, penalty): (u128, u128) = debts;
+    let (for_loss, for_penalty): (u64, u64) = taken;
+    let (balance, unit, price): PerpLot = lot;
+    let senior: u64 = perp_collect(lot, loss, for_loss);
+    let (loss, slack): (u128, u128) = perp_repay(loss, senior, lot);
+    let (less, apart): (bool, u128) = perp_distance(penalty, slack);
+    let penalty: u128 = match less {
+        true => 0,
+        false => apart,
+    };
+    let rest: u64 = perp_minus(balance, senior);
+    let junior: u64 = perp_collect((rest, unit, price), penalty, for_penalty);
+    let (penalty, past): (u128, u128) = perp_repay(penalty, junior, lot);
+    let drip: u64 = jet::divide_64(junior, 5);
+    ((loss, penalty), (perp_minus(rest, junior), perp_plus(senior, perp_minus(junior, drip)), drip))
+}
+
+/* The waterfall of a state with these gains, losses and penalty: the settlement
+ * asset's shares, without the release bond, each auxiliary asset's, and the
+ * satoshis that what is left of both debts would take. A gain is paid from the
+ * reserve, as far as it goes, before the penalty is taken. */
+fn perp_waterfall(buckets: (u64, u64, u64, u64), settle_scale: u8, result: (u128, u128), penalty: u128, lots: (PerpLot, PerpLot, PerpLot), taken: PerpTaken) -> (PerpShares, PerpShares, PerpShares, u64) {
+    let (trader, reserve, fees, release_bond): (u64, u64, u64, u64) = buckets;
+    let (gains, losses): (u128, u128) = result;
+    let (lot1, lot2, bitcoin): (PerpLot, PerpLot, PerpLot) = lots;
+    let (taken_settle, taken1, taken2, taken_sats): PerpTaken = taken;
+    let scale: u64 = jet::left_pad_low_8_64(settle_scale);
+
+    let (lost, size): (bool, u128) = perp_distance(gains, losses);
+    let (loss, profit): (u128, u64) = match lost {
+        true => (size, 0),
+        false => {
+            let (atoms, left): (u128, u1) = perp_div(size, jet::left_pad_low_8_32(settle_scale));
+            let (high, low): (u64, u64) = <u128>::into(atoms);
+            let profit: u64 = match jet::eq_64(high, 0) {
+                true => jet::min_64(low, reserve),
+                false => reserve,
+            };
+            (0, profit)
+        },
+    };
+    let settle: PerpLot = (perp_plus(trader, profit), (1, 1), scale);
+    let (debts, own): ((u128, u128), PerpShares) = perp_sweep((loss, penalty), settle, taken_settle);
+    let (to_trader, to_clearing, to_drip): PerpShares = own;
+    let own: PerpShares = (to_trader, perp_plus(perp_minus(reserve, profit), to_clearing), perp_plus(fees, to_drip));
+    let (debts, first): ((u128, u128), PerpShares) = perp_sweep(debts, lot1, taken1);
+    let (debts, second): ((u128, u128), PerpShares) = perp_sweep(debts, lot2, taken2);
+    let (loss, penalty): (u128, u128) = debts;
+    (own, first, second, perp_collect(bitcoin, wide_add(loss, penalty), taken_sats))
+}
+
+/* --- The payments --- */
+
+/* The next output for a payment, and 1 when outputs 2, 4, 6, 8 and 10 are the
+ * beacons', which payments pass over. */
+type PerpPlace = (u32, u1);
+
+fn perp_next_place(at: PerpPlace) -> PerpPlace {
+    let (i, beacons): PerpPlace = at;
+    let (carry, next): (bool, u32) = jet::increment_32(i);
+    let even: u1 = jet::complement_1(jet::rightmost_32_1(next));
+    let taken: u1 = jet::and_1(beacons, jet::and_1(even, <bool>::into(jet::le_32(next, 10))));
+    let (carry, next): (bool, u32) = jet::full_add_32(<u1>::into(taken), next, 0);
+    (next, beacons)
+}
+
+/* The next output pays this, or nothing is due and none does. */
+fn perp_pay(at: PerpPlace, asset: u256, amount: u64, script: u256) -> PerpPlace {
+    match jet::eq_64(amount, 0) {
+        true => at,
+        false => {
+            let (i, beacons): PerpPlace = at;
+            out_require(i, asset, amount, script);
+            perp_next_place(at)
+        },
+    }
+}
+
+/* An asset's shares: the trader's, the clearing maker's, and the stakers'. */
+fn perp_pay_shares(at: PerpPlace, asset: u256, shares: PerpShares, payouts: (u256, u256)) -> PerpPlace {
+    let (to_trader, to_clearing, to_drip): PerpShares = shares;
+    let (trader, clearing): (u256, u256) = payouts;
+    let at: PerpPlace = perp_pay(perp_pay(at, asset, to_trader, trader), asset, to_clearing, clearing);
+    perp_pay(at, asset, to_drip, perp_drip_script())
+}

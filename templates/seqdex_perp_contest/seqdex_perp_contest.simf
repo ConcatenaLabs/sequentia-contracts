@@ -1,0 +1,588 @@
+/* seqdex/perp-contest: the settlement coins of a SeqDEX perpetuals vault between
+ * a trader, X_T, and a clearing maker, X_L, once one of them has taken it to exit
+ * with a state both signed, and while anyone may still show a higher one.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR),
+ *          H_TapData(the 327 bytes of seqdex/perp-vault || STATE_DIGEST ||
+ *                    HOP_LE || CHALLENGER_BOND_LE || CHALLENGER_SPK_HASH)))
+ *
+ * 403 bytes, as seqdex/perp-vault writes them at hop 0 with no challenger. The
+ * coin holds SETTLE_TOTAL and the challenger's bond. CMR_SET_HASH is SHA256 of the
+ * roots of seqdex/perp-vault, this program and seqdex/perp-liq-contest.
+ *
+ * Every path spends this coin at input 0, output 0 of its transaction, beside the
+ * vault's seqdex/principal-anchor, output 1 of the same transaction, which holds
+ * one atom of the vault's token. seqdex/contest-clock holds the other. A
+ * challenger's bond goes to the stakers when a higher state replaces the
+ * challenger's, and back to the challenger on every path that ends the contest.
+ *
+ *   COOPERATIVE_CLOSE_OR_ROLL  X_T and X_L, over sig_all_hash, at any time, with
+ *       any state both signed. As in seqdex/perp-vault: the vault ends, or goes
+ *       on as seqdex/perp-vault at the next epoch with both atoms in its anchor.
+ *   CHALLENGE_HIGHER_STATE     anyone, at any hop, with a state both signed whose
+ *       sequence is higher than the contest's. It takes the contest's place at
+ *       the next hop, and the wait starts again. From hop 2 on it takes a bond.
+ *   LIQUIDATE_DURING_CONTEST   X_L or two of its three watchtowers, with a
+ *       liquidation bond and five signers' roots at which the contest's state is
+ *       below maintenance margin. The coin goes to seqdex/perp-liq-contest.
+ *   FINALIZE_EXIT              anyone, once this coin has waited 120 blocks at hop
+ *       0, 60 at hop 1 and 30 after. The contest's state is settled at five
+ *       signers' prices, each of its markets open or halted.
+ *   ORACLE_HALT_RECOVER        anyone, once this coin has waited 7,200 blocks. The
+ *       state is settled by the realized PnL and the prices both signed.
+ *
+ * The last two end the vault: output 0 burns both atoms, and the payments of the
+ * waterfall (`perp_contest`) follow, each at the next free output, leaving out the
+ * ones of no atoms.
+ *
+ * Every input and output read here is explicit. The inputs have no annex and no
+ * issuance, and the outputs no nonce. */
+// include output_reader
+// include attestation
+// include relative_lock
+// include wide_arith
+// include merkle
+// include perp_math
+// include perp_state
+// include perp_scripts
+// include perp_terms
+// include perp_risk
+// include perp_quorum
+// include perp_btc
+// include perp_contest
+
+/* Up to three signatures, each in its key's place. */
+type Quorum = (Option<Signature>, Option<Signature>, Option<Signature>);
+
+/* A party's own signature, or its watchtowers'. */
+type Auth = Either<Signature, Quorum>;
+
+/* What a next vault has anew: epoch_data_hash, the operator's key, the expiry
+ * height, the exit delay, its coins and the exit fee. */
+type Next = (u256, u256, u32, u16, u64, u64);
+
+/* The state's positions, both signatures over the state and both over the
+ * transaction, then the end, with the receipt to release, or what comes next, with
+ * the receipt and whether it is released. */
+type Cooperative = (PerpPositions, (Signature, Signature), (Signature, Signature), Either<Option<PerpReceipt>, (Next, Option<(PerpReceipt, bool)>)>);
+
+/* The higher state's positions and both signatures over it, the contest's own
+ * state, the output key the bond goes back to, and the clock's floor. */
+type Challenge = (PerpPositions, (Signature, Signature), (PerpHead, PerpPositions), u256, u32);
+
+/* The clock's floor, each signer's message and the pledge's receipt, then X_L's
+ * side, to liquidate, or what each step of the waterfall takes, to finalize. */
+type Priced = (u32, [Option<PerpVote>; 7], Option<PerpReceipt>, Either<Auth, PerpTaken>);
+
+/* The state's positions, the pledge's receipt, and what each step takes. */
+type Recovery = (PerpPositions, Option<PerpReceipt>, PerpTaken);
+
+/* What one side, or anyone, does alone, and the epoch's terms. */
+type Alone = (PerpTerms, Either<Challenge, Either<Priced, Recovery>>);
+
+fn cosigned(v: PerpVault, digest: u256, sigs: (Signature, Signature)) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (trader, clearing, operator): (Pubkey, Pubkey, u256) = keys;
+    let (sig_t, sig_l): (Signature, Signature) = sigs;
+    jet::bip_0340_verify((trader, digest), sig_t);
+    jet::bip_0340_verify((clearing, digest), sig_l);
+}
+
+/* 1 when `key` signed. A signature that is given must be good. */
+fn signed(key: Pubkey, sig: Option<Signature>) -> u1 {
+    match sig {
+        Some(s: Signature) => {
+            jet::bip_0340_verify((key, jet::sig_all_hash()), s);
+            1
+        },
+        None => 0,
+    }
+}
+
+/* The party, or at least two of its three watchtowers, signed this transaction. */
+fn authorized(key: Pubkey, watch: PerpWatch, auth: Auth) {
+    match auth {
+        Left(sig: Signature) => jet::bip_0340_verify((key, jet::sig_all_hash()), sig),
+        Right(sigs: Quorum) => {
+            let (k1, k2, k3): PerpWatch = watch;
+            let (s1, s2, s3): Quorum = sigs;
+            assert!(jet::eq_1(jet::maj_1(signed(k1, s1), signed(k2, s2), signed(k3, s3)), 1));
+        },
+    }
+}
+
+/* Input i is the vault's anchor, output 1 of the transaction this coin is output
+ * 0 of, with one atom. */
+fn beside_anchor(v: PerpVault, i: u32) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (txid, vout): (u256, u32) = jet::current_prev_outpoint();
+    assert!(jet::eq_32(vout, 0));
+    let (anchor_txid, anchor_vout): (u256, u32) = unwrap(jet::input_prev_outpoint(i));
+    assert!(jet::eq_256(anchor_txid, txid));
+    assert!(jet::eq_32(anchor_vout, 1));
+    perp_require_input(i, token, 1, perp_anchor_script(v));
+}
+
+/* Input i is the vault's clock with this floor. */
+fn beside_clock(v: PerpVault, watch: (PerpWatch, PerpWatch), i: u32, t_floor: u32) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    perp_require_input(i, token, 1, perp_contest_clock(v, watch, t_floor));
+}
+
+/* Output i burns both atoms. */
+fn burn(v: PerpVault, i: u32) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    // SHA256 of the script OP_RETURN, 0x6a.
+    let op_return: u256 = 0x189f40034be7a199f1fa9891668ee3ab6049f82d38c68be70f596eab2e1857b7;
+    out_require(i, token, 2, op_return);
+}
+
+/* --- Going on or ending, together --- */
+
+/* The rules every principal keeps, as seqdex/perp-vault checks them. */
+fn check_next(v: PerpVault) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (trader, clearing, operator): (Pubkey, Pubkey, u256) = keys;
+    let (expiry, delta): (u32, u16) = exit;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    perp_not(operator, trader);
+    perp_not(operator, clearing);
+    perp_not(trader, clearing);
+    assert!(jet::lt_32(0, expiry));
+    assert!(jet::lt_32(expiry, 500000000));
+    assert!(jet::lt_16(0, delta));
+    assert!(jet::lt_64(0, exit_fee));
+    assert!(jet::lt_64(0, total));
+    assert!(jet::le_64(floor, total));
+}
+
+/* The vault at the next epoch. */
+fn next_vault(v: PerpVault, next: Next, pledge: (u8, u256), floor: u64) -> PerpVault {
+    let (ids, keys, set, exit, money, token, old_pledge, old_floor): PerpVault = v;
+    let (vault, epoch, terms): (u256, u64, u256) = ids;
+    let (trader, clearing, old_operator): (Pubkey, Pubkey, u256) = keys;
+    let (settle, old_total, old_fee): (u256, u64, u64) = money;
+    let (next_terms, operator, expiry, delta, total, exit_fee): Next = next;
+    let ids: (u256, u64, u256) = (vault, perp_plus(epoch, 1), next_terms);
+    let keys: (Pubkey, Pubkey, u256) = (trader, clearing, operator);
+    (ids, keys, set, (expiry, delta), (settle, total, exit_fee), token, pledge, floor)
+}
+
+/* Input 3 is this vault's receipt, and output 2 that receipt as `next` holds it
+ * at its epoch, with its flags unchanged. */
+fn move_receipt(v: PerpVault, next: PerpVault, receipt: PerpReceipt, status: u8) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (present, pledge_token): (u8, u256) = pledge;
+    assert!(jet::eq_8(present, 1));
+    perp_require_input(3, pledge_token, 1, perp_receipt_at(v, receipt, 0, 0));
+    out_require(2, pledge_token, 1, perp_receipt_at(next, receipt, status, 0));
+}
+
+fn no_pledge(v: PerpVault) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (present, pledge_token): (u8, u256) = pledge;
+    assert!(jet::eq_8(present, 0));
+}
+
+/* The vault ends. Gives the output after the receipt's, or the one it would be. */
+fn close(v: PerpVault, receipt: Option<PerpReceipt>) -> u32 {
+    burn(v, 1);
+    match receipt {
+        Some(r: PerpReceipt) => {
+            move_receipt(v, v, r, 1);
+            3
+        },
+        None => {
+            no_pledge(v);
+            2
+        },
+    }
+}
+
+/* The vault goes on at the next epoch, as seqdex/perp-vault at output 0 with both
+ * atoms in its anchor at output 1. Gives the same output. */
+fn go_on(v: PerpVault, vault_cmr: u256, next: Next, held: Option<(PerpReceipt, bool)>, floor: u64) -> u32 {
+    let (ids, keys, set, exit, money, token, pledge, old_floor): PerpVault = v;
+    let (after, at): (PerpVault, u32) = match held {
+        Some(r: (PerpReceipt, bool)) => {
+            let (receipt, release): (PerpReceipt, bool) = r;
+            let after: PerpVault = match release {
+                true => {
+                    move_receipt(v, v, receipt, 1);
+                    next_vault(v, next, (0, 0), floor)
+                },
+                false => {
+                    let kept: PerpVault = next_vault(v, next, pledge, floor);
+                    move_receipt(v, kept, receipt, 0);
+                    kept
+                },
+            };
+            (after, 3)
+        },
+        None => {
+            no_pledge(v);
+            (next_vault(v, next, (0, 0), floor), 2)
+        },
+    };
+    check_next(after);
+    let (ids, keys, set, exit, next_money, token, pledge, floor): PerpVault = after;
+    let (settle, total, exit_fee): (u256, u64, u64) = next_money;
+    out_require(0, settle, total, perp_program(vault_cmr, perp_vault_data(after)));
+    out_require(1, token, 2, perp_anchor_script(after));
+    at
+}
+
+/* The vault ends or goes on. The state's staker fees go to the drip, but for a
+ * vault that goes on with less than 1,441 atoms of them, whose floor they are. The
+ * challenger's bond goes back. */
+fn cooperate(v: PerpVault, contest: PerpContest, vault_cmr: u256, fees: u64, way: Either<Option<PerpReceipt>, (Next, Option<(PerpReceipt, bool)>)>) {
+    let (ids, keys, set, exit, money, token, pledge, old_floor): PerpVault = v;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (digest, hop, bond, challenger): PerpContest = contest;
+    let (at, flushed): (u32, u64) = match way {
+        Left(receipt: Option<PerpReceipt>) => (close(v, receipt), fees),
+        Right(on: (Next, Option<(PerpReceipt, bool)>)) => {
+            let (next, held): (Next, Option<(PerpReceipt, bool)>) = on;
+            // Arca's threshold: the drip pays at most one atom in 1,440 a block.
+            let (floor, flushed): (u64, u64) = match jet::le_64(1441, fees) {
+                true => (0, fees),
+                false => (fees, 0),
+            };
+            (go_on(v, vault_cmr, next, held, floor), flushed)
+        },
+    };
+    let after: PerpPlace = perp_pay(perp_pay((at, 0), settle, flushed, perp_drip_script()), settle, bond, challenger);
+}
+
+/* --- A higher state --- */
+
+/* Outputs 0, 1 and 3: this program, or the one with root `cmr`, and the anchor and
+ * a clock with an atom each. */
+fn stay(v: PerpVault, amount: u64, principal: u256, clock: u256) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    out_require(0, settle, amount, principal);
+    out_require(1, token, 1, perp_anchor_script(v));
+    out_require(3, token, 1, clock);
+}
+
+/* The state with digest `digest`, which both signed, takes the contest's place.
+ * The program hashes the script the new bond goes back to from its output key, so
+ * the hash always stands for a script that can be paid. */
+fn challenge(v: PerpVault, contest: PerpContest, head: PerpHead, start: Ctx8, terms: PerpTerms, step: Challenge) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (vault, epoch, data_hash): (u256, u64, u256) = ids;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (held_digest, hop, held_bond, held_challenger): PerpContest = contest;
+    let (times, buckets, realized, aux, pledged, count): PerpHead = head;
+    let (seq, time, min_height): (u64, u32, u32) = times;
+    let (watch, payouts, scale, specs, catalog, signers, static_hash): PerpTerms = terms;
+    let (settle_scale, liq_bond, fee_bps): (u8, u64, u16) = scale;
+    let (positions, sigs, held, refund_key, t_floor): Challenge = step;
+    let digest: u256 = perp_state_digest(start, count, positions);
+    cosigned(v, digest, sigs);
+
+    let (held_head, held_positions): (PerpHead, PerpPositions) = held;
+    let (held_times, held_buckets, held_realized, held_aux, held_pledge, held_count): PerpHead = held_head;
+    let (held_seq, held_time, held_height): (u64, u32, u32) = held_times;
+    assert!(jet::eq_256(perp_state_digest(perp_state_head(vault, epoch, held_head), held_count, held_positions), held_digest));
+    assert!(jet::lt_64(held_seq, seq));
+
+    // Anyone can be here, so nothing of the vault's but these is moved.
+    perp_scan_inputs(v, ((0, 0), (0, 0)), 0, 0);
+    beside_clock(v, watch, 2, t_floor);
+
+    let next: u32 = perp_next_hop(hop);
+    let bond: u64 = perp_contest_bond(next, settle_scale);
+    let challenger: u256 = match jet::eq_64(bond, 0) {
+        true => 0,
+        false => att_beacon_script_hash(refund_key),
+    };
+    let data: Ctx8 = perp_contest_data(v, (digest, next, bond, challenger));
+    stay(v, perp_plus(total, bond), perp_script(jet::tapleaf_hash(), data), perp_contest_clock(v, watch, jet::max_32(t_floor, time)));
+    let after: PerpPlace = perp_pay((2, 0), settle, held_bond, perp_drip_script());
+}
+
+/* --- At the signers' prices --- */
+
+/* An auxiliary asset that has a balance goes on in the same escrow. */
+fn carry_escrow(v: PerpVault, at: u32, aux: (u256, u64)) {
+    let (asset, balance): (u256, u64) = aux;
+    match jet::eq_64(balance, 0) {
+        true => (),
+        false => out_require(at, asset, balance, perp_escrow(v, asset)),
+    }
+}
+
+/* The transaction's lock time, a median time that has passed, or `least` if that
+ * is later. */
+fn time_floor(least: u32) -> u32 {
+    let init: u32 = jet::lock_time();
+    assert!(jet::le_32(500000000, init));
+    jet::check_lock_time(init);
+    jet::max_32(init, least)
+}
+
+/* A receipt's flags: whether its seizure and its credit have not expired. A vault
+ * with no pledge has neither. */
+fn receipt_open(receipt: Option<PerpReceipt>) -> (bool, bool) {
+    match receipt {
+        Some(r: PerpReceipt) => {
+            let (own_hash, credit_expired, seize_expired): PerpReceipt = r;
+            (jet::eq_8(seize_expired, 0), jet::eq_8(credit_expired, 0))
+        },
+        None => (false, false),
+    }
+}
+
+/* To seqdex/perp-liq-contest, with the state, the hop and the challenger as they
+ * are. The receipt goes on unchanged at output 9. */
+fn liquidate(v: PerpVault, contest: PerpContest, cmr: u256, terms: PerpTerms, escrows: PerpBalances, receipt: (u256, u8, bool), signed_roots: [PerpRoot; 5], min_t0: u32) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (present, pledge_token): (u8, u256) = pledge;
+    let (digest, hop, bond, challenger): PerpContest = contest;
+    let (watch, payouts, scale, specs, catalog, signers, static_hash): PerpTerms = terms;
+    let (watch_t, watch_l): (PerpWatch, PerpWatch) = watch;
+    let (settle_scale, liq_bond, fee_bps): (u8, u64, u16) = scale;
+    let (receipt_script, receipts, credit): (u256, u8, bool) = receipt;
+    let (first, second): PerpBalances = escrows;
+    let data: Ctx8 = array_fold::<perp_add_root, 5>(signed_roots, perp_contest_data(v, contest));
+    let principal: u256 = perp_program(cmr, jet::sha_256_ctx_8_add_1(data, jet::left_pad_low_1_8(<bool>::into(credit))));
+    stay(v, perp_plus(perp_plus(total, bond), liq_bond), principal, perp_liq_clock(v, watch_t, min_t0));
+    carry_escrow(v, 5, first);
+    carry_escrow(v, 7, second);
+    match jet::eq_8(receipts, 0) {
+        true => (),
+        false => out_require(9, pledge_token, 1, receipt_script),
+    }
+}
+
+/* The vault ends by the waterfall. Output 0 burns both atoms. Then come the
+ * receipt, RELEASED or CERTIFIED, the settlement asset's shares, the release bond
+ * in seqdex/solvent-release-escrow, the challenger's bond, and the shares of each
+ * auxiliary asset. */
+fn settle(v: PerpVault, contest: PerpContest, head: PerpHead, terms: PerpTerms, receipt: Option<PerpReceipt>, worth: ((u128, u128), u128, (PerpLot, PerpLot, PerpLot)), taken: PerpTaken, escrows: PerpBalances, beacons: u1) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (present, pledge_token): (u8, u256) = pledge;
+    let (digest, hop, bond, challenger): PerpContest = contest;
+    let (times, buckets, realized, aux, pledged, count): PerpHead = head;
+    let (trader, reserve, fees, release_bond): (u64, u64, u64, u64) = buckets;
+    let (watch, payouts, scale, specs, catalog, signers, static_hash): PerpTerms = terms;
+    let (settle_scale, liq_bond, fee_bps): (u8, u64, u16) = scale;
+    let (result, penalty, lots): ((u128, u128), u128, (PerpLot, PerpLot, PerpLot)) = worth;
+    let ((asset1, balance1), (asset2, balance2)): PerpBalances = escrows;
+    let (own, first, second, sats): (PerpShares, PerpShares, PerpShares, u64) = perp_waterfall(buckets, settle_scale, result, penalty, lots, taken);
+    let (to_trader, to_clearing, to_drip): PerpShares = own;
+
+    burn(v, 0);
+    let at: PerpPlace = perp_next_place((0, beacons));
+    // The release bond is the clearing maker's when Bitcoin is seized, and goes to
+    // the escrow when the pledge is released.
+    let (at, to_clearing, escrowed, escrow): (PerpPlace, u64, u64, u256) = match receipt {
+        Some(r: PerpReceipt) => {
+            let p: PerpPledge = unwrap(pledged);
+            match jet::le_64(330, sats) {
+                true => {
+                    let script: u256 = perp_receipt_at(v, r, 2, perp_seizure_outputs(p, sats));
+                    (perp_pay(at, pledge_token, 1, script), perp_plus(to_clearing, release_bond), 0, 0)
+                },
+                false => {
+                    let (asset, registration, sats, coin, users, spk, h_rel, heights, least, q_vault): PerpPledge = p;
+                    let script: u256 = perp_receipt_at(v, r, 1, 0);
+                    (perp_pay(at, pledge_token, 1, script), to_clearing, release_bond, perp_release_script(settle, h_rel, payouts))
+                },
+            }
+        },
+        None => (at, to_clearing, 0, 0),
+    };
+    let at: PerpPlace = perp_pay_shares(at, settle, (to_trader, to_clearing, to_drip), payouts);
+    let at: PerpPlace = perp_pay(perp_pay(at, settle, escrowed, escrow), settle, bond, challenger);
+    let at: PerpPlace = perp_pay_shares(perp_pay_shares(at, asset1, first, payouts), asset2, second, payouts);
+}
+
+/* What LIQUIDATE_DURING_CONTEST and FINALIZE_EXIT read before the prices. The
+ * beacons are inputs 1 to 5, the anchor input 6 and the clock input 7. Gives the
+ * receipt and whether its credit counts, whether Bitcoin's market is needed, the
+ * earliest of the five times, and the roots. */
+fn before_prices(v: PerpVault, contest: PerpContest, head: PerpHead, terms: PerpTerms, escrows: PerpBalances, step: Priced) -> ((u256, u8, bool), bool, u32, [PerpRoot; 5]) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (trader_key, clearing_key, operator): (Pubkey, Pubkey, u256) = keys;
+    let (held_digest, hop, bond, challenger): PerpContest = contest;
+    let (times, buckets, realized, aux, pledged, count): PerpHead = head;
+    let (seq, time, min_height): (u64, u32, u32) = times;
+    let (watch, payouts, scale, specs, catalog, signers, static_hash): PerpTerms = terms;
+    let (watch_t, watch_l): (PerpWatch, PerpWatch) = watch;
+    let (t_floor, votes, receipt, way): Priced = step;
+    beside_anchor(v, 6);
+    beside_clock(v, watch, 7, t_floor);
+    let (receipt_script, receipts): (u256, u8) = perp_own_receipt(v, static_hash, receipt);
+    perp_scan_inputs(v, escrows, receipt_script, receipts);
+
+    // No message is older than the clock's floor or the state.
+    let least: u32 = jet::max_32(t_floor, time);
+    let (seizable, credit): (bool, bool) = receipt_open(receipt);
+    let (least, needed): (u32, bool) = match way {
+        Left(auth: Auth) => {
+            authorized(clearing_key, watch_l, auth);
+            (time_floor(least), credit)
+        },
+        Right(taken: PerpTaken) => {
+            rel_lock_blocks(perp_contest_wait(hop));
+            (least, seizable)
+        },
+    };
+    let (min_t0, signed_roots): (u32, [PerpRoot; 5]) = perp_quorum(least, signers, votes);
+    ((receipt_script, receipts, credit), needed, min_t0, signed_roots)
+}
+
+/* The same two, once the contest's state is valued. */
+fn at_prices(v: PerpVault, contest: PerpContest, liq_contest_cmr: u256, head: PerpHead, terms: PerpTerms, escrows: PerpBalances, step: Priced, held: (u256, u8, bool), min_t0: u32, signed_roots: [PerpRoot; 5], worth: PerpWorth) {
+    let (held_digest, hop, bond, challenger): PerpContest = contest;
+    let (t_floor, votes, receipt, way): Priced = step;
+    let (digest, below, closed, result, penalty, lots): PerpWorth = worth;
+    assert!(jet::eq_256(digest, held_digest));
+    match way {
+        Left(auth: Auth) => {
+            assert!(jet::eq_1(below, 1));
+            liquidate(v, contest, liq_contest_cmr, terms, escrows, held, signed_roots, min_t0);
+        },
+        Right(taken: PerpTaken) => {
+            assert!(jet::eq_1(closed, 0));
+            let penalty: u128 = match <u1>::into(below) {
+                true => penalty,
+                false => 0,
+            };
+            settle(v, contest, head, terms, receipt, (result, penalty, lots), taken, escrows, 1);
+        },
+    }
+}
+
+/* --- With no oracle --- */
+
+/* An auxiliary asset as the state last priced it. */
+fn last_lot(terms: Option<PerpAuxTerms>, held: Option<PerpAux>) -> PerpLot {
+    match held {
+        Some(aux: PerpAux) => {
+            let (price, balance): PerpAux = aux;
+            let (asset, market, decimals, weights, same_balance): PerpAuxTerms = unwrap(terms);
+            (balance, perp_unit(decimals), price)
+        },
+        None => perp_no_lot(),
+    }
+}
+
+/* ORACLE_HALT_RECOVER. The anchor is input 1, and the clock's atom is any other:
+ * both are burned. No Bitcoin is seized. */
+fn recover(v: PerpVault, contest: PerpContest, head: PerpHead, start: Ctx8, terms: PerpTerms, escrows: PerpBalances, step: Recovery) {
+    let (held_digest, hop, bond, challenger): PerpContest = contest;
+    let (times, buckets, realized, aux, pledged, count): PerpHead = head;
+    let (held1, held2): (Option<PerpAux>, Option<PerpAux>) = aux;
+    let (watch, payouts, scale, specs, catalog, signers, static_hash): PerpTerms = terms;
+    let (first, second): (Option<PerpAuxTerms>, Option<PerpAuxTerms>) = specs;
+    let (positions, receipt, taken): Recovery = step;
+    rel_lock_blocks(7200);
+    assert!(jet::eq_256(perp_state_digest(start, count, positions), held_digest));
+    beside_anchor(v, 1);
+    let (receipt_script, receipts): (u256, u8) = perp_own_receipt(v, static_hash, receipt);
+    perp_scan_inputs(v, escrows, receipt_script, receipts);
+    let (result, same): PerpBook = perp_cash(0, 0, realized);
+    settle(v, contest, head, terms, receipt, (result, 0, (last_lot(first, held1), last_lot(second, held2), perp_no_lot())), taken, escrows, 0);
+}
+
+fn main() {
+    let vault: u256 = witness::VAULT_ID;
+    let epoch: u64 = att_le64(witness::FUNDING_EPOCH_LE);
+    let set: u256 = witness::CMR_SET_HASH;
+    let settle: u256 = witness::SETTLE_ASSET;
+    let total: u64 = att_le64(witness::SETTLE_TOTAL_LE);
+    let present: u8 = witness::PLEDGE_PRESENT;
+    let pledge_token: u256 = witness::PLEDGE_TOKEN_ASSET;
+    let floor: u64 = att_le64(witness::COMMITTED_FEE_FLOOR_LE);
+    let bond: u64 = att_le64(witness::CHALLENGER_BOND_LE);
+    let v: PerpVault = (
+        (vault, epoch, witness::EPOCH_DATA_HASH),
+        (witness::TRADER_KEY, witness::CLEARING_KEY, witness::OPERATOR_KEY),
+        set,
+        (att_le32(witness::EXPIRY_HEIGHT_LE), att_le16(witness::EXIT_DELTA_LE)),
+        (settle, total, att_le64(witness::EXIT_FEE_LE)),
+        witness::VAULT_TOKEN_ASSET,
+        (present, pledge_token),
+        floor,
+    );
+    let contest: PerpContest = (witness::STATE_DIGEST, att_le32(witness::HOP_LE), bond, witness::CHALLENGER_SPK_HASH);
+
+    // The parameters and the state are the data leaf's, and this is the second of
+    // the three programs the set's hash is over.
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(perp_contest_data(v, contest)), unwrap(jet::tappath(0))));
+    let (vault_cmr, liq_contest_cmr): (u256, u256) = witness::PRINCIPAL_CMRS;
+    let ctx: Ctx8 = perp_add_pair(jet::sha_256_ctx_8_init(), vault_cmr, jet::script_cmr());
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, liq_contest_cmr)), set));
+
+    // The coin is input 0, clean, and is the vault's settlement asset and the
+    // challenger's bond, explicitly.
+    assert!(jet::eq_32(jet::current_index(), 0));
+    let (held, value, script): (u256, u64, u256) = perp_read_input(0);
+    assert!(jet::eq_256(held, settle));
+    assert!(jet::eq_64(value, perp_plus(total, bond)));
+
+    // The state splits the vault's coins, leaves the stakers at least the floor, and
+    // has a pledge exactly when the vault does.
+    let head: PerpHead = witness::STATE;
+    let (times, buckets, realized, aux, pledged, count): PerpHead = head;
+    let (trader, reserve, fees, release_bond): (u64, u64, u64, u64) = buckets;
+    assert!(jet::eq_64(perp_plus(perp_plus(trader, reserve), perp_plus(fees, release_bond)), total));
+    assert!(jet::le_64(floor, fees));
+    match pledged {
+        Some(p: PerpPledge) => {
+            let (asset, registration, sats, coin, users, spk, h_rel, heights, least, q_vault): PerpPledge = p;
+            assert!(jet::eq_8(present, 1));
+            assert!(jet::eq_256(asset, pledge_token));
+        },
+        None => {
+            assert!(jet::eq_8(present, 0));
+            assert!(jet::eq_256(pledge_token, 0));
+        },
+    };
+    let start: Ctx8 = perp_state_head(vault, epoch, head);
+
+    match witness::PATH {
+        Left(together: Cooperative) => {
+            let (positions, state_sigs, sigs, way): Cooperative = together;
+            cosigned(v, perp_state_digest(start, count, positions), state_sigs);
+            cosigned(v, jet::sig_all_hash(), sigs);
+            beside_anchor(v, 1);
+            cooperate(v, contest, vault_cmr, fees, way);
+        },
+        Right(alone: Alone) => {
+            let (terms, step): Alone = alone;
+            let escrows: PerpBalances = perp_check_terms(v, terms, head);
+            match step {
+                Left(higher: Challenge) => {
+                    beside_anchor(v, 1);
+                    challenge(v, contest, head, start, terms, higher);
+                },
+                Right(end: Either<Priced, Recovery>) => match end {
+                    Left(oracle: Priced) => {
+                        let (watch, payouts, scale, specs, catalog, signers, static_hash): PerpTerms = terms;
+                        let (settle_scale, liq_bond, fee_bps): (u8, u64, u16) = scale;
+                        let (held, needed, min_t0, signed_roots): ((u256, u8, bool), bool, u32, [PerpRoot; 5]) = before_prices(v, contest, head, terms, escrows, oracle);
+                        let (receipt_script, receipts, credit): (u256, u8, bool) = held;
+                        let roots: PerpRoots = (catalog, perp_root_hashes(signed_roots));
+                        // The openings are long. Each goes where it is read and no further.
+                        let worth: PerpWorth = perp_worth(
+                            perp_value_collateral(perp_cash_book(trader, settle_scale), specs, pledged, roots, (needed, credit), witness::COLLATERAL),
+                            perp_settle_positions(witness::BOOK, ((start, 0, 0), perp_realized(realized), roots)),
+                            count,
+                        );
+                        at_prices(v, contest, liq_contest_cmr, head, terms, escrows, oracle, held, min_t0, signed_roots, worth);
+                    },
+                    Right(halted: Recovery) => recover(v, contest, head, start, terms, escrows, halted),
+                },
+            };
+        },
+    };
+}

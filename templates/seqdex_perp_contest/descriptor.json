@@ -1,0 +1,352 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/perp-contest",
+    "params": [
+      {
+        "label": "The vault: SHA256 of \"SeqDEX/perp-vault\", the genesis hash and the outpoint that funded it first",
+        "name": "VAULT_ID",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Trader's key, X_T",
+        "name": "TRADER_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Clearing maker's key, X_L",
+        "name": "CLEARING_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "SHA256 of the roots of seqdex/perp-vault, this program and seqdex/perp-liq-contest, in that order",
+        "name": "CMR_SET_HASH",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "The settlement asset the coin holds, a challenger's bond included",
+        "name": "SETTLE_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The vault's token, of which two atoms exist and no reissuance token",
+        "name": "VAULT_TOKEN_ASSET",
+        "role": "asset",
+        "type": "u256"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "This coin is input 0, and output 0 of its transaction. Input 1 is the vault's seqdex/principal-anchor, output 1 of the same transaction, with one atom. Both sign, BIP340, the whole transaction (sig_all_hash), and open any state both signed for this epoch, whose fees F are no less than the floor. The vault ends: output 1 burns both atoms to OP_RETURN and F goes to the staker drip. Or it goes on: output 0 is seqdex/perp-vault at the next epoch for the same vault, parties, roots, asset and token, output 1 its anchor with both atoms, and F is the next floor below 1,441 atoms, or goes to the drip in full and the floor is 0. With a pledge, input 3 is its ACTIVE receipt and output 2 that receipt: released, or ACTIVE at the next epoch when the vault goes on with it. Next come the drip, if it is due, and a challenger's bond, paid back in full.",
+        "leaf": "contest",
+        "name": "cooperative_close_or_roll",
+        "who": "the holders of TRADER_KEY and CLEARING_KEY together"
+      },
+      {
+        "effect": "This coin is input 0, and output 0 of its transaction. Input 1 is the anchor with one atom and input 2 the vault's seqdex/contest-clock. The state has a higher sequence than the contest's, both parties signed it for this epoch, and it keeps the vault's terms. Output 0 is this program with that state at the next hop, holding the vault's coins and the bond of that hop: none at hop 1, $10 at hop 2, twice as much each hop up to $163,840 from hop 16 on. Output 1 is the anchor and output 3 the clock, one atom each, the clock's floor no earlier than the state's time. A bond the contest held goes to the staker drip at output 2. No escrow of this epoch and no pledge token is an input.",
+        "leaf": "contest",
+        "name": "challenge_higher_state",
+        "who": "anyone, with a higher state both parties signed"
+      },
+      {
+        "effect": "This coin is input 0, and output 0 of its transaction. Input 6 is the anchor and input 7 the contest clock. The signer signs, BIP340, the whole transaction. The contest's state is below maintenance margin at the median mark and at the median 60-second average of five of the seven signers' roots. Those are no earlier than the clock's floor, the state's time and the lock time, a median time that has passed, and within 120 seconds of each other, and name the beacons of inputs 1 to 5, made again at outputs 2, 4, 6, 8 and 10. Output 0 is the coin and the liquidation bond in seqdex/perp-liq-contest with the same state, hop and challenger and the roots, output 1 the anchor, output 3 seqdex/liq-init-clock, and outputs 5 and 7 the escrows. A pledge's ACTIVE receipt is an input and output 9.",
+        "leaf": "contest",
+        "name": "liquidate_during_contest",
+        "who": "the clearing maker, or two of its three watchtowers"
+      },
+      {
+        "effect": "This coin is input 0, output 0 of its transaction, and has waited 120 blocks at hop 0, 60 at hop 1 or 30 at a later one by its own sequence. Input 6 is the anchor and input 7 the contest clock. Five of the seven signers' roots, no earlier than the clock's floor and the state's time and within 120 seconds of each other, name the beacons of inputs 1 to 5, made again at outputs 2, 4, 6, 8 and 10. Three of the five say that each market of a position is open, or three that it is halted. The state is settled at the median marks: its gain from the clearing maker's reserve, or its loss from the trader's balance, the auxiliary assets and the pledged bitcoin in turn, and after it a penalty when the state is below maintenance margin. Output 0 burns both atoms. The pledge's receipt, released or certified, each asset's shares, the release bond and a challenger's bond follow at the outputs the beacons leave free, in that order.",
+        "leaf": "contest",
+        "name": "finalize_exit",
+        "who": "anyone"
+      },
+      {
+        "effect": "This coin is input 0, output 0 of its transaction, and has waited 7,200 blocks by its own sequence. Input 1 is the anchor. The state is settled by its realized PnL alone, at no penalty, the auxiliary assets at the prices in the state. Output 0 burns both atoms, and the same payments follow at the next outputs. A pledge is released, and its release bond goes to seqdex/solvent-release-escrow.",
+        "leaf": "contest",
+        "name": "oracle_halt_recover",
+        "who": "anyone"
+      }
+    ],
+    "slots": [
+      {
+        "label": "The funding epoch, its 8 bytes little-endian: epoch 1 is 0100000000000000",
+        "name": "FUNDING_EPOCH_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "SHA256 of the epoch's 887 bytes of terms: watchtowers, payout scripts, scale, bond, auxiliary assets, catalog root, signers and pledge",
+        "name": "EPOCH_DATA_HASH",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "The Arca operator's x-only key, which no path here checks a signature by",
+        "name": "OPERATOR_KEY",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "The VTXO's expiry height in Arca, its 4 bytes little-endian",
+        "name": "EXPIRY_HEIGHT_LE",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "The VTXO's exit delay in Arca, its 2 bytes little-endian",
+        "name": "EXIT_DELTA_LE",
+        "role": "number",
+        "type": "u16"
+      },
+      {
+        "label": "The atoms of SETTLE_ASSET the coin holds beside a challenger's bond, 8 bytes little-endian",
+        "name": "SETTLE_TOTAL_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "The fee of the Arca transaction that lands the vault, 8 bytes little-endian",
+        "name": "EXIT_FEE_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "1 while a Bitcoin pledge is registered",
+        "name": "PLEDGE_PRESENT",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "The registered pledge's token; zero without one",
+        "name": "PLEDGE_TOKEN_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The least staker fees a state of this epoch may hold, 8 bytes little-endian",
+        "name": "COMMITTED_FEE_FLOOR_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "The digest of the state the contest is settled by, as both parties signed it",
+        "name": "STATE_DIGEST",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "How many higher states have replaced the first, its 4 bytes little-endian",
+        "name": "HOP_LE",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "The atoms of SETTLE_ASSET the last challenger put up, 8 bytes little-endian",
+        "name": "CHALLENGER_BOND_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "SHA256 of the script the challenger's bond goes back to; zero without one",
+        "name": "CHALLENGER_SPK_HASH",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "summary": "The settlement coins of a SeqDEX perpetuals vault between a trader and a clearing maker once one of them has taken it to exit, with the state both signed that it is settled by. While it waits anyone may replace that state with a higher one both signed, and the clearing maker may take it to a liquidation contest. After the wait anyone settles it at five oracle signers' prices, or after 7,200 blocks without them. Together the parties end it or go on with the vault at any time. No spend carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "contest",
+          "simplicity": {
+            "cmr": "e22751359fcdb3a99adaead987b195073f3664d94efb10c4461eb44246d7d83f",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 176300,
+            "source": "seqdex_perp_contest.simf",
+            "source_sha256": "c95d783ccbe1d04712156cb0656189e33bf896982c004da1e7556f1f3dbf9eec",
+            "witness": [
+              {
+                "name": "VAULT_ID",
+                "source": "param:VAULT_ID",
+                "type": "u256"
+              },
+              {
+                "name": "FUNDING_EPOCH_LE",
+                "source": "slot:FUNDING_EPOCH_LE",
+                "type": "u64"
+              },
+              {
+                "name": "EPOCH_DATA_HASH",
+                "source": "slot:EPOCH_DATA_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "TRADER_KEY",
+                "source": "param:TRADER_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "CLEARING_KEY",
+                "source": "param:CLEARING_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "OPERATOR_KEY",
+                "source": "slot:OPERATOR_KEY",
+                "type": "u256"
+              },
+              {
+                "name": "CMR_SET_HASH",
+                "source": "param:CMR_SET_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "EXPIRY_HEIGHT_LE",
+                "source": "slot:EXPIRY_HEIGHT_LE",
+                "type": "u32"
+              },
+              {
+                "name": "EXIT_DELTA_LE",
+                "source": "slot:EXIT_DELTA_LE",
+                "type": "u16"
+              },
+              {
+                "name": "SETTLE_ASSET",
+                "source": "param:SETTLE_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "SETTLE_TOTAL_LE",
+                "source": "slot:SETTLE_TOTAL_LE",
+                "type": "u64"
+              },
+              {
+                "name": "EXIT_FEE_LE",
+                "source": "slot:EXIT_FEE_LE",
+                "type": "u64"
+              },
+              {
+                "name": "VAULT_TOKEN_ASSET",
+                "source": "param:VAULT_TOKEN_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "PLEDGE_PRESENT",
+                "source": "slot:PLEDGE_PRESENT",
+                "type": "u8"
+              },
+              {
+                "name": "PLEDGE_TOKEN_ASSET",
+                "source": "slot:PLEDGE_TOKEN_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "COMMITTED_FEE_FLOOR_LE",
+                "source": "slot:COMMITTED_FEE_FLOOR_LE",
+                "type": "u64"
+              },
+              {
+                "name": "STATE_DIGEST",
+                "source": "slot:STATE_DIGEST",
+                "type": "u256"
+              },
+              {
+                "name": "HOP_LE",
+                "source": "slot:HOP_LE",
+                "type": "u32"
+              },
+              {
+                "name": "CHALLENGER_BOND_LE",
+                "source": "slot:CHALLENGER_BOND_LE",
+                "type": "u64"
+              },
+              {
+                "name": "CHALLENGER_SPK_HASH",
+                "source": "slot:CHALLENGER_SPK_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "PRINCIPAL_CMRS",
+                "source": "spender",
+                "type": "(u256, u256)"
+              },
+              {
+                "name": "STATE",
+                "source": "spender",
+                "type": "((u64, u32, u32), (u64, u64, u64, u64), u128, (Option<(u64, u64)>, Option<(u64, u64)>), Option<(u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256)>, u8)"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<((Option<(u16, u64, u64, u128)>, List<(u16, u64, u64, u128), 16>), (Signature, Signature), (Signature, Signature), Either<Option<(u256, u8, u8)>, ((u256, u256, u32, u16, u64, u64), Option<((u256, u8, u8), bool)>)>), ((((Pubkey, Pubkey, Pubkey), (Pubkey, Pubkey, Pubkey)), (u256, u256), (u8, u64, u16), (Option<(u256, u16, u8, (u16, u16), u64)>, Option<(u256, u16, u8, (u16, u16), u64)>), u256, [(Pubkey, u256); 7], u256), Either<((Option<(u16, u64, u64, u128)>, List<(u16, u64, u64, u128), 16>), (Signature, Signature), (((u64, u32, u32), (u64, u64, u64, u64), u128, (Option<(u64, u64)>, Option<(u64, u64)>), Option<(u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256)>, u8), (Option<(u16, u64, u64, u128)>, List<(u16, u64, u64, u128), 16>)), u256, u32), Either<(u32, [Option<(u32, u256, u64, u256, Signature)>; 7], Option<(u256, u8, u8)>, Either<Either<Signature, (Option<Signature>, Option<Signature>, Option<Signature>)>, ((u64, u64), (u64, u64), (u64, u64), u64)>), ((Option<(u16, u64, u64, u128)>, List<(u16, u64, u64, u128), 16>), Option<(u256, u8, u8)>, ((u64, u64), (u64, u64), (u64, u64), u64))>>)>"
+              },
+              {
+                "name": "COLLATERAL",
+                "source": "spender",
+                "type": "(Option<(((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]), [(u64, u64, u128, u8, [u256; 8]); 5])>, Option<(((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]), [(u64, u64, u128, u8, [u256; 8]); 5])>, Option<(((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]), [(u64, u64, u128, u8, [u256; 8]); 5])>)"
+              },
+              {
+                "name": "BOOK",
+                "source": "spender",
+                "type": "(Option<((u16, u64, u64, u128), (((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]), [(u64, u64, u128, u8, [u256; 8]); 5]))>, List<((u16, u64, u64, u128), (((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]), [(u64, u64, u128, u8, [u256; 8]); 5])), 16>)"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "VAULT_ID",
+            "FUNDING_EPOCH_LE",
+            "EPOCH_DATA_HASH",
+            "TRADER_KEY",
+            "CLEARING_KEY",
+            "OPERATOR_KEY",
+            "CMR_SET_HASH",
+            "EXPIRY_HEIGHT_LE",
+            "EXIT_DELTA_LE",
+            "SETTLE_ASSET",
+            "SETTLE_TOTAL_LE",
+            "EXIT_FEE_LE",
+            "VAULT_TOKEN_ASSET",
+            "PLEDGE_PRESENT",
+            "PLEDGE_TOKEN_ASSET",
+            "COMMITTED_FEE_FLOOR_LE",
+            "STATE_DIGEST",
+            "HOP_LE",
+            "CHALLENGER_BOND_LE",
+            "CHALLENGER_SPK_HASH"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "0f672259a0af001ed57d050a63113cf40356689bcb299f137e11bacfcdc6dd5e",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}
