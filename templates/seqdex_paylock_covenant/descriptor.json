@@ -1,0 +1,340 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/paylock-covenant",
+    "params": [
+      {
+        "label": "The asset the order sells",
+        "name": "ASSET_A",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The price: this many satoshis ...",
+        "name": "PRICE_SAT_NUM",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "... for this many atoms of ASSET_A",
+        "name": "PRICE_SAT_DEN",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "The least a reservation takes, and the least it leaves (at least 2)",
+        "name": "MIN_LOT",
+        "role": "amount",
+        "type": "u64"
+      },
+      {
+        "label": "The asset of the buyer's bond",
+        "name": "BOND_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The least bond (at least 1)",
+        "name": "B_MIN_RES",
+        "role": "amount",
+        "type": "u64"
+      },
+      {
+        "label": "SHA256 of the maker's payout script, which takes forfeited bonds and leftover credit",
+        "name": "MAKER_SPK_HASH",
+        "role": "script_hash",
+        "type": "u256"
+      },
+      {
+        "label": "The first byte of the maker's 33-byte Bitcoin key: 2 or 3",
+        "name": "P_SELLER_PARITY",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "The other 32 bytes of that key, equal to MAKER_KEY",
+        "name": "P_SELLER_X",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "The maker's key, which withdraws",
+        "name": "MAKER_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "How the staker fee is paid: 0 is PREPAID_CREDIT, 1 is SEQ_DRIP",
+        "name": "FEE_MODE",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "The commission in basis points (0 to 9999, default 5)",
+        "name": "B_MIN",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "SHA256 of the fee drip's script, paid under SEQ_DRIP",
+        "name": "FEE_SCRIPT_HASH",
+        "role": "script_hash",
+        "type": "u256"
+      },
+      {
+        "label": "BtcFeeCredit, burned under PREPAID_CREDIT",
+        "name": "CREDIT_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The Bitcoin height the chain's genesis block is anchored at",
+        "name": "BTC_GENESIS_HEIGHT",
+        "role": "height",
+        "type": "u32"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "PATH is Left(()). At input 0, moves FILL of ASSET_A into a payment lock at output 0 that the buyer claims once Bitcoin shows U_BTC spent to the maker for P_SAT, exactly ceil(FILL x PRICE_SAT_NUM / PRICE_SAT_DEN), with the buyer's bond of at least B_MIN_RES in escrow beside it. Otherwise anyone returns the lock to rest and the bond goes to MAKER_SPK_HASH. Under PREPAID_CREDIT the credit vault is input 1 and P_SAT of its credit goes into escrow too; under SEQ_DRIP the lock also holds the fee. A 0xc4 coin proves that U_BTC exists and holds P_SAT. What is not reserved rests again, or is all reserved.",
+        "leaf": "order",
+        "name": "reserve",
+        "who": "anyone, with the signature of the Bitcoin coin's key"
+      },
+      {
+        "effect": "PATH is Right(()). Sends the coin anywhere, at any input, with or without its credit vault.",
+        "leaf": "order",
+        "name": "withdraw",
+        "who": "the maker's key"
+      }
+    ],
+    "slots": [
+      {
+        "label": "What makes this order and its credit vault a pair; zero under SEQ_DRIP",
+        "name": "PAIR_SALT",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "What the coin holds of ASSET_A, to the atom",
+        "name": "EXPECTED_N_TOTAL",
+        "role": "amount",
+        "type": "u64"
+      },
+      {
+        "label": "SHA256 of the credit vault's script; zero under SEQ_DRIP",
+        "name": "CREDIT_COV_HASH",
+        "role": "script_hash",
+        "type": "u256"
+      }
+    ],
+    "summary": "Passive Bitcoin order: a maker's coin that any holder of a Bitcoin coin reserves, in part or in whole, at a fixed price in satoshis while the maker is offline, by putting up a bond. The reserved part goes to the buyer when Bitcoin shows the maker was paid, and back to rest, with the bond to the maker, when it shows the coin was spent otherwise or the time is up.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "order",
+          "simplicity": {
+            "cmr": "1abd6fa350968a4ec7e85396433072f167611df5af5385047457cd1a435ac70b",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 7828,
+            "source": "seqdex_paylock_covenant.simf",
+            "source_sha256": "0a00021bc37356e5e393a7338ebb97b6f1ac4c3b8b99f32c4b7a37e1538e596d",
+            "witness": [
+              {
+                "name": "ASSET_A",
+                "source": "param:ASSET_A",
+                "type": "u256"
+              },
+              {
+                "name": "PRICE_SAT_NUM",
+                "source": "param:PRICE_SAT_NUM",
+                "type": "u64"
+              },
+              {
+                "name": "PRICE_SAT_DEN",
+                "source": "param:PRICE_SAT_DEN",
+                "type": "u64"
+              },
+              {
+                "name": "MIN_LOT",
+                "source": "param:MIN_LOT",
+                "type": "u64"
+              },
+              {
+                "name": "BOND_ASSET",
+                "source": "param:BOND_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "B_MIN_RES",
+                "source": "param:B_MIN_RES",
+                "type": "u64"
+              },
+              {
+                "name": "MAKER_SPK_HASH",
+                "source": "param:MAKER_SPK_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "P_SELLER_PARITY",
+                "source": "param:P_SELLER_PARITY",
+                "type": "u8"
+              },
+              {
+                "name": "P_SELLER_X",
+                "source": "param:P_SELLER_X",
+                "type": "u256"
+              },
+              {
+                "name": "MAKER_KEY",
+                "source": "param:MAKER_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "FEE_MODE",
+                "source": "param:FEE_MODE",
+                "type": "u8"
+              },
+              {
+                "name": "B_MIN",
+                "source": "param:B_MIN",
+                "type": "u32"
+              },
+              {
+                "name": "FEE_SCRIPT_HASH",
+                "source": "param:FEE_SCRIPT_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "CREDIT_ASSET",
+                "source": "param:CREDIT_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "BTC_GENESIS_HEIGHT",
+                "source": "param:BTC_GENESIS_HEIGHT",
+                "type": "u32"
+              },
+              {
+                "name": "PAIR_SALT",
+                "source": "slot:PAIR_SALT",
+                "type": "u256"
+              },
+              {
+                "name": "EXPECTED_N_TOTAL",
+                "source": "slot:EXPECTED_N_TOTAL",
+                "type": "u64"
+              },
+              {
+                "name": "CREDIT_COV_HASH",
+                "source": "slot:CREDIT_COV_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<(), ()>"
+              },
+              {
+                "name": "FILL",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "P_SAT",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "F_RES",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "U_BTC_TXID",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "U_BTC_VOUT",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "X_BTC",
+                "source": "spender",
+                "type": "Pubkey"
+              },
+              {
+                "name": "P_BUYER",
+                "source": "spender",
+                "type": "Pubkey"
+              },
+              {
+                "name": "BUYER_BOND_SPK_HASH",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "BTC_OWNER_SIG",
+                "source": "spender",
+                "type": "Signature"
+              },
+              {
+                "name": "MAKER_SIG",
+                "source": "spender",
+                "type": "Signature"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "ASSET_A",
+            "PRICE_SAT_NUM",
+            "PRICE_SAT_DEN",
+            "MIN_LOT",
+            "BOND_ASSET",
+            "B_MIN_RES",
+            "MAKER_SPK_HASH",
+            "P_SELLER_PARITY",
+            "P_SELLER_X",
+            "MAKER_KEY",
+            "FEE_MODE",
+            "B_MIN",
+            "FEE_SCRIPT_HASH",
+            "CREDIT_ASSET",
+            "BTC_GENESIS_HEIGHT",
+            "PAIR_SALT",
+            "EXPECTED_N_TOTAL",
+            "CREDIT_COV_HASH"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "0e9881c3c9799c155142381bf4baf39779dcff3aa054ce3f26a4cf075bc63218",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

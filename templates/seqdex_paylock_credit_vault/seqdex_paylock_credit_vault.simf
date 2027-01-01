@@ -1,0 +1,147 @@
+/* The credit vault of a passive Bitcoin order, `seqdex/paylock-credit-vault`
+ * version 1: the BtcFeeCredit that one `seqdex/paylock-covenant` coin under
+ * PREPAID_CREDIT spends from, in a coin of its own beside it.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR), H_TapData(data)))
+ *
+ * and this program is its only spendable leaf. The data leaf is 128 bytes:
+ *
+ *   offset  bytes
+ *        0     32  MAKER_KEY         the x-only key that takes the coin back
+ *       32     32  MAKER_SPK_HASH    SHA256 of the maker's payout script
+ *       64     32  TERMS_STATE_HASH  SHA256(terms_base || PAIR_SALT ||
+ *                                    EXPECTED_N_TOTAL:8) of the order beside it
+ *       96     32  COVENANT_CMR      the root of the covenant's program
+ *
+ * The covenant's program holds this program's root, so this one cannot hold the
+ * covenant's: it is in the data leaf instead. TERMS_STATE_HASH leaves out the
+ * order's CREDIT_COV_HASH, which is the hash of this very script, so neither
+ * script is needed to make the other.
+ *
+ * PATH chooses:
+ *
+ *   COUPLED_RESERVE  anyone. This coin is input 1, and input 0 is the order
+ *                    that TERMS_STATE_HASH names, with this coin's script as its
+ *                    CREDIT_COV_HASH and PREPAID_CREDIT as its FEE_MODE. Both
+ *                    are explicit, with no annex and no issuance. What leaves
+ *                    and where it goes is the order's to judge: its program
+ *                    runs in the same transaction, and holds the credit to the
+ *                    atom.
+ *   WITHDRAW         MAKER_KEY signs jet::sig_all_hash(), at any input, with or
+ *                    without the order.
+ *
+ * A coin of another asset at this script, or credit the order never spends, is
+ * the maker's to withdraw.
+ */
+// include output_reader
+
+/* BIP341's point with no known discrete logarithm. */
+fn nums() -> u256 {
+    0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0
+}
+
+/* Input i is explicit, with no annex and no issuance. */
+fn plain_input(i: u32) {
+    let (asset, amount): (Asset1, Amount1) = unwrap(jet::input_amount(i));
+    match asset {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(plain: u256) => (),
+    };
+    match amount {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(plain: u64) => (),
+    };
+    assert!(is_none::<u256>(unwrap(jet::input_annex_hash(i))));
+    assert!(is_none::<bool>(unwrap(jet::issuance(i))));
+}
+
+/* `ctx`, then the order's terms_base (266 bytes), PAIR_SALT and EXPECTED_N_TOTAL. */
+fn order_state(ctx: Ctx8, sale: (u256, (u64, u64), u64), bond: (u256, u64), maker: (u256, u8, u256, Pubkey), fee: (u8, u32, u256), chain: (u256, u32), state: (u256, u64)) -> Ctx8 {
+    let (asset_a, price, min_lot): (u256, (u64, u64), u64) = sale;
+    let (num, den): (u64, u64) = price;
+    let (bond_asset, bond_min): (u256, u64) = bond;
+    let (maker_spk, seller_parity, seller_x, maker_key): (u256, u8, u256, Pubkey) = maker;
+    let (mode, bps, fee_script): (u8, u32, u256) = fee;
+    let (credit, btc_genesis): (u256, u32) = chain;
+    let (salt, total): (u256, u64) = state;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset_a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, num);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, den);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, min_lot);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, bond_asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, bond_min);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, maker_spk);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, seller_parity);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, seller_x);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, maker_key);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, mode);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, bps);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, fee_script);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, credit);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, btc_genesis);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, salt);
+    jet::sha_256_ctx_8_add_8(ctx, total)
+}
+
+fn main() {
+    let key: Pubkey = witness::MAKER_KEY;
+    let spk_hash: u256 = witness::MAKER_SPK_HASH;
+    let state_hash: u256 = witness::TERMS_STATE_HASH;
+    let covenant: u256 = witness::COVENANT_CMR;
+
+    // The four values are the data leaf's, the only leaf beside this program.
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), key);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, spk_hash);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, state_hash);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, covenant);
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), unwrap(jet::tappath(0))));
+    assert!(is_none::<u256>(jet::tappath(1)));
+    assert!(jet::eq_256(jet::internal_key(), nums()));
+    assert!(is_none::<u256>(jet::current_annex_hash()));
+    assert!(is_none::<bool>(unwrap(jet::issuance(jet::current_index()))));
+
+    match witness::PATH {
+        Left(coupled_reserve: ()) => {
+            assert!(jet::eq_32(jet::current_index(), 1));
+            let (held, credits): (u256, u64) = in_explicit_current();
+            plain_input(0);
+
+            let asset_a: u256 = witness::ASSET_A;
+            let num: u64 = witness::PRICE_SAT_NUM;
+            let den: u64 = witness::PRICE_SAT_DEN;
+            let min_lot: u64 = witness::MIN_LOT;
+            let bond_asset: u256 = witness::BOND_ASSET;
+            let bond_min: u64 = witness::B_MIN_RES;
+            let seller_parity: u8 = witness::P_SELLER_PARITY;
+            let seller_x: u256 = witness::P_SELLER_X;
+            let mode: u8 = witness::FEE_MODE;
+            let bps: u32 = witness::B_MIN;
+            let fee_script: u256 = witness::FEE_SCRIPT_HASH;
+            let credit: u256 = witness::CREDIT_ASSET;
+            let btc_genesis: u32 = witness::BTC_GENESIS_HEIGHT;
+            let salt: u256 = witness::PAIR_SALT;
+            let total: u64 = witness::EXPECTED_N_TOTAL;
+            let sale: (u256, (u64, u64), u64) = (asset_a, (num, den), min_lot);
+            let maker: (u256, u8, u256, Pubkey) = (spk_hash, seller_parity, seller_x, key);
+            let fee: (u8, u32, u256) = (mode, bps, fee_script);
+
+            // PREPAID_CREDIT, the one mode with a vault.
+            assert!(jet::eq_8(mode, 0));
+
+            // The order is the one this coin was made for ...
+            let state: Ctx8 = order_state(jet::sha_256_ctx_8_init(), sale, (bond_asset, bond_min), maker, fee, (credit, btc_genesis), (salt, total));
+            assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(state), state_hash));
+
+            // ... and is input 0, naming this coin's script as its credit's.
+            let terms: Ctx8 = order_state(jet::tapdata_init(), sale, (bond_asset, bond_min), maker, fee, (credit, btc_genesis), (salt, total));
+            let data: u256 = jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(terms, jet::current_script_hash()));
+            let root: u256 = jet::build_tapbranch(jet::build_tapleaf_simplicity(covenant), data);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_init(), 0x5120);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, jet::build_taptweak(nums(), root));
+            assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), unwrap(jet::input_script_hash(0))));
+        },
+        Right(withdraw: ()) => jet::bip_0340_verify((key, jet::sig_all_hash()), witness::MAKER_SIG),
+    };
+}

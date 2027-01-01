@@ -1,0 +1,808 @@
+/* A passive Bitcoin order, `seqdex/paylock-covenant` version 1: a maker's coin
+ * of ASSET_A that rests while the maker is offline, and that any holder of a
+ * Bitcoin coin reserves, in part or in whole, into a payment lock. The lock pays
+ * the buyer once Bitcoin shows that coin spent to the maker at the price, and
+ * otherwise goes back to rest with the buyer's bond to the maker. Nobody signs
+ * for the maker on any of it.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR), H_TapData(data)))
+ *
+ * and this program is its only spendable leaf. The data leaf is 338 bytes,
+ * integers big-endian at their width and nothing between the fields:
+ *
+ *   offset  bytes  terms_base, fixed for the order's life
+ *        0     32  ASSET_A             what the order sells, internal byte order
+ *       32      8  PRICE_SAT_NUM       the price: PRICE_SAT_NUM satoshis ...
+ *       40      8  PRICE_SAT_DEN       ... for PRICE_SAT_DEN atoms of ASSET_A
+ *       48      8  MIN_LOT             the least a reservation takes or leaves
+ *       56     32  BOND_ASSET          what the buyer's bond is in
+ *       88      8  B_MIN_RES           the least bond, at least 1
+ *       96     32  MAKER_SPK_HASH      SHA256 of the maker's payout script
+ *      128      1  P_SELLER_PARITY     0x02 or 0x03, and with
+ *      129     32  P_SELLER_X          MAKER_KEY, the maker's Bitcoin point
+ *      161     32  MAKER_KEY           the x-only key that withdraws
+ *      193      1  FEE_MODE            0 PREPAID_CREDIT, 1 SEQ_DRIP
+ *      194      4  B_MIN               the commission in basis points, under 10,000
+ *      198     32  FEE_SCRIPT_HASH     SHA256 of the fee drip's script
+ *      230     32  CREDIT_ASSET        BtcFeeCredit, internal byte order
+ *      262      4  BTC_GENESIS_HEIGHT  the chain's first Bitcoin anchor height
+ *                  state, rewritten by a reservation
+ *      266     32  PAIR_SALT           zero under SEQ_DRIP
+ *      298      8  EXPECTED_N_TOTAL    what the coin holds, to the atom
+ *      306     32  CREDIT_COV_HASH     SHA256 of the credit vault's script, zero
+ *                                      under SEQ_DRIP
+ *
+ * TERMS_STATE_HASH is SHA256 of the first 306 bytes. The vault
+ * (templates/seqdex_paylock_credit_vault) commits to it and to this program's
+ * root, and CREDIT_COV_HASH to the vault, so no hash holds itself.
+ *
+ * PATH chooses.
+ *
+ * WITHDRAW: MAKER_KEY signs jet::sig_all_hash(), at any input. None of the rules
+ * below holds here, so a coin whose terms break one is still the maker's.
+ *
+ * RESERVE: anyone. This coin is input 0 and holds exactly EXPECTED_N_TOTAL of
+ * ASSET_A. There are at most 16 inputs, none with an annex or an issuance.
+ *
+ *   lock_id = SHA256("SeqDEX/paylock" || U_BTC || this coin's outpoint)
+ *   Q       = P_SELLER + tagged("SeqDEX/paylock-tweak", lock_id) * G
+ *   W       = SHA256(<Q, 33 bytes> OP_CHECKSIGVERIFY OP_1 OP_CHECKSEQUENCEVERIFY)
+ *
+ * An outpoint is spent once, so no two reservations share a W, and one Bitcoin
+ * payment opens at most one lock. P_SAT is exactly
+ * ceil(FILL * PRICE_SAT_NUM / PRICE_SAT_DEN). X_BTC, the key of U_BTC, signs
+ * jet::sig_all_hash(). R_LONG is F_RES + 300.
+ *
+ *                     PREPAID_CREDIT              SEQ_DRIP
+ *   input 0           this coin                   this coin
+ *   input 1           its credit vault, C         the verifier of U_BTC
+ *   input 2           the verifier of U_BTC
+ *   output 0          the lock: FILL              the lock: FILL + DRIP
+ *   output 1          the credit escrow: P_SAT    the bond escrow
+ *   output 2          the bond escrow             the rest, when there is one
+ *   output 3, 4       the rest, and C - P_SAT
+ *                     of credit in its vault
+ *   output 3          with no rest, C - P_SAT to
+ *                     the maker, unless it is 0
+ *
+ * Under PREPAID_CREDIT the rest is 0 or at least MIN_LOT, and its credit covers
+ * its own price. Under SEQ_DRIP, with fee(x) = floor(x * B_MIN / 10,000) and
+ * g(x) = x + fee(x), what g(FILL) leaves is at least g(MIN_LOT) and rests again,
+ * or else no greater FILL fits, and then it is at most one atom and joins DRIP.
+ *
+ * The scripts the lock, the escrows and the verifier are made of are beside the
+ * functions that hash them. All are tapscript leaves of version 0xc4 under NUMS.
+ */
+// include staker_fee
+
+/* (terms_base after H_TapData's start, terms_base alone, (MAKER_KEY, MAKER_SPK_HASH)). */
+type Order = (Ctx8, Ctx8, (Pubkey, u256));
+/* The Bitcoin coin: its txid, and its index with the low byte first. */
+type Coin = (u256, u32);
+/* (the coin, W, P_SAT): what a lock asks of Bitcoin. */
+type Payment = (Coin, u256, u64);
+/* (asset, amount). */
+type Holding = (u256, u64);
+
+/* BIP341's point with no known discrete logarithm, the internal key of every
+ * output here. */
+fn nums() -> u256 {
+    0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0
+}
+
+/* The root of templates/seqdex_paylock_credit_vault's program. */
+fn vault_cmr() -> u256 {
+    0xb675aabb85af973c4825838cf5e6f236595c4c2da3102c9c3374916a0f10a4fc
+}
+
+/* a + b; refuses a sum that does not fit. */
+fn plus(a: u64, b: u64) -> u64 {
+    let (carry, sum): (bool, u64) = jet::add_64(a, b);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    sum
+}
+
+/* a - b; refuses a difference below zero. */
+fn minus(a: u64, b: u64) -> u64 {
+    let (borrow, rest): (bool, u64) = jet::subtract_64(a, b);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    rest
+}
+
+/* The four bytes of x, least significant first. */
+fn le32(x: u32) -> u32 {
+    let (high, low): (u16, u16) = <u32>::into(x);
+    let (a, b): (u8, u8) = <u16>::into(high);
+    let (c, d): (u8, u8) = <u16>::into(low);
+    <(u16, u16)>::into((<(u8, u8)>::into((d, c)), <(u8, u8)>::into((b, a))))
+}
+
+/* The eight bytes of x, least significant first. */
+fn le64(x: u64) -> u64 {
+    let (high, low): (u32, u32) = <u64>::into(x);
+    <(u32, u32)>::into((le32(low), le32(high)))
+}
+
+/* The start of SHA256(tag || tag || ...). */
+fn tagged(tag: u256) -> Ctx8 {
+    jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), tag), tag)
+}
+
+/* The output key of P2TR(NUMS, root). */
+fn output_key(root: u256) -> u256 {
+    jet::build_taptweak(nums(), root)
+}
+
+/* SHA256 of the script whose output key is `key`. */
+fn script_hash(key: u256) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_init(), 0x5120);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, key))
+}
+
+// --- The order and its vault ---
+
+fn terms_base(ctx: Ctx8, sale: (u256, (u64, u64), u64), bond: (u256, u64), maker: (u256, u8, u256, Pubkey), fee: (u8, u32, u256), chain: (u256, u32)) -> Ctx8 {
+    let (asset_a, price, min_lot): (u256, (u64, u64), u64) = sale;
+    let (num, den): (u64, u64) = price;
+    let (bond_asset, bond_min): (u256, u64) = bond;
+    let (maker_spk, seller_parity, seller_x, maker_key): (u256, u8, u256, Pubkey) = maker;
+    let (mode, bps, fee_script): (u8, u32, u256) = fee;
+    let (credit, btc_genesis): (u256, u32) = chain;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset_a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, num);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, den);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, min_lot);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, bond_asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, bond_min);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, maker_spk);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, seller_parity);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, seller_x);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, maker_key);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, mode);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, bps);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, fee_script);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, credit);
+    jet::sha_256_ctx_8_add_4(ctx, btc_genesis)
+}
+
+/* `ctx`, then PAIR_SALT and EXPECTED_N_TOTAL. */
+fn with_state(ctx: Ctx8, salt: u256, total: u64) -> Ctx8 {
+    jet::sha_256_ctx_8_add_8(jet::sha_256_ctx_8_add_32(ctx, salt), total)
+}
+
+/* The hash of the order's data leaf. */
+fn data_leaf(order: Order, salt: u256, total: u64, credit_hash: u256) -> u256 {
+    let (data, state, maker): Order = order;
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(with_state(data, salt, total), credit_hash))
+}
+
+/* The output key of the order at rest with `total` atoms. */
+fn order_key(order: Order, salt: u256, total: u64, credit_hash: u256) -> u256 {
+    output_key(jet::build_tapbranch(jet::tapleaf_hash(), data_leaf(order, salt, total, credit_hash)))
+}
+
+/* The output key of that order's credit vault. */
+fn vault_key(order: Order, salt: u256, total: u64) -> u256 {
+    let (data, state, maker): Order = order;
+    let (key, spk_hash): (Pubkey, u256) = maker;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), key);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, spk_hash);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, jet::sha_256_ctx_8_finalize(with_state(state, salt, total)));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, jet::script_cmr());
+    output_key(jet::build_tapbranch(jet::build_tapleaf_simplicity(vault_cmr()), jet::sha_256_ctx_8_finalize(ctx)))
+}
+
+// --- The tapscripts, one fragment at a time ---
+
+/* A TapLeaf hash, up to the script. */
+fn leaf() -> Ctx8 {
+    tagged(0x69ffb55ab8c81c21f58b2adcb0835a08608af59d042f033764339cd8e6ba33e7)
+}
+
+/* Output `at` has no nonce; its script is next on the stack. 6 bytes.
+ *
+ *   <at> OP_INSPECTOUTPUTNONCE OP_0 OP_EQUALVERIFY
+ *   <at> OP_INSPECTOUTPUTSCRIPTPUBKEY
+ */
+fn script_of(ctx: Ctx8, at: u8) -> Ctx8 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, at);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xd000);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x88);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, at);
+    jet::sha_256_ctx_8_add_1(ctx, 0xd1)
+}
+
+/* Output `at` holds `held`, explicitly and with no nonce; its script is next on
+ * the stack. 58 bytes. `at` is the opcode of the index.
+ *
+ *   <at> OP_INSPECTOUTPUTASSET OP_1 OP_EQUALVERIFY <asset> OP_EQUALVERIFY
+ *   <at> OP_INSPECTOUTPUTVALUE OP_1 OP_EQUALVERIFY <amount:8LE> OP_EQUALVERIFY
+ *   <at> OP_INSPECTOUTPUTNONCE OP_0 OP_EQUALVERIFY
+ *   <at> OP_INSPECTOUTPUTSCRIPTPUBKEY
+ */
+fn holds(ctx: Ctx8, at: u8, held: Holding) -> Ctx8 {
+    let (asset, amount): Holding = held;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, at);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xce518820);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x88);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, at);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xcf518808);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, le64(amount));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x88);
+    script_of(ctx, at)
+}
+
+/* ... and that script is P2TR of `key`. 36 bytes.
+ *
+ *   OP_1 OP_EQUALVERIFY <key> OP_EQUALVERIFY
+ */
+fn to_key(ctx: Ctx8, key: u256) -> Ctx8 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x5188);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, key);
+    jet::sha_256_ctx_8_add_1(ctx, 0x88)
+}
+
+/* ... and that script's SHA256 is `hash`, whatever its type. 58 bytes. The
+ * opcode gives the SHA256 and -1 for a script that is no witness program, and
+ * for one that is, its program and version, from which the script is put back
+ * together: <version opcode> || <length> || <program>.
+ *
+ *   OP_DUP OP_1NEGATE OP_EQUAL OP_IF OP_DROP OP_ELSE
+ *     OP_DUP OP_0NOTEQUAL OP_IF <50> OP_ADD OP_ELSE OP_DROP <00> OP_ENDIF
+ *     OP_SWAP OP_SIZE OP_SWAP OP_CAT OP_CAT OP_SHA256
+ *   OP_ENDIF <hash> OP_EQUALVERIFY
+ */
+fn to_hash(ctx: Ctx8, hash: u256) -> Ctx8 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, 0x764f8763756776926301509367750100);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x687c827c7e7ea868);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, hash);
+    jet::sha_256_ctx_8_add_1(ctx, 0x88)
+}
+
+/* This input is input 0 and has no issuance. 7 bytes.
+ *
+ *   OP_PUSHCURRENTINPUTINDEX OP_0 OP_EQUALVERIFY
+ *   OP_0 OP_INSPECTINPUTISSUANCE OP_0 OP_EQUALVERIFY
+ */
+fn first_input(ctx: Ctx8) -> Ctx8 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xcd008800);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xcc00);
+    jet::sha_256_ctx_8_add_1(ctx, 0x88)
+}
+
+/* `first_input`, and the proven Bitcoin transaction spends U_BTC at the input
+ * the witness names. 50 bytes.
+ *
+ *   OP_INSPECTBTCPAYMENT OP_2DROP
+ *   OP_1 OP_INSPECTBTCTX OP_CAT <U_BTC> OP_EQUALVERIFY
+ */
+fn coin_spent(ctx: Ctx8, coin: Coin) -> Ctx8 {
+    let (txid, index): Coin = coin;
+    let ctx: Ctx8 = first_input(ctx);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xe56d51e6);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x7e24);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, txid);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, index);
+    jet::sha_256_ctx_8_add_1(ctx, 0x88)
+}
+
+/* `coin_spent`, and its output 0 pays W at least P_SAT. 100 bytes.
+ *
+ *   OP_0 OP_0 OP_INSPECTBTCTX OP_0 OP_EQUALVERIFY <W> OP_EQUALVERIFY
+ *   <P_SAT:8LE> OP_GREATERTHANOREQUAL64 OP_VERIFY
+ */
+fn paid(ctx: Ctx8, payment: Payment) -> Ctx8 {
+    let (coin, w, price): Payment = payment;
+    let ctx: Ctx8 = coin_spent(ctx, coin);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x0000e600);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x8820);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, w);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x8808);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, le64(price));
+    jet::sha_256_ctx_8_add_2(ctx, 0xdf69)
+}
+
+/* `coin_spent`, and its output 0 does not pay W at least P_SAT: the negation of
+ * `paid`, on the same transaction. 105 bytes.
+ *
+ *   OP_0 OP_0 OP_INSPECTBTCTX OP_0 OP_EQUAL OP_SWAP <W> OP_EQUAL OP_BOOLAND
+ *   OP_SWAP <P_SAT:8LE> OP_GREATERTHANOREQUAL64 OP_BOOLAND OP_NOT OP_VERIFY
+ */
+fn not_paid(ctx: Ctx8, payment: Payment) -> Ctx8 {
+    let (coin, w, price): Payment = payment;
+    let ctx: Ctx8 = coin_spent(ctx, coin);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x0000e600);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x877c);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, w);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x879a7c08);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, le64(price));
+    jet::sha_256_ctx_8_add_4(ctx, 0xdf9a9169)
+}
+
+/* `first_input`, and Bitcoin's height R_LONG is buried. 16 bytes.
+ *
+ *   <R_LONG:4LE> OP_LE32TOLE64 OP_LE64TOSCRIPTNUM OP_CHECKANCHORHEIGHTVERIFY OP_DROP
+ */
+fn expired(ctx: Ctx8, r_long: u32) -> Ctx8 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(first_input(ctx), 0x04);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, le32(r_long));
+    jet::sha_256_ctx_8_add_4(ctx, 0xe2e1e775)
+}
+
+/* Inputs 0 and 1 are outputs 0 and 1 of one transaction. 19 bytes.
+ *
+ *   OP_0 OP_INSPECTINPUTOUTPOINT OP_DROP <00000000> OP_EQUALVERIFY
+ *   OP_1 OP_INSPECTINPUTOUTPOINT OP_DROP <01000000> OP_EQUALVERIFY
+ *   OP_EQUALVERIFY
+ */
+fn two_together(ctx: Ctx8) -> Ctx8 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, 0x00c77504000000008851c77504010000);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x0088);
+    jet::sha_256_ctx_8_add_1(ctx, 0x88)
+}
+
+/* Inputs 0, 1 and 2 are outputs 0, 1 and 2 of one transaction. 30 bytes.
+ *
+ *   ... OP_2 OP_INSPECTINPUTOUTPOINT OP_DROP <02000000> OP_EQUALVERIFY
+ *   OP_OVER OP_EQUALVERIFY OP_EQUALVERIFY
+ */
+fn three_together(ctx: Ctx8) -> Ctx8 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, 0x00c77504000000008851c77504010000);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x008852c775040200);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x00008878);
+    jet::sha_256_ctx_8_add_2(ctx, 0x8888)
+}
+
+/* The buyer signs the claim. 34 bytes, and the end of the leaf.
+ *
+ *   <P_BUYER> OP_CHECKSIG
+ */
+fn signed_by(ctx: Ctx8, key: Pubkey) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, key);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, 0xac))
+}
+
+/* The lock's output key, its leaves in the tree {claim, {refund, emergency}}. */
+fn lock_key(claim: u256, refund: u256, emergency: u256) -> u256 {
+    output_key(jet::build_tapbranch(claim, jet::build_tapbranch(refund, emergency)))
+}
+
+/* What both refunds of a PREPAID_CREDIT lock do with it, 335 bytes: the order
+ * rests again with the fill, its vault with the credit, and the maker has the
+ * bond. Nobody signs: OP_1 ends the leaf. */
+fn rest_with_credit(ctx: Ctx8, fill: Holding, credit: Holding, bond: Holding, keys: (u256, u256), maker_spk: u256) -> u256 {
+    let (order, vault): (u256, u256) = keys;
+    let ctx: Ctx8 = three_together(ctx);
+    let ctx: Ctx8 = to_key(holds(ctx, 0x00, fill), order);
+    let ctx: Ctx8 = to_key(holds(ctx, 0x51, credit), vault);
+    let ctx: Ctx8 = to_hash(holds(ctx, 0x52, bond), maker_spk);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, 0x51))
+}
+
+/* The same for a SEQ_DRIP lock, which has no credit. 230 bytes. */
+fn rest_alone(ctx: Ctx8, held: Holding, bond: Holding, order: u256, maker_spk: u256) -> u256 {
+    let ctx: Ctx8 = two_together(ctx);
+    let ctx: Ctx8 = to_key(holds(ctx, 0x00, held), order);
+    let ctx: Ctx8 = to_hash(holds(ctx, 0x51, bond), maker_spk);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, 0x51))
+}
+
+/* The lock under PREPAID_CREDIT: leaves of 374, 440 and 351 bytes. The claim
+ * burns the credit at output 1 and returns the bond at output 2; the buyer's
+ * signature says where output 0 goes. */
+fn credit_lock(payment: Payment, r_long: u32, held: (Holding, Holding, Holding), buyer: (Pubkey, u256), keys: (u256, u256), maker_spk: u256) -> u256 {
+    let (fill, credit, bond): (Holding, Holding, Holding) = held;
+    let (buyer_key, buyer_spk): (Pubkey, u256) = buyer;
+
+    let ctx: Ctx8 = three_together(paid(jet::sha_256_ctx_8_add_4(leaf(), 0xc4fd7601), payment));
+    // OP_1NEGATE OP_EQUALVERIFY <SHA256(OP_RETURN)> OP_EQUALVERIFY
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(holds(ctx, 0x51, credit), 0x4f88);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, 0x189f40034be7a199f1fa9891668ee3ab6049f82d38c68be70f596eab2e1857b7);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x88);
+    let claim: u256 = signed_by(to_hash(holds(ctx, 0x52, bond), buyer_spk), buyer_key);
+
+    let ctx: Ctx8 = not_paid(jet::sha_256_ctx_8_add_4(leaf(), 0xc4fdb801), payment);
+    let refund: u256 = rest_with_credit(ctx, fill, credit, bond, keys, maker_spk);
+    let ctx: Ctx8 = expired(jet::sha_256_ctx_8_add_4(leaf(), 0xc4fd5f01), r_long);
+    lock_key(claim, refund, rest_with_credit(ctx, fill, credit, bond, keys, maker_spk))
+}
+
+/* The lock under SEQ_DRIP: leaves of 386 or 269, 335 and 246 bytes. The claim
+ * pays at least `drip` to the fee's script at output 1 and returns the bond at
+ * output 2, or, with no drip, returns the bond at output 1. */
+fn drip_lock(payment: Payment, r_long: u32, asset: u256, amounts: (u64, u64), bond: Holding, buyer: (Pubkey, u256), fee_script: u256, order: u256, maker_spk: u256) -> u256 {
+    let (total, drip): (u64, u64) = amounts;
+    let (buyer_key, buyer_spk): (Pubkey, u256) = buyer;
+    let claim: u256 = match jet::eq_64(drip, 0) {
+        true => {
+            let ctx: Ctx8 = two_together(paid(jet::sha_256_ctx_8_add_4(leaf(), 0xc4fd0d01), payment));
+            signed_by(to_hash(holds(ctx, 0x51, bond), buyer_spk), buyer_key)
+        },
+        false => {
+            let ctx: Ctx8 = two_together(paid(jet::sha_256_ctx_8_add_4(leaf(), 0xc4fd8201), payment));
+            // As `holds`, with OP_GREATERTHANOREQUAL64 OP_VERIFY for the amount.
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x51ce5188);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x8851cf51);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x8808);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, le64(drip));
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xdf69);
+            let ctx: Ctx8 = to_hash(script_of(ctx, 0x51), fee_script);
+            signed_by(to_hash(holds(ctx, 0x52, bond), buyer_spk), buyer_key)
+        },
+    };
+    let ctx: Ctx8 = not_paid(jet::sha_256_ctx_8_add_4(leaf(), 0xc4fd4f01), payment);
+    let refund: u256 = rest_alone(ctx, (asset, total), bond, order, maker_spk);
+    let ctx: Ctx8 = expired(jet::sha_256_ctx_8_add_2(leaf(), 0xc4f6), r_long);
+    lock_key(claim, refund, rest_alone(ctx, (asset, total), bond, order, maker_spk))
+}
+
+/* The bond's escrow, 127 bytes, spent only at input b beside the lock that was
+ * made with it, whose leaves say who has the bond. b is 2 under PREPAID_CREDIT
+ * and 1 under SEQ_DRIP; `at` is its opcode and `index` its four bytes.
+ *
+ *   <lock_id> OP_DROP <buyer's script hash> <MAKER_SPK_HASH> OP_2DROP
+ *   OP_PUSHCURRENTINPUTINDEX <b> OP_EQUALVERIFY
+ *   <b> OP_INSPECTINPUTISSUANCE OP_0 OP_EQUALVERIFY
+ *   OP_0 OP_INSPECTINPUTOUTPOINT OP_DROP <00000000> OP_EQUALVERIFY
+ *   <b> OP_INSPECTINPUTOUTPOINT OP_DROP <b:4LE> OP_EQUALVERIFY
+ *   OP_EQUAL
+ */
+fn bond_escrow(lock_id: u256, buyer_spk: u256, maker_spk: u256, at: u8, index: u32) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(leaf(), 0xc47f);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, lock_id);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x7520);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, buyer_spk);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, maker_spk);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x6dcd);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, at);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x88);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, at);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xcc008800);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0xc775040000000088);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, at);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xc775);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x04);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, index);
+    script_hash(output_key(jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_2(ctx, 0x8887))))
+}
+
+/* The verifier of U_BTC, 213 bytes. Its witness is X_BTC's signature, and above
+ * it the key's parity byte when U_BTC is P2WPKH.
+ *
+ *   <F_RES:4LE> OP_LE32TOLE64 OP_LE64TOSCRIPTNUM OP_CHECKANCHORHEIGHTVERIFY OP_DROP
+ *   OP_INSPECTBTCPAYMENT OP_DROP OP_DUP
+ *   <max(0, BTC_GENESIS_HEIGHT - 2016):4LE> OP_LE32TOLE64 OP_LE64TOSCRIPTNUM
+ *     OP_GREATERTHANOREQUAL OP_VERIFY
+ *   <F_RES:4LE> OP_LE32TOLE64 OP_LE64TOSCRIPTNUM OP_LESSTHANOREQUAL OP_VERIFY
+ *   OP_2 OP_INSPECTBTCTX <vout:4LE> OP_CAT <U_BTC> OP_EQUALVERIFY
+ *   <vout:4LE> OP_LE32TOLE64 OP_LE64TOSCRIPTNUM OP_0 OP_INSPECTBTCTX
+ *   OP_IF
+ *     <X_BTC> OP_EQUALVERIFY
+ *   OP_ELSE
+ *     OP_2 OP_ROLL
+ *     OP_DUP OP_2 OP_EQUAL OP_OVER OP_3 OP_EQUAL OP_BOOLOR OP_VERIFY
+ *     <X_BTC> OP_CAT OP_HASH160 OP_EQUALVERIFY
+ *   OP_ENDIF
+ *   <P_SAT:8LE> OP_GREATERTHANOREQUAL64 OP_VERIFY
+ *   <X_BTC> OP_CHECKSIG
+ *
+ * OP_IF takes the output's witness version: 1 is P2TR, 0 is P2WPKH, whose
+ * program is 20 bytes as OP_HASH160's is, and any other fails.
+ */
+fn coin_verifier(f_res: u32, coin: Coin, price: u64, key: Pubkey, btc_genesis: u32) -> u256 {
+    let (txid, index): Coin = coin;
+    let f: u32 = le32(f_res);
+    let (borrow, lowest): (bool, u32) = jet::subtract_32(jet::max_32(btc_genesis, 2016), 2016);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(leaf(), 0xc4d5);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x04);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, f);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0xe2e1e775e5757604);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, le32(lowest));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xe2e1a269);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x04);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, f);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xe2e1a169);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x52e6);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x04);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, index);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x7e24);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, txid);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, index);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x8804);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, index);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xe2e100e6);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x6320);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, key);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x8867527a76528778);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x53879b69);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, key);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x7ea98868);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x08);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, le64(price));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xdf69);
+    script_hash(output_key(signed_by(ctx, key)))
+}
+
+// --- What a reservation reads of its transaction ---
+
+/* What input i holds, explicitly, under the script whose hash is `script`. */
+fn held_by(i: u32, script: u256) -> Holding {
+    let (asset, amount): (Asset1, Amount1) = unwrap(jet::input_amount(i));
+    let id: u256 = match asset {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(plain: u256) => plain,
+    };
+    let value: u64 = match amount {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(plain: u64) => plain,
+    };
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(i)), script));
+    (id, value)
+}
+
+/* Input j, when there is one, has no annex and no issuance. */
+fn clean_input(done: (), ctx: (), j: u4) -> Either<(), ()> {
+    let i: u32 = <(u16, u16)>::into((0, <(u8, u8)>::into((0, <(u4, u4)>::into((0, j))))));
+    match jet::issuance(i) {
+        Some(issued: Option<bool>) => {
+            assert!(is_none::<bool>(issued));
+            assert!(is_none::<u256>(unwrap(jet::input_annex_hash(i))));
+            Right(())
+        },
+        None => Right(()),
+    }
+}
+
+/* Output `at` holds at least `least` of `asset` in the escrow: the buyer's
+ * bond, which is what the lock then names. */
+fn bonded(at: u32, asset: u256, least: u64, escrow: u256) -> Holding {
+    let (id, amount, script): (u256, u64, u256) = out_explicit(at);
+    assert!(jet::eq_256(id, asset));
+    assert!(jet::le_64(least, amount));
+    assert!(jet::eq_256(script, escrow));
+    out_no_nonce(at);
+    (id, amount)
+}
+
+/* amount * num <= paid * den, at 128 bits: `paid` satoshis cover `amount`. */
+fn covers(paid: u64, amount: u64, price: (u64, u64)) {
+    let (num, den): (u64, u64) = price;
+    let over: u128 = staker_fee_sub_128(jet::multiply_64(paid, den), jet::multiply_64(amount, num));
+}
+
+/* floor(x * bps / 10,000), exact for every x: with x = 10,000 q + r it is
+ * q * bps + floor(r * bps / 10,000), and q * bps < 2^64 for bps < 10,000. */
+fn fee_on(x: u64, bps: u64) -> u64 {
+    let (q, r): (u64, u64) = jet::div_mod_64(x, 10000);
+    let (high, whole): (u64, u64) = <u128>::into(jet::multiply_64(q, bps));
+    let (none, part): (u64, u64) = <u128>::into(jet::multiply_64(r, bps));
+    assert!(jet::eq_64(high, 0));
+    plus(whole, jet::divide_64(part, 10000))
+}
+
+/* SHA256(tag || lock_id), for the tags "SeqDEX/child" and "SeqDEX/rem". */
+fn child_salt(lock_id: u256) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(jet::sha_256_ctx_8_init(), 0x5365714445582f63);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x68696c64);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, lock_id))
+}
+
+fn rest_salt(lock_id: u256) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(jet::sha_256_ctx_8_init(), 0x5365714445582f72);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x656d);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, lock_id))
+}
+
+/* SHA256("SeqDEX/paylock" || U_BTC || this coin's outpoint), both outpoints as
+ * a transaction serializes them. */
+fn lock_id_of(coin: Coin) -> u256 {
+    let (txid, index): Coin = coin;
+    let (own_txid, own_index): (u256, u32) = jet::current_prev_outpoint();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(jet::sha_256_ctx_8_init(), 0x5365714445582f70);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x61796c6f);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x636b);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, txid);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, index);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, own_txid);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_4(ctx, le32(own_index)))
+}
+
+/* W, the witness script hash that pays the maker on Bitcoin for this lock:
+ * <P_SELLER + tweak * G> OP_CHECKSIGVERIFY OP_1 OP_CHECKSEQUENCEVERIFY, the
+ * tweak reduced modulo the group order. Refuses a MAKER_KEY that is no point's
+ * x, and a sum at infinity, which has no key. */
+fn seller_script(lock_id: u256, parity: u8, x: Pubkey) -> u256 {
+    let ctx: Ctx8 = tagged(0xa22a710342cb8fcfb183543a291449e1af712a45260d3b07c9378c1c5c709c76);
+    let tweak: Scalar = jet::scalar_normalize(jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, lock_id)));
+    let seller: Ge = unwrap(jet::decompress((jet::rightmost_8_1(parity), x)));
+    let (qx, qy): Ge = unwrap(jet::gej_normalize(jet::gej_ge_add(jet::generate(tweak), seller)));
+    let odd: u8 = jet::left_pad_low_1_8(<bool>::into(jet::fe_is_odd(qy)));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_init(), 0x21);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, jet::or_8(0x02, odd));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, qx);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xad51);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, 0xb2))
+}
+
+fn main() {
+    // Each value is read in a statement of its own, so that two equal values
+    // are never one shared node and the program does not depend on the terms.
+    let asset_a: u256 = witness::ASSET_A;
+    let num: u64 = witness::PRICE_SAT_NUM;
+    let den: u64 = witness::PRICE_SAT_DEN;
+    let min_lot: u64 = witness::MIN_LOT;
+    let bond_asset: u256 = witness::BOND_ASSET;
+    let bond_min: u64 = witness::B_MIN_RES;
+    let maker_spk: u256 = witness::MAKER_SPK_HASH;
+    let seller_parity: u8 = witness::P_SELLER_PARITY;
+    let seller_x: u256 = witness::P_SELLER_X;
+    let maker_key: Pubkey = witness::MAKER_KEY;
+    let mode: u8 = witness::FEE_MODE;
+    let bps: u32 = witness::B_MIN;
+    let fee_script: u256 = witness::FEE_SCRIPT_HASH;
+    let credit_asset: u256 = witness::CREDIT_ASSET;
+    let btc_genesis: u32 = witness::BTC_GENESIS_HEIGHT;
+    let salt: u256 = witness::PAIR_SALT;
+    let total: u64 = witness::EXPECTED_N_TOTAL;
+    let credit_hash: u256 = witness::CREDIT_COV_HASH;
+
+    // The terms and the state are the data leaf's, the only leaf beside this
+    // program.
+    let sale: (u256, (u64, u64), u64) = (asset_a, (num, den), min_lot);
+    let maker: (u256, u8, u256, Pubkey) = (maker_spk, seller_parity, seller_x, maker_key);
+    let fee: (u8, u32, u256) = (mode, bps, fee_script);
+    let data: Ctx8 = terms_base(jet::tapdata_init(), sale, (bond_asset, bond_min), maker, fee, (credit_asset, btc_genesis));
+    let state: Ctx8 = terms_base(jet::sha_256_ctx_8_init(), sale, (bond_asset, bond_min), maker, fee, (credit_asset, btc_genesis));
+    let order: Order = (data, state, (maker_key, maker_spk));
+    assert!(jet::eq_256(data_leaf(order, salt, total, credit_hash), unwrap(jet::tappath(0))));
+    assert!(is_none::<u256>(jet::tappath(1)));
+    assert!(jet::eq_256(jet::internal_key(), nums()));
+    assert!(is_none::<u256>(jet::current_annex_hash()));
+    assert!(is_none::<bool>(unwrap(jet::issuance(jet::current_index()))));
+
+    match witness::PATH {
+        Left(reserve: ()) => {
+            let fill: u64 = witness::FILL;
+            let price: u64 = witness::P_SAT;
+            let f_res: u32 = witness::F_RES;
+            let btc_txid: u256 = witness::U_BTC_TXID;
+            let btc_vout: u32 = witness::U_BTC_VOUT;
+            let btc_key: Pubkey = witness::X_BTC;
+            let buyer_key: Pubkey = witness::P_BUYER;
+            let buyer_spk: u256 = witness::BUYER_BOND_SPK_HASH;
+
+            // This coin is input 0 and holds what its state says.
+            assert!(jet::eq_32(jet::current_index(), 0));
+            let (held, atoms): (u256, u64) = in_explicit_current();
+            assert!(jet::eq_256(held, asset_a));
+            assert!(jet::eq_64(atoms, total));
+
+            // At most 16 inputs, all read.
+            assert!(jet::le_32(jet::num_inputs(), 16));
+            match for_while::<clean_input>((), ()) {
+                Left(none: ()) => panic!(),
+                Right(done: ()) => (),
+            };
+
+            // The terms are ones an order may have. The last rule is
+            // ceil(MIN_LOT * PRICE_SAT_NUM / PRICE_SAT_DEN) >= 546.
+            assert!(jet::eq_8(jet::and_8(seller_parity, 0xfe), 0x02));
+            assert!(jet::eq_256(seller_x, maker_key));
+            assert!(jet::le_64(2, min_lot));
+            assert!(jet::le_64(1, bond_min));
+            assert!(jet::lt_32(bps, 10000));
+            let above_dust: u128 = staker_fee_sub_128(jet::multiply_64(min_lot, num), jet::multiply_64(545, den));
+            let (above_high, above_low): (u64, u64) = <u128>::into(above_dust);
+            assert!(jet::lt_64(0, jet::or_64(above_high, above_low)));
+
+            // The fill and its price, which a signed 64-bit opcode holds.
+            assert!(jet::le_64(min_lot, fill));
+            assert!(jet::le_64(fill, total));
+            assert!(jet::le_64(546, price));
+            assert!(jet::le_64(price, 2100000000000000));
+            staker_fee_exact(price, fill, num, den);
+
+            // R_LONG is a Bitcoin height.
+            let (carry, r_long): (bool, u32) = jet::add_32(f_res, 300);
+            assert!(jet::eq_1(<bool>::into(carry), 0));
+            assert!(jet::lt_32(r_long, 500000000));
+
+            // The holder of U_BTC signs this transaction.
+            jet::bip_0340_verify((btc_key, jet::sig_all_hash()), witness::BTC_OWNER_SIG);
+
+            let coin: Coin = (btc_txid, le32(btc_vout));
+            let lock_id: u256 = lock_id_of(coin);
+            let payment: Payment = (coin, seller_script(lock_id, seller_parity, maker_key), price);
+            let verifier: u256 = coin_verifier(f_res, coin, price, btc_key, btc_genesis);
+
+            match jet::eq_8(mode, 0) {
+                true => {
+                    // PREPAID_CREDIT. The vault of this very order is input 1.
+                    assert!(jet::eq_256(credit_hash, script_hash(vault_key(order, salt, total))));
+                    let (credit_held, credits): Holding = held_by(1, credit_hash);
+                    assert!(jet::eq_256(credit_held, credit_asset));
+                    let credits_left: u64 = minus(credits, price);
+                    let (verifier_asset, verifier_atoms): Holding = held_by(2, verifier);
+
+                    let bond: Holding = bonded(2, bond_asset, bond_min, bond_escrow(lock_id, buyer_spk, maker_spk, 0x52, 0x02000000));
+                    let own_salt: u256 = child_salt(lock_id);
+                    let vault: u256 = vault_key(order, own_salt, fill);
+                    let keys: (u256, u256) = (order_key(order, own_salt, fill, script_hash(vault)), vault);
+                    let lock: u256 = credit_lock(payment, r_long, ((asset_a, fill), (credit_asset, price), bond), (buyer_key, buyer_spk), keys, maker_spk);
+                    out_require(0, asset_a, fill, script_hash(lock));
+                    // The credit's escrow, one script for every lock: P2TR(NUMS,
+                    // OP_PUSHCURRENTINPUTINDEX OP_1 OP_EQUALVERIFY
+                    // OP_1 OP_INSPECTINPUTISSUANCE OP_0 OP_EQUALVERIFY
+                    // OP_0 OP_INSPECTINPUTOUTPOINT OP_DROP <00000000> OP_EQUALVERIFY
+                    // OP_1 OP_INSPECTINPUTOUTPOINT OP_DROP <01000000> OP_EQUALVERIFY
+                    // OP_EQUAL).
+                    out_require(1, credit_asset, price, 0xcf4ec9f8f9f227958c75e65b3f1d97c726527291fa7c950eff555e6f8e9a0f06);
+
+                    match jet::eq_64(fill, total) {
+                        true => match jet::eq_64(credits_left, 0) {
+                            true => (),
+                            false => out_require(3, credit_asset, credits_left, maker_spk),
+                        },
+                        false => {
+                            let rest: u64 = minus(total, fill);
+                            assert!(jet::le_64(min_lot, rest));
+                            covers(credits_left, rest, (num, den));
+                            let next_salt: u256 = rest_salt(lock_id);
+                            let next_vault: u256 = script_hash(vault_key(order, next_salt, rest));
+                            out_require(3, asset_a, rest, script_hash(order_key(order, next_salt, rest, next_vault)));
+                            out_require(4, credit_asset, credits_left, next_vault);
+                        },
+                    }
+                },
+                false => {
+                    // SEQ_DRIP. There is no vault, and the state says so.
+                    assert!(jet::eq_8(mode, 1));
+                    assert!(jet::eq_256(salt, 0));
+                    assert!(jet::eq_256(credit_hash, 0));
+                    let (verifier_asset, verifier_atoms): Holding = held_by(1, verifier);
+
+                    // fee(MIN_LOT) is at least 1 unless there is no commission.
+                    let rate: u64 = <(u32, u32)>::into((0, bps));
+                    let least_fee: u64 = fee_on(min_lot, rate);
+                    assert!(jet::le_64(jet::min_64(1, rate), least_fee));
+
+                    let fill_fee: u64 = fee_on(fill, rate);
+                    let taken: u64 = plus(fill, fill_fee);
+                    let left: u64 = minus(total, taken);
+                    let partial: bool = jet::le_64(plus(min_lot, least_fee), left);
+                    let (kept, drip): (u64, u64) = match partial {
+                        true => (taken, fill_fee),
+                        false => {
+                            let more: u64 = plus(fill, 1);
+                            assert!(jet::lt_64(total, plus(more, fee_on(more, rate))));
+                            (total, plus(fill_fee, left))
+                        },
+                    };
+
+                    let bond: Holding = bonded(1, bond_asset, bond_min, bond_escrow(lock_id, buyer_spk, maker_spk, 0x51, 0x01000000));
+                    let resting: u256 = order_key(order, 0, kept, 0);
+                    let lock: u256 = drip_lock(payment, r_long, asset_a, (kept, drip), bond, (buyer_key, buyer_spk), fee_script, resting, maker_spk);
+                    out_require(0, asset_a, kept, script_hash(lock));
+                    match partial {
+                        true => out_require(2, asset_a, left, script_hash(order_key(order, 0, left, 0))),
+                        false => (),
+                    }
+                },
+            };
+        },
+        Right(withdraw: ()) => jet::bip_0340_verify((maker_key, jet::sig_all_hash()), witness::MAKER_SIG),
+    };
+}
