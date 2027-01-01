@@ -15,11 +15,11 @@ bond of a signer who signs any other.
 
 | | |
 | --- | --- |
-| Root (CMR) | `d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e` |
-| Source SHA256 | `a0e527d12c30bfb98aeb85cf9da344e44be372e6f5fd78a739126c8d90606875` |
-| Template hash | `d8b3205b3ede1dd90f96da075c842fee1e4237fe5823958cb7b8ba3236fa38e1` |
-| Committed program, without witness | 3,510 bytes |
-| Cost bound, every branch kept | 2,341 WU |
+| Root (CMR) | `bff929f0fa17d2b14baa4fb4230e202f2380073d88d15c80c1f72a661a0d8c40` |
+| Source SHA256 | `078f38b410c9c30c593f878f9c5cbb056695b39b235778a6844f391f74d69cc3` |
+| Template hash | `dd4dab408131152753c2c7ff684a2f418a5401a63166909f377c91d64d9e3f47` |
+| Committed program, without witness | 3,721 bytes |
+| Cost bound, every branch kept | 2,346 WU |
 
 It is a Simplicity program alone, and has no key path.
 
@@ -55,10 +55,9 @@ program needs another's root to compile.
 | `PRINCIPAL_CMR_SET_HASH` | The anchor's own parameter |
 | `ORACLE_BOND_2_CMR` | The root of `seqdex/oracle-bond-v2`, `a784e8cde1b0f480c5109eb7d7800127a3f0515110a7d6390146851b91c719a8` |
 
-**Why the binding is in the coin.** A `RELEASED` or `CERTIFIED` status is as good as
-the anchor that set it. If the coin did not name the vault's token and the anchor's
-program, a spender could give their own in the witness, and a dummy coin would
-release the pledge or certify any seizure of it.
+**Why the binding is in the coin.** Both vault paths open the same four fields
+and check their hash against `vault_binding_hash`. This fixes which token can
+authorize a splice and which anchor program can authorize a seizure.
 
 On every spend:
 
@@ -71,7 +70,7 @@ On every spend:
 - every input and output read is explicit in asset and amount. The inputs have no
   annex, no issuance and no reissuance, and the outputs no nonce.
 
-No path takes a signature, and none ends the coin.
+Only the cooperative splice takes signatures. No path ends the coin.
 
 ## The paths
 
@@ -81,6 +80,7 @@ No path takes a signature, and none ends the coin.
 | `expire_btc_credit` | anyone | `ACTIVE`, no flag set | the gate of `h_btc_longstop - 1008` at input 1 | output 0, `credit_expired` 1 |
 | `expire_btc_seize` | anyone | `ACTIVE`, `seize_expired` 0 | the gate of `h_btc_longstop - 288` at input 1 | output 0, both flags 1 |
 | `co_spend_with_anchor` | the vault | `ACTIVE` | the vault's anchor | an output the spender names |
+| `co_spend_vtxo_splice` | trader and clearing maker | `ACTIVE` | both vault atoms in one input | an output the signers approve |
 
 `RELEASED` and `CERTIFIED` are final. Only `slash_passthrough` spends such a coin,
 and it changes nothing.
@@ -169,6 +169,39 @@ is **big-endian here**, as `seqdex/principal-anchor` encodes it.
 The anchor's own program holds the principal to input 0 and runs in the same
 transaction. The receipt reads neither.
 
+### Cooperative VTXO splice
+
+`CO_SPEND_VTXO_SPLICE` lets the trader and clearing maker move an `ACTIVE`
+receipt together. Input `i` must differ from the receipt's input `k` and hold
+exactly two explicit atoms of `VAULT_TOKEN_ASSET`. In an Arca splice the two
+funding outputs are typically spent at inputs 0 and 1, with the token at 1.
+The receipt imposes no fixed position or script on the token input. During an
+ongoing L1 contest the anchor and clock each hold one atom, so spending both
+inputs together cannot satisfy the two-atom check on a single input. In the
+transaction that opens a contest the anchor input still holds both atoms, so
+this check is a structural guard rather than the authorization: the two
+signatures below authorize the splice.
+
+The trader and clearing maker each give a BIP340 signature over the receipt
+input's `sig_all_hash`. Their keys are `p_trader_btc_32B` and
+`p_clearing_btc_32B` in the pledge committed by `pledge_static_hash`.
+Both signers must check the proposed funding transaction and receipt output.
+
+The vault paths use `Right((terms, i, out, path))` in `PATH`. The anchor
+uses `Left(move)` for `path`. The splice uses
+`Right((next, sig_t, sig_l))` with the trader's signature first.
+
+| Step | `next` | Receipt at `out` |
+| --- | --- | --- |
+| `REBIND` | `Some((epoch, credit_expired, seize_expired))` | Stays `ACTIVE`. The epoch and both flags may stay equal or rise. Seizure expiry still requires credit expiry. |
+| `RELEASE` | `None` | Becomes `RELEASED` with the same epoch and flags. |
+
+Both steps keep `expected_sha_outputs` zero. Only `co_spend_with_anchor`
+can set `CERTIFIED`. Bonds that read this receipt must use the CMR above as
+`RECEIPT_CMR` (the pre-splice root
+`d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e` was never
+instantiated in any live vault or oracle bond).
+
 ## What a principal must check
 
 `co_spend_with_anchor` is open to anyone who spends the anchor, and the step, the
@@ -181,17 +214,18 @@ this repository yet. Whatever one of them allows, it must fix itself:
   pledge must leave no room for the receipt among the inputs, or require it again,
   unchanged. Otherwise a third party adds the receipt to the vault's move and
   releases it, which is final.
-- **The next epoch.** The receipt does not read the anchor's next epoch. If the two
-  ever parted, the receipt could never move with the vault again. An epoch never
-  falls, so one raised too far cannot be put back.
+- **The next epoch.** The receipt does not read the anchor's next epoch. If they
+  differ, the two cannot move together. An epoch never falls, so one raised too
+  far cannot be put back.
 - **The flags.** A rebinding may raise them.
-- **The last chance.** Once the vault burns its anchor, an `ACTIVE` receipt can only
-  expire. A vault that ends releases or certifies first.
+- **The last chance.** Once the vault burns both token atoms, neither vault path
+  can move the receipt. A vault that ends releases or certifies first.
 
-At registration a client checks what no program here can: that the token was issued as
-one atom with no reissuance token, that the pledge and the four bound values are the
-vault's, that `h_btc_longstop` fits, and that the receipt starts `ACTIVE` with no flag
-set.
+At registration the client checks that issuance created exactly one pledge
+atom and two vault atoms, both without reissuance tokens. It also checks that
+the pledge and the four bound values are the vault's, that `p_trader_btc_32B`
+and `p_clearing_btc_32B` are distinct keys, that `h_btc_longstop`
+fits, and that the receipt starts `ACTIVE` with no flag set.
 
 ## An example
 
@@ -203,7 +237,7 @@ bond's tests, with `h_btc_longstop` 954,400, `ACTIVE` at epoch 72,623,859,790,38
 | --- | --- |
 | `pledge_static_hash` | `1850116f2b960a6e6f05cf2c8a5dfa81e61c3a5626595d023af1e2a5ed3b22b2` |
 | `vault_binding_hash` | `76826c5098f20ebcd52ed702dcae0918ef4ee31213befa2f7b242ffa38eb90e9` |
-| Receipt script | `51202ad21df6c53b28723646cf238aea82197a157a702c2ee82e3c78f02d0c65b832` |
+| Receipt script | `51208e12d13649db3e3b041805cba2b2bd5338e3f0361b1d95b1915987cb8604e04a` |
 | Anchor script | `51203047aef981ef1e78a9b848bffba639cf447ba38ee40dc70990a310fa49984534` |
 | Credit gate, height 953,392 | `00c8518820475811fec09f199923d2b7b83a7aa6bc01f97f6edae2482bbb84c6c06ac853318804308c0e00e2e1e77551` |
 | Its output's script | `512051d1b59f51db3e405a03a5245118f006b97940baf57a811639b06145646fe417` |
@@ -214,12 +248,14 @@ bond's tests, with `h_btc_longstop` 954,400, `ACTIVE` at epoch 72,623,859,790,38
 
 | Spend | Program bytes | Witness bytes | Stack bytes | Cost, WU |
 | --- | ---: | ---: | ---: | ---: |
-| `slash_passthrough` | 2,881 | 855 | 3,842 | 2,050 |
-| `expire_btc_credit` | 2,887 | 655 | 3,648 | 1,845 |
-| `expire_btc_seize` | 2,858 | 655 | 3,619 | 1,842 |
-| `co_spend_with_anchor`, `rebind_epoch` | 2,930 | 800 | 3,836 | 1,900 |
-| `co_spend_with_anchor`, `release` | 2,915 | 791 | 3,812 | 1,886 |
-| `co_spend_with_anchor`, `certify` | 2,932 | 823 | 3,861 | 1,894 |
+| `slash_passthrough` | 2,879 | 855 | 3,840 | 2,053 |
+| `expire_btc_credit` | 2,882 | 655 | 3,643 | 1,848 |
+| `expire_btc_seize` | 2,853 | 655 | 3,614 | 1,845 |
+| `co_spend_with_anchor`, `rebind_epoch` | 2,981 | 801 | 3,888 | 1,956 |
+| `co_spend_with_anchor`, `release` | 2,966 | 791 | 3,863 | 1,940 |
+| `co_spend_with_anchor`, `certify` | 2,984 | 823 | 3,913 | 1,952 |
+| `co_spend_vtxo_splice`, `rebind` | 2,888 | 929 | 3,923 | 1,938 |
+| `co_spend_vtxo_splice`, `release` | 2,872 | 919 | 3,897 | 1,920 |
 
 Witness is the satisfied Simplicity witness. Stack is the input's serialized witness
 stack (witness, program, root, control block). The cost is the bound a node charges
@@ -232,10 +268,13 @@ so none needs an annex, which the program would refuse.
 cargo run --bin seqc -- lint templates/seqdex_btc_pledge_receipt/seqdex_btc_pledge_receipt.simf
 cargo run --bin seqc -- descriptor check templates/seqdex_btc_pledge_receipt
 cargo test --test seqdex_btc_pledge_receipt
+harness/run.py x9 --node-repo /path/to/Sequentia
 ```
 
 The tests run the program on the Bit Machine, and `seqdex/oracle-bond-v2`'s beside it
 over one transaction. They remove each of the program's checks in turn and show the
 spend it alone refuses. The anchor in them is a script, equal to golden vectors of
-`seqdex/principal-anchor`, whose program is not run. The harness does not yet spend
-this template on a regtest node.
+`seqdex/principal-anchor`, whose program is not run. The anchored regtest
+`x9` uses wallet coins for the funding inputs. It mines a splice rebinding
+the receipt and then a splice releasing it. It checks each refusal in the
+mempool and in a forced block against a valid control transaction.

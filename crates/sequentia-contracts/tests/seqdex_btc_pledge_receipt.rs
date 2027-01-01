@@ -37,6 +37,8 @@ const RELEASED: u8 = 1;
 const CERTIFIED: u8 = 2;
 const EPOCH: u64 = 0x0102_0304_0506_0708;
 const LONGSTOP: u32 = 954_400;
+const TRADER: u8 = 39;
+const CLEARING: u8 = 40;
 
 fn expanded(dir: &str, name: &str) -> String {
     sequentia_contracts::expand(&std::fs::read_to_string(format!("{dir}/{name}.simf")).unwrap()).unwrap()
@@ -185,7 +187,7 @@ impl Pledge {
             sats: 250_000,
             coin: (h("btc coin"), 3),
             trader: h("trader"),
-            clearing: xonly(40),
+            clearing: xonly(CLEARING),
             clearing_spk: [&[0x51, 0x20][..], &h("clearing wallet")].concat(),
             h_rel: h("h_rel"),
             fund: 950_000,
@@ -331,6 +333,7 @@ enum Route {
     Slash { binding: Binding, at: u32, bond: Bond },
     Expire { seize: bool },
     Anchored { binding: Binding, at: u32, out: u32, step: Move },
+    Splice { binding: Binding, at: u32, out: u32, rebind: Option<(u64, u8, u8)>, signers: (u8, u8) },
 }
 
 /// A receipt: the program that runs, and the values of its data leaf.
@@ -513,6 +516,19 @@ impl Setup {
         let route = Route::Anchored { binding: self.binding.clone(), at: 1, out: 5, step };
         self.spend(route, 2, 5, next, &[(1, anchor(self.state.epoch))], &[(1, anchor(next.epoch))])
     }
+
+    /// The example pledge uses a hash for the trader. Give it a signing key
+    /// here, leaving the pledge shared with the bond's vectors unchanged.
+    fn splice(&self, rebind: Option<(u64, u8, u8)>) -> Spend {
+        let s = self.clone().with(|s| s.pledge.trader = xonly(TRADER));
+        let next = match rebind {
+            Some((epoch, credit, seize)) => State { epoch, credit, seize, ..State::active() },
+            None => self.state.released(),
+        };
+        let route = Route::Splice { binding: s.binding.clone(), at: 1, out: 3, rebind, signers: (TRADER, CLEARING) };
+        let vault = |label| out(s.binding.token, 2, wallet(label));
+        s.spend(route, 2, 3, next, &[(1, vault("vault"))], &[(1, vault("next vault"))])
+    }
 }
 
 struct Ran {
@@ -536,8 +552,20 @@ fn witness_types(d: &Descriptor) -> Vec<(String, String)> {
     list.iter().map(|w| (text(&w["name"]), text(&w["type"]))).collect()
 }
 
+fn environment(program: &Program, tx: &Transaction, utxos: &[TxOut], k: usize, cb: &ControlBlock) -> ElementsEnv<Arc<Transaction>> {
+    ElementsEnv::new(
+        Arc::new(tx.clone()),
+        utxos.iter().cloned().map(ElementsUtxo::from).collect(),
+        k as u32,
+        program.code.commit().cmr(),
+        cb.clone(),
+        None,
+        BlockHash::from_byte_array(h("genesis")),
+    )
+}
+
 /// Runs one input's program with these witness values, in its witness's order.
-fn run(program: &Program, d: &Descriptor, values: &[String], tx: &Transaction, utxos: &[TxOut], k: usize, cb: &ControlBlock) -> Result<Ran, String> {
+fn run(program: &Program, d: &Descriptor, values: &[String], env: &ElementsEnv<Arc<Transaction>>) -> Result<Ran, String> {
     let types = witness_types(d);
     assert_eq!(types.len(), values.len());
     let mut w = Map::new();
@@ -546,18 +574,9 @@ fn run(program: &Program, d: &Descriptor, values: &[String], tx: &Transaction, u
     }
     // A witness that does not parse is a broken test, not a refusal.
     let wv: WitnessValues = serde_json::from_str(&Value::Object(w).to_string()).unwrap();
-    let env = ElementsEnv::new(
-        Arc::new(tx.clone()),
-        utxos.iter().cloned().map(ElementsUtxo::from).collect(),
-        k as u32,
-        program.code.commit().cmr(),
-        cb.clone(),
-        None,
-        BlockHash::from_byte_array(h("genesis")),
-    );
-    let node = program.code.satisfy_with_env(wv, Some(&env)).map_err(|e| e.to_string())?.redeem().clone();
+    let node = program.code.satisfy_with_env(wv, Some(env)).map_err(|e| e.to_string())?.redeem().clone();
     let mut mac = BitMachine::for_program(&node).map_err(|e| e.to_string())?;
-    mac.exec(&node, &env).map_err(|e| e.to_string())?;
+    mac.exec(&node, env).map_err(|e| e.to_string())?;
     let milli: u64 = node.bounds().cost.to_string().parse().unwrap();
     let (program, witness) = node.to_vec_with_witness();
     Ok(Ran { program: program.len(), witness: witness.len(), cost_wu: milli.div_ceil(1000) })
@@ -581,20 +600,27 @@ impl Spend {
 
     fn binding(&self, change: impl FnOnce(&mut Binding)) -> Self {
         self.with(|s| match &mut s.route {
-            Route::Slash { binding, .. } | Route::Anchored { binding, .. } => change(binding),
+            Route::Slash { binding, .. } | Route::Anchored { binding, .. } | Route::Splice { binding, .. } => change(binding),
             Route::Expire { .. } => unreachable!(),
         })
     }
 
-    /// The bond or the anchor the witness names.
+    /// The bond, anchor or vault coin the witness names.
     fn names(&self, i: u32) -> Self {
         self.with(|s| match &mut s.route {
-            Route::Slash { at, .. } | Route::Anchored { at, .. } => *at = i,
+            Route::Slash { at, .. } | Route::Anchored { at, .. } | Route::Splice { at, .. } => *at = i,
             Route::Expire { .. } => unreachable!(),
         })
     }
 
-    fn path(&self) -> String {
+    fn signed_by(&self, trader: u8, clearing: u8) -> Self {
+        self.with(|s| {
+            let Route::Splice { signers, .. } = &mut s.route else { unreachable!() };
+            *signers = (trader, clearing);
+        })
+    }
+
+    fn path(&self, env: &ElementsEnv<Arc<Transaction>>) -> String {
         match &self.route {
             Route::Slash { binding, at, bond } => format!("Left(Left(({}, {at}, ({}, {}, {}, {}))))", binding.witness(),
                 x(&bond.oracle), x(&bond.asset), bond.notice, bond.state),
@@ -605,13 +631,24 @@ impl Spend {
                     Move::Release => "Right(None)".into(),
                     Move::Certify(outputs) => format!("Right(Some({}))", x(outputs)),
                 };
-                format!("Right(({}, {at}, {out}, {step}))", binding.witness())
+                format!("Right(({}, {at}, {out}, Left({step})))", binding.witness())
+            }
+            Route::Splice { binding, at, out, rebind, signers } => {
+                let step = match rebind {
+                    Some((epoch, credit, seize)) => format!("Some(({epoch}, {credit}, {seize}))"),
+                    None => "None".into(),
+                };
+                // Sign after every mutation so other refusals have two valid signatures.
+                let msg = Message::from_digest(env.c_tx_env().sighash_all().to_byte_array());
+                let sign = |n| x(&Secp256k1::new().sign_schnorr_no_aux_rand(&msg, &signer(n)).serialize());
+                format!("Right(({}, {at}, {out}, Right(({step}, {}, {}))))", binding.witness(), sign(signers.0), sign(signers.1))
             }
         }
     }
 
     fn run(&self) -> Result<Ran, String> {
         let (r, s) = (&self.receipt, &self.receipt.state);
+        let env = environment(r.program, &self.tx, &self.utxos, self.k, &self.control_block);
         let values = [
             x(&r.static_hash),
             x(&r.binding_hash),
@@ -621,9 +658,9 @@ impl Spend {
             s.status.to_string(),
             x(&s.expected),
             self.pledge.witness(),
-            self.path(),
+            self.path(&env),
         ];
-        run(r.program, &DESCRIPTOR, &values, &self.tx, &self.utxos, self.k, &self.control_block)
+        run(r.program, &DESCRIPTOR, &values, &env)
     }
 
     #[track_caller]
@@ -654,6 +691,8 @@ fn every_path(s: &Setup) -> Vec<(&'static str, Spend)> {
         ("`co_spend_with_anchor`, `rebind_epoch`", s.anchored(Move::Rebind(EPOCH + 1, 0, 0))),
         ("`co_spend_with_anchor`, `release`", s.anchored(Move::Release)),
         ("`co_spend_with_anchor`, `certify`", s.anchored(Move::Certify(outputs()))),
+        ("`co_spend_vtxo_splice`, `rebind`", s.splice(Some((EPOCH + 1, 0, 0)))),
+        ("`co_spend_vtxo_splice`, `release`", s.splice(None)),
     ]
 }
 
@@ -770,7 +809,7 @@ fn every_spend_is_explicit_and_clean() {
         let token = ok.pledge.asset;
         // The receipt, and the input each path reads beside it.
         let beside = match ok.route {
-            Route::Slash { at, .. } | Route::Anchored { at, .. } => at as usize,
+            Route::Slash { at, .. } | Route::Anchored { at, .. } | Route::Splice { at, .. } => at as usize,
             Route::Expire { .. } => 1,
         };
         for (i, id, amount) in [(ok.k, token, 1), (beside, h("vault token"), 2)] {
@@ -1245,6 +1284,75 @@ fn the_spender_names_the_output() {
     }
 }
 
+// --- Cooperative VTXO splice ---
+
+#[test]
+fn a_splice_needs_both_pledge_keys_and_both_atoms_in_one_input() {
+    let s = setup();
+    for ok in [s.splice(Some((EPOCH + 1, 0, 0))), s.splice(None)] {
+        ok.accepted();
+        ok.signed_by(42, CLEARING).refused("another trader");
+        ok.signed_by(TRADER, 42).refused("another clearing maker");
+        ok.signed_by(CLEARING, TRADER).refused("signatures reversed");
+        ok.with(|s| s.utxos[1].asset = asset(h("other"))).refused("another asset");
+        ok.binding(|b| b.token = h("other")).with(|s| s.utxos[1].asset = asset(h("other")))
+            .refused("another asset and a binding to match");
+        ok.binding(|b| b.principals = h("other")).refused("another principal set");
+        for n in [0, 1, 3, u64::MAX] {
+            ok.with(|s| s.utxos[1].value = Amount::Explicit(n)).refused("not exactly two atoms");
+        }
+        let split = ok.with(|s| {
+            s.utxos[0] = out(h("vault token"), 1, wallet("clock"));
+            s.utxos[1] = out(h("vault token"), 1, wallet("anchor"));
+        });
+        split.refused("only the anchor atom");
+        split.names(0).refused("only the clock atom");
+        for i in [0, ok.k as u32, 3, u32::MAX] {
+            ok.names(i).refused("another input named");
+        }
+        ok.names(0).with(|s| s.utxos.swap(0, 1)).accepted();
+        ok.names(2).with(|s| {
+            s.utxos.swap(1, 2);
+            s.k = 1;
+        }).accepted();
+        let moved = ok.with(|s| s.tx.output.swap(s.to, 0));
+        moved.refused("another output");
+        moved.with(|s| {
+            let Route::Splice { out, .. } = &mut s.route else { unreachable!() };
+            *out = 0;
+        }).accepted();
+    }
+}
+
+#[test]
+fn a_splice_can_only_rebind_or_release_an_active_receipt() {
+    for (credit, seize) in [(0, 0), (1, 0), (1, 1)] {
+        let from = State::flags(credit, seize);
+        let s = setup().state(from);
+        let rebind = |epoch, c, z| s.splice(Some((epoch, c, z)));
+        rebind(EPOCH, credit, seize).accepted();
+        rebind(EPOCH - 1, credit, seize).refused("epoch regressed");
+        for (c, z) in [(0, 0), (1, 0), (1, 1), (0, 1), (2, 0), (1, 2)] {
+            let valid = credit <= c && seize <= z && z <= c && c <= 1;
+            assert_eq!(rebind(EPOCH + 1, c, z).run().is_ok(), valid, "{from:?} to ({c}, {z})");
+        }
+        let next = State { epoch: EPOCH + 1, ..from };
+        for (ok, state) in [(rebind(next.epoch, credit, seize), next), (s.splice(None), from.released())] {
+            ok.accepted();
+            for other in [from, from.certified([0; 32]), from.certified(outputs()), State { expected: outputs(), ..state },
+                State { epoch: state.epoch + 1, ..state }, State { credit: credit ^ 1, ..state },
+                State { seize: seize ^ 1, ..state }] {
+                ok.to_state(other).refused("wrong splice state");
+            }
+        }
+        for final_state in [from.released(), from.certified(outputs())] {
+            let ended = setup().state(final_state);
+            ended.splice(Some((EPOCH + 1, credit, seize))).refused("back to active");
+            ended.splice(None).refused("release after a final status");
+        }
+    }
+}
+
 // --- Beside the bond's own program ---
 
 /// A signature by oracle `n` that spends the pledge through `L_liquidate`, in the
@@ -1338,7 +1446,8 @@ fn slash_tapsighash(s: &Spend, seizure: &Seizure, n: u8, i: usize) -> Result<Ran
         bond.state.to_string(),
         format!("Right(Right(Right(({}, {}, {held}, {}, {}))))", s.k, s.pledge.witness(), seizure.digest, seizure.signed(n)),
     ];
-    run(&BOND, &BOND_DESCRIPTOR, &values, &s.tx, &s.utxos, i, &bond.script(&BOND.cmr).1)
+    let env = environment(&BOND, &s.tx, &s.utxos, i, &bond.script(&BOND.cmr).1);
+    run(&BOND, &BOND_DESCRIPTOR, &values, &env)
 }
 
 #[test]
@@ -1402,13 +1511,15 @@ fn both_programs_read_one_layout() {
 /// without it. The spend is accepted there, and the same spend of the real
 /// program is refused, so the check is what refuses it.
 ///
-/// Four checks have no row, because another refuses whatever they would: that the
-/// bond and the anchor are not this coin (neither script is a receipt's), that a
-/// cutoff does not wrap below 0 (it would be above 2^31), and that twice an
-/// input's index fits 32 bits (no transaction has that many).
+/// Five checks have no row. The bond and anchor have different scripts from
+/// the receipt and the splice input has a different amount. A cutoff wrapping
+/// below 0 would exceed 2^31. No transaction has enough inputs for twice an
+/// input's index to overflow.
 #[test]
 fn every_check_refuses_something() {
     type Build = fn(&Setup) -> Spend;
+    const VAULT_BINDING: &str = "assert!(jet::eq_256(binding_hash(terms), binding));\n            assert!(jet::eq_8(status, 0));";
+    const VAULT_ACTIVE: &str = "assert!(jet::eq_8(status, 0));\n            let move";
     fn slash(s: &Setup) -> Spend { s.slash() }
     fn release(s: &Setup) -> Spend { s.anchored(Move::Release) }
     fn in_state(s: &Setup, credit: u8, seize: u8, status: u8, expected: [u8; 32]) -> Setup {
@@ -1421,7 +1532,7 @@ fn every_check_refuses_something() {
             slash(s).with(|s| s.tx.input[1].asset_issuance = issuances().remove(0))),
         ("the coin's own cleanliness", "    clean_input(k);\n", "", |s|
             slash(s).with(|s| s.tx.input[1].witness.script_witness = vec![vec![1], vec![0x50]])),
-        ("the other input's cleanliness", "    clean_input(i);\n    assert!(jet::eq_256(unwrap(jet::input_script_hash(i))", "    assert!(jet::eq_256(unwrap(jet::input_script_hash(i))", |s|
+        ("the other input's cleanliness", "    clean_input(i);\n", "", |s|
             slash(s).with(|s| s.tx.input[0].witness.script_witness = vec![vec![1], vec![0x50]])),
         ("the other input's script", "assert!(jet::eq_256(unwrap(jet::input_script_hash(i)), script));", "", |s|
             release(s).with(|s| s.utxos[1].script_pubkey = wallet("x"))),
@@ -1433,7 +1544,7 @@ fn every_check_refuses_something() {
         ("credit_expired is a bit", "assert!(jet::le_8(credit_expired, 1));", "", |s| in_state(s, 2, 0, ACTIVE, [0; 32]).slash()),
         ("seizure after credit", "assert!(jet::le_8(seize_expired, credit_expired));", "", |s| in_state(s, 0, 1, ACTIVE, [0; 32]).slash()),
         ("the status's range", "assert!(jet::le_8(status, 2));", "", |s| in_state(s, 0, 0, 3, [0; 32]).slash()),
-        ("no outputs but certified", "false => assert!(jet::eq_256(expected, 0)),", "false => (),", |s|
+        ("no outputs but certified", "assert!(jet::eq_1(jet::or_1(certified, zero), 1));", "", |s|
             in_state(s, 0, 0, ACTIVE, outputs()).slash()),
         ("the pledge's hash", "assert!(jet::eq_256(pledge_hash(pledge), static_hash));", "", |s|
             s.expire(false).told(|_, p| p.longstop = 2_000).with(|s| s.utxos[1].script_pubkey = gate_output(&s.pledge.asset, 992))),
@@ -1446,7 +1557,7 @@ fn every_check_refuses_something() {
             slash(s).binding(|b| b.bond_cmr = h("forged")).with(|s| {
                 s.utxos[0].script_pubkey = Bond::of(1, s.receipt.program.cmr).script(&h("forged")).0;
             })),
-        ("the binding, at the anchor", "            assert!(jet::eq_256(binding_hash(terms), binding));\n            assert!(jet::eq_8(status, 0));", "            assert!(jet::eq_8(status, 0));", |s|
+        ("the binding, at the anchor", VAULT_BINDING, "assert!(jet::eq_8(status, 0));", |s|
             release(s).binding(|b| b.token = h("forged")).with(|s| {
                 let Route::Anchored { binding, .. } = &s.route else { unreachable!() };
                 let script = binding.anchor(&s.pledge.vault, EPOCH);
@@ -1472,8 +1583,30 @@ fn every_check_refuses_something() {
         ("the anchor's token", "assert!(jet::eq_256(held, token));", "", |s| release(s).with(|s| s.utxos[1].asset = asset(h("x")))),
         ("the anchor's atoms", "assert!(jet::eq_1(jet::or_1(one, both), 1));", "", |s|
             release(s).with(|s| s.utxos[1].value = Amount::Explicit(3))),
-        ("active, at the anchor", "            assert!(jet::eq_8(status, 0));\n            beside_anchor", "            beside_anchor", |s|
+        ("active, at the anchor", VAULT_ACTIVE, "let move", |s|
             s.clone().state(State::active().certified(h("outputs"))).anchored(Move::Release)),
+        ("splice after release", VAULT_ACTIVE, "let move", |s|
+            s.clone().state(State::active().released()).splice(Some((EPOCH + 1, 0, 0)))),
+        ("splice after certification", VAULT_ACTIVE, "let move", |s|
+            s.clone().state(State::active().certified(outputs())).splice(None)),
+        ("the binding, at a splice", VAULT_BINDING, "assert!(jet::eq_8(status, 0));", |s|
+            s.splice(None).binding(|b| b.token = h("other")).with(|s| s.utxos[1].asset = asset(h("other")))),
+        ("the splice's token", "assert!(jet::eq_256(vault_asset, token));", "", |s|
+            s.splice(None).with(|s| s.utxos[1].asset = asset(h("other")))),
+        ("both atoms in a splice", "assert!(jet::eq_64(atoms, 2));", "", |s|
+            s.splice(None).with(|s| s.utxos[1].value = Amount::Explicit(1))),
+        ("the trader's signature", "jet::bip_0340_verify((trader, jet::sig_all_hash()), sig_t);", "", |s|
+            s.splice(None).signed_by(42, CLEARING)),
+        ("the clearing maker's signature", "jet::bip_0340_verify((clearing, jet::sig_all_hash()), sig_l);", "", |s|
+            s.splice(None).signed_by(TRADER, 42)),
+        ("no certification by splice", "None => Right(None),", "None => Right(Some(0)),", |s|
+            s.splice(None).to_state(State::active().certified([0; 32]))),
+        ("splice to an earlier epoch", "assert!(jet::le_64(epoch, next_epoch));", "", |s|
+            s.splice(Some((EPOCH - 1, 0, 0)))),
+        ("splice restoring credit", "assert!(jet::le_8(credit_expired, next_credit));", "", |s|
+            s.clone().state(State::flags(1, 0)).splice(Some((EPOCH + 1, 0, 0)))),
+        ("splice restoring seizure", "assert!(jet::le_8(seize_expired, next_seize));", "", |s|
+            s.clone().state(State::flags(1, 1)).splice(Some((EPOCH + 1, 1, 0)))),
         ("the next epoch", "assert!(jet::le_64(epoch, next_epoch));", "", |s| s.anchored(Move::Rebind(EPOCH - 1, 0, 0))),
         ("the next credit flag", "assert!(jet::le_8(credit_expired, next_credit));", "", |s|
             s.clone().state(State::flags(1, 0)).anchored(Move::Rebind(EPOCH, 0, 0))),

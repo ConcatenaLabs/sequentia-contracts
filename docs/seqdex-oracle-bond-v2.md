@@ -228,7 +228,7 @@ The pledge and the receipt of `tests/seqdex_oracle_bond_2.rs`, `CERTIFIED`:
 | --- | --- |
 | `pledge_static_hash` | `1850116f2b960a6e6f05cf2c8a5dfa81e61c3a5626595d023af1e2a5ed3b22b2` |
 | `vault_binding_hash` | `76826c5098f20ebcd52ed702dcae0918ef4ee31213befa2f7b242ffa38eb90e9` |
-| Receipt script | `512063e54a3362df908c4adfba6c3ddc4211a52eaa962424e8aa47f624f7b4239436` |
+| Receipt script | `512039d673df2348fbe04998fbe64711b2e5d2c295bf5ed75662a87b31dd806d274e` |
 | `TapLeaf(c0, L_liquidate)` | `831c5b9e0b347ad8205c5413e8fee2039c7a3e2a3ba9e1d6df296d642700560c` |
 
 ## Programs and weights

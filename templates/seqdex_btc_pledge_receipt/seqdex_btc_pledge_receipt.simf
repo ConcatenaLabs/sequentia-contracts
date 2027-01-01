@@ -33,9 +33,11 @@
  *   CO_SPEND_WITH_ANCHOR while ACTIVE, beside the vault's seqdex/principal-anchor
  *                        of this epoch: the epoch moves on (REBIND_EPOCH), or the
  *                        status becomes RELEASED or CERTIFIED, for good.
+ *   CO_SPEND_VTXO_SPLICE while ACTIVE, beside both atoms of the vault's token
+ *                        in one input, with the trader's and clearing maker's
+ *                        signatures: REBIND or RELEASE.
  *
- * No path takes a signature, and no path ends the coin. The anchor moves only
- * with the vault's principal, whose program decides what the last path does.
+ * Only the anchor path can certify. No path ends the coin.
  *
  * No jet reads the chain's Bitcoin anchor. The expiries read it through a
  * tapscript at input 1, whose every byte is fixed here.
@@ -64,6 +66,10 @@ type Bond = (u256, u256, u32, u8);
  * CERTIFY's expected_sha_outputs. */
 type Move = Either<(u64, u8, u8), Option<u256>>;
 
+/* Some(next epoch and flags) for REBIND or None for RELEASE, then the
+ * trader's and clearing maker's signatures. */
+type Splice = (Option<(u64, u8, u8)>, Signature, Signature);
+
 /* SHA256 of the script P2TR(NUMS, root). */
 fn nums_script(root: u256) -> u256 {
     let nums: u256 = 0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
@@ -85,12 +91,17 @@ fn clean_input(i: u32) {
     assert!(is_none::<bool>(unwrap(jet::issuance(i))));
 }
 
-/* Input i is clean, explicit and held by `script`. Its asset and amount. */
-fn read_input(i: u32, script: u256) -> (u256, u64) {
+/* The asset and amount of clean, explicit input i. */
+fn explicit_input(i: u32) -> (u256, u64) {
     clean_input(i);
-    assert!(jet::eq_256(unwrap(jet::input_script_hash(i)), script));
     let (asset, amount): (Asset1, Amount1) = unwrap(jet::input_amount(i));
     (unwrap_right::<(u1, u256)>(asset), unwrap_right::<(u1, u256)>(amount))
+}
+
+/* Input i is also held by `script`. */
+fn read_input(i: u32, script: u256) -> (u256, u64) {
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(i)), script));
+    explicit_input(i)
 }
 
 /* A Bitcoin outpoint's 36 bytes. */
@@ -213,10 +224,9 @@ fn check_state(state: State) {
     let (epoch, credit_expired, seize_expired, status, expected): State = state;
     check_flags(credit_expired, seize_expired);
     assert!(jet::le_8(status, 2));
-    match jet::eq_8(status, 2) {
-        true => (),
-        false => assert!(jet::eq_256(expected, 0)),
-    }
+    let certified: u1 = <bool>::into(jet::eq_8(status, 2));
+    let zero: u1 = <bool>::into(jet::eq_256(expected, 0));
+    assert!(jet::eq_1(jet::or_1(certified, zero), 1));
 }
 
 /* Input i is a bond of one of the pledge's seven oracles that reads receipts of
@@ -254,7 +264,24 @@ fn beside_anchor(i: u32, k: u32, binding: Binding, vault: u256, epoch: u64) {
     assert!(jet::eq_1(jet::or_1(one, both), 1));
 }
 
-/* What an ACTIVE receipt becomes beside the anchor. */
+/* During a contest the anchor and clock hold one atom each. Only an
+ * unsplit vault coin can accompany a cooperative splice. */
+fn vtxo_splice(i: u32, k: u32, token: u256, users: (u256, u256), splice: Splice) -> Move {
+    is_not(i, k);
+    let (vault_asset, atoms): (u256, u64) = explicit_input(i);
+    assert!(jet::eq_256(vault_asset, token));
+    assert!(jet::eq_64(atoms, 2));
+    let (trader, clearing): (u256, u256) = users;
+    let (next, sig_t, sig_l): Splice = splice;
+    jet::bip_0340_verify((trader, jet::sig_all_hash()), sig_t);
+    jet::bip_0340_verify((clearing, jet::sig_all_hash()), sig_l);
+    match next {
+        Some(rebind: (u64, u8, u8)) => Left(rebind),
+        None => Right(None),
+    }
+}
+
+/* What an ACTIVE receipt becomes on a vault spend. */
 fn moved(state: State, move: Move) -> State {
     let (epoch, credit_expired, seize_expired, status, expected): State = state;
     match move {
@@ -328,11 +355,20 @@ fn main() {
                 (0, (epoch, 1, jet::left_pad_low_1_8(<bool>::into(seize)), 0, 0))
             },
         },
-        Right(anchored: (Binding, u32, u32, Move)) => {
-            let (terms, i, out, move): (Binding, u32, u32, Move) = anchored;
+        Right(spend: (Binding, u32, u32, Either<Move, Splice>)) => {
+            let (terms, i, out, path): (Binding, u32, u32, Either<Move, Splice>) = spend;
             assert!(jet::eq_256(binding_hash(terms), binding));
             assert!(jet::eq_8(status, 0));
-            beside_anchor(i, k, terms, vault, epoch);
+            let move: Move = match path {
+                Left(anchored: Move) => {
+                    beside_anchor(i, k, terms, vault, epoch);
+                    anchored
+                },
+                Right(splice: Splice) => {
+                    let (token, anchor_cmr, principals, bond_cmr): Binding = terms;
+                    vtxo_splice(i, k, token, users, splice)
+                },
+            };
             (out, moved(state, move))
         },
     };
