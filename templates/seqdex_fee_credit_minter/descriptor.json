@@ -1,0 +1,144 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/fee-credit-minter",
+    "params": [
+      {
+        "label": "Quote asset the fees are paid in",
+        "name": "ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Fee credit the token reissues",
+        "name": "CREDIT_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Reissuance token of the fee credit, held by the covenant",
+        "name": "TOKEN",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Commission in basis points (1 to 9999)",
+        "name": "FEE_BPS",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "Denominator of the fee drip that is paid (1 to 65535, default 1440)",
+        "name": "DRIP_DENOM",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "Smallest lot in ASSET, above DRIP_DENOM (default 2048)",
+        "name": "BASE_LOT",
+        "role": "amount",
+        "type": "u64"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Reissues M = floor(10,000 x B / FEE_BPS) of CREDIT_ASSET on input 0, explicitly, against B of ASSET paid to the seqdex/fee-drip script of DRIP_DENOM at output 1. B is BASE_LOT times a power of two, and at most floor((4 x 10^16 - 10^12) x FEE_BPS / 10,000). Output 0 re-creates the covenant with its one atom of TOKEN. Outputs 2 to K+1 are 2 to 16 shards, confidential in asset and amount, each to a P2WPKH, P2WSH or P2TR script. Inputs from 1 on, at most 15, and outputs from K+2 on, at most 15, are explicit, in ASSET or FEE_ASSET and never in CREDIT_ASSET; no input but input 0 carries an issuance, exactly one output is a fee, and the inputs from 1 on equal output 1 plus the outputs from K+2 on in each asset. With consensus balancing the rest, the shards hold exactly M of CREDIT_ASSET together.",
+        "leaf": "minter",
+        "name": "mint",
+        "who": "anyone"
+      }
+    ],
+    "slots": [],
+    "summary": "Keyless fee credit minter: holds the sole reissuance token of a fee credit and lets anyone reissue the credit, split over confidential outputs, against its fees paid in full to the staker fee drip in the same transaction. The token never leaves the covenant.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "minter",
+          "simplicity": {
+            "cmr": "94ad5841b31fcedc68ccdfd1e1e67b1a04b0d4480bb2aa8e7feddec9b3afd984",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 7021,
+            "source": "seqdex_fee_credit_minter.simf",
+            "source_sha256": "42321196bb1bc01eff3ec34db538104caa09053e25ee98c7ecdf7ab6246de8b4",
+            "witness": [
+              {
+                "name": "ASSET",
+                "source": "param:ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "CREDIT_ASSET",
+                "source": "param:CREDIT_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "TOKEN",
+                "source": "param:TOKEN",
+                "type": "u256"
+              },
+              {
+                "name": "FEE_BPS",
+                "source": "param:FEE_BPS",
+                "type": "u64"
+              },
+              {
+                "name": "DRIP_DENOM",
+                "source": "param:DRIP_DENOM",
+                "type": "u64"
+              },
+              {
+                "name": "BASE_LOT",
+                "source": "param:BASE_LOT",
+                "type": "u64"
+              },
+              {
+                "name": "FEE_ASSET",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "SHARDS",
+                "source": "spender",
+                "type": "[Option<(u16, u256)>; 17]"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "ASSET",
+            "CREDIT_ASSET",
+            "TOKEN",
+            "FEE_BPS",
+            "DRIP_DENOM",
+            "BASE_LOT"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "2240ffdac549645d4aa7c8e9b2f2f658bfad2009eec774a57a74060cfa7b0a05",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}
