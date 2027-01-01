@@ -61,6 +61,22 @@ class Vectors(unittest.TestCase):
             self.assertEqual(params["FEE_SCRIPT"], hashlib.sha256(bytes.fromhex(spk)).hexdigest())
             self.assertEqual(params["FEE_BPS"], "0000000000000005")
 
+    def test_the_perpetuals_liquidation_clock_and_auxiliary_escrow(self):
+        for name, digest, fields in (
+            ("seqdex_perp_liq_init_clock", "3bca869b2b2f19c71945f7e6dbc5c4116e767eca2a67f11c0c035118b828e599",
+             "VAULT_TOKEN_ASSET VAULT_ID FUNDING_EPOCH ANCHOR_CMR PRINCIPAL_CMR_SET_HASH CONTEST_CLOCK_CMR"
+             " X_T WT_T_1 WT_T_2 WT_T_3 MIN_T0 MATURED"),
+            ("seqdex_perp_aux_escrow", "75dd4bb9660d0a4762a588b6531428390076570fea1a537542ce1546d85806b9",
+             "VAULT_TOKEN_ASSET VAULT_ID FUNDING_EPOCH ANCHOR_CMR PRINCIPAL_CMR_SET_HASH AUX_ASSET X_T X_L"),
+        ):
+            d = sa.loads(read(os.path.join(ROOT, "templates", name, "descriptor.json")))
+            self.assertEqual((d["template"]["version"], d["template_hash"]), (1, digest), name)
+            for case in json.loads(read(os.path.join(ROOT, "templates", name, "vectors.json")))["addresses"]:
+                values = {**case["params"], **case["slots"]}
+                data = "".join(values[f] for f in fields.split())
+                got = sa.derive(d, case["params"], case["slots"])
+                self.assertEqual(got["leaves"]["terms"]["data"], data, name)
+
     def test_bech32m_matches_bip350(self):
         # BIP350's valid segwit v1 example.
         program = bytes.fromhex("751e76e8199196d454941c45d1b3a323f1433bd6751e76e8199196d454941c45d1b3a323f1433bd6")

@@ -1,0 +1,170 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/perp-aux-escrow",
+    "params": [
+      {
+        "label": "The vault's token, of which two atoms exist and no reissuance token",
+        "name": "VAULT_TOKEN_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The vault",
+        "name": "VAULT_ID",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Root of the seqdex/principal-anchor program",
+        "name": "ANCHOR_CMR",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "SHA256 of the roots of seqdex/perp-vault, seqdex/perp-contest and seqdex/perp-liq-contest, in that order",
+        "name": "PRINCIPAL_CMR_SET_HASH",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "The auxiliary collateral asset held",
+        "name": "AUX_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Trader's key",
+        "name": "X_T",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Clearing maker's key",
+        "name": "X_L",
+        "role": "pubkey",
+        "type": "Pubkey"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Beside the vault's seqdex/principal-anchor coin of one or two atoms and the same FUNDING_EPOCH, at an input the spender names that is neither 0 nor this one. No output is read: where the collateral goes is for the vault's principal at input 0 to check.",
+        "leaf": "escrow",
+        "name": "co_spend_with_anchor",
+        "who": "anyone, with the vault's anchor and principal"
+      },
+      {
+        "effect": "Both sign, BIP340, the whole transaction (sig_all_hash).",
+        "leaf": "escrow",
+        "name": "cooperative_close_or_roll",
+        "who": "the holders of X_T and X_L together"
+      }
+    ],
+    "slots": [
+      {
+        "label": "The vault's funding epoch",
+        "name": "FUNDING_EPOCH",
+        "role": "number",
+        "type": "u64"
+      }
+    ],
+    "summary": "One auxiliary collateral asset of a SeqDEX perpetuals vault, in a coin of its own beside the vault's principal: moved only together with the vault's anchor, as the principal requires, or by the trader and the clearing maker together. No spend carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "escrow",
+          "simplicity": {
+            "cmr": "a5b951e8b1f8ca6cbac8104cd80a1028558a78f5b70c74cb57f6ccf2cc865156",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 499,
+            "source": "seqdex_perp_aux_escrow.simf",
+            "source_sha256": "d5c9cf0ff420556706ac2fa4de4bc51f54398c513b7315d27d0194d412676ca8",
+            "witness": [
+              {
+                "name": "VAULT_TOKEN_ASSET",
+                "source": "param:VAULT_TOKEN_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "VAULT_ID",
+                "source": "param:VAULT_ID",
+                "type": "u256"
+              },
+              {
+                "name": "FUNDING_EPOCH",
+                "source": "slot:FUNDING_EPOCH",
+                "type": "u64"
+              },
+              {
+                "name": "ANCHOR_CMR",
+                "source": "param:ANCHOR_CMR",
+                "type": "u256"
+              },
+              {
+                "name": "PRINCIPAL_CMR_SET_HASH",
+                "source": "param:PRINCIPAL_CMR_SET_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "AUX_ASSET",
+                "source": "param:AUX_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "X_T",
+                "source": "param:X_T",
+                "type": "Pubkey"
+              },
+              {
+                "name": "X_L",
+                "source": "param:X_L",
+                "type": "Pubkey"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<u32, (Signature, Signature)>"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "VAULT_TOKEN_ASSET",
+            "VAULT_ID",
+            "FUNDING_EPOCH",
+            "ANCHOR_CMR",
+            "PRINCIPAL_CMR_SET_HASH",
+            "AUX_ASSET",
+            "X_T",
+            "X_L"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "75dd4bb9660d0a4762a588b6531428390076570fea1a537542ce1546d85806b9",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

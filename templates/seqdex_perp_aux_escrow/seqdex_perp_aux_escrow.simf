@@ -1,0 +1,119 @@
+/* seqdex/perp-aux-escrow: one auxiliary collateral asset of a SeqDEX perpetuals
+ * vault, in a coin of its own beside the vault's principal.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR),
+ *          H_TapData(VAULT_TOKEN_ASSET || VAULT_ID || FUNDING_EPOCH ||
+ *                    ANCHOR_CMR || PRINCIPAL_CMR_SET_HASH || AUX_ASSET ||
+ *                    X_T || X_L)))
+ *
+ * params VAULT_TOKEN_ASSET (the vault's token; two atoms exist and no
+ *        reissuance token), VAULT_ID, ANCHOR_CMR (the root of
+ *        seqdex/principal-anchor), PRINCIPAL_CMR_SET_HASH (the anchor's own),
+ *        AUX_ASSET (the collateral), X_T and X_L (the trader's and the clearing
+ *        maker's keys). Asset ids are in internal byte order;
+ * slot   FUNDING_EPOCH.
+ *
+ *   CO_SPEND_WITH_ANCHOR       anyone, beside the vault's anchor at an input
+ *                              the spender names, never input 0 and never this
+ *                              one. The anchor holds one atom, or both while
+ *                              the vault is idle, at this coin's epoch. Its own
+ *                              program then runs and holds input 0 to be the
+ *                              vault's principal.
+ *   COOPERATIVE_CLOSE_OR_ROLL  X_T and X_L both sign jet::sig_all_hash(), which
+ *                              commits to the whole transaction.
+ *
+ * Beside the anchor this program reads no output: where the collateral goes is
+ * for the principal to check. A principal's path that neither holds the
+ * collateral again nor pays it out must refuse every input at this script, or
+ * that path gives the collateral to whoever takes it.
+ *
+ * Every input read here is explicit, with no annex and no issuance. */
+// include output_reader
+// include attestation
+
+/* SHA256 of the script P2TR(NUMS, TapBranch(leaf, data)). */
+fn covenant_script(leaf: u256, data: u256) -> u256 {
+    let nums: u256 = 0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
+    let key: u256 = jet::build_taptweak(nums, jet::build_tapbranch(leaf, data));
+    att_beacon_script_hash(key)
+}
+
+/* H_TapData of what the coin is made for. */
+fn escrow_data(ids: (u256, u256), epoch: u64, roots: (u256, u256), aux: u256, parties: (Pubkey, Pubkey)) -> u256 {
+    let (token, vault): (u256, u256) = ids;
+    let (anchor, set): (u256, u256) = roots;
+    let (trader, clearing): (Pubkey, Pubkey) = parties;
+    let ctx: Ctx8 = jet::tapdata_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, token);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, vault);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, anchor);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, set);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, aux);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, trader);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, clearing))
+}
+
+/* SHA256 of the script of this vault's anchor at `epoch`. */
+fn anchor_script(ids: (u256, u256), epoch: u64, roots: (u256, u256)) -> u256 {
+    let (token, vault): (u256, u256) = ids;
+    let (anchor, set): (u256, u256) = roots;
+    let ctx: Ctx8 = jet::tapdata_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, token);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, vault);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, set);
+    covenant_script(jet::build_tapleaf_simplicity(anchor), jet::sha_256_ctx_8_finalize(ctx))
+}
+
+/* Input i has no annex, no issuance and no reissuance. */
+fn clean_input(i: u32) {
+    assert!(is_none::<u256>(unwrap(jet::input_annex_hash(i))));
+    assert!(is_none::<bool>(unwrap(jet::issuance(i))));
+}
+
+/* Input i, which is neither input 0 nor this one, is this vault's anchor at
+ * this coin's epoch and holds one atom or both. */
+fn beside_anchor(ids: (u256, u256), epoch: u64, roots: (u256, u256), i: u32) {
+    let (token, vault): (u256, u256) = ids;
+    assert!(jet::eq_1(<bool>::into(jet::eq_32(i, 0)), 0));
+    assert!(jet::eq_1(<bool>::into(jet::eq_32(i, jet::current_index())), 0));
+    clean_input(i);
+    let (held, amount): (Asset1, Amount1) = unwrap(jet::input_amount(i));
+    assert!(jet::eq_256(unwrap_right::<(u1, u256)>(held), token));
+    let atoms: u64 = unwrap_right::<(u1, u256)>(amount);
+    let one: u1 = <bool>::into(jet::eq_64(atoms, 1));
+    let both: u1 = <bool>::into(jet::eq_64(atoms, 2));
+    assert!(jet::eq_1(jet::or_1(one, both), 1));
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(i)), anchor_script(ids, epoch, roots)));
+}
+
+fn main() {
+    let ids: (u256, u256) = (witness::VAULT_TOKEN_ASSET, witness::VAULT_ID);
+    let epoch: u64 = witness::FUNDING_EPOCH;
+    let roots: (u256, u256) = (witness::ANCHOR_CMR, witness::PRINCIPAL_CMR_SET_HASH);
+    let aux: u256 = witness::AUX_ASSET;
+    let trader: Pubkey = witness::X_T;
+    let clearing: Pubkey = witness::X_L;
+
+    // The parameters and the state are the data leaf's.
+    assert!(jet::eq_256(escrow_data(ids, epoch, roots, aux, (trader, clearing)), unwrap(jet::tappath(0))));
+
+    // The coin is clean and holds the collateral asset, explicitly.
+    clean_input(jet::current_index());
+    let (held, atoms): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(held, aux));
+    assert!(jet::le_64(1, atoms));
+
+    match witness::PATH {
+        Left(anchor_input_idx: u32) => beside_anchor(ids, epoch, roots, anchor_input_idx),
+        Right(sigs: (Signature, Signature)) => {
+            let (sig_t, sig_l): (Signature, Signature) = sigs;
+            let digest: u256 = jet::sig_all_hash();
+            jet::bip_0340_verify((trader, digest), sig_t);
+            jet::bip_0340_verify((clearing, digest), sig_l);
+        },
+    };
+}

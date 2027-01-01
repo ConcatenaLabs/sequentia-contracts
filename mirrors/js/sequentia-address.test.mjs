@@ -59,6 +59,24 @@ test('the staker fee templates and the script they pay', () => {
   }
 });
 
+test('the perpetuals liquidation clock and auxiliary escrow', () => {
+  for (const [name, hash, fields] of [
+    ['seqdex_perp_liq_init_clock', '3bca869b2b2f19c71945f7e6dbc5c4116e767eca2a67f11c0c035118b828e599',
+      'VAULT_TOKEN_ASSET VAULT_ID FUNDING_EPOCH ANCHOR_CMR PRINCIPAL_CMR_SET_HASH CONTEST_CLOCK_CMR '
+      + 'X_T WT_T_1 WT_T_2 WT_T_3 MIN_T0 MATURED'],
+    ['seqdex_perp_aux_escrow', '75dd4bb9660d0a4762a588b6531428390076570fea1a537542ce1546d85806b9',
+      'VAULT_TOKEN_ASSET VAULT_ID FUNDING_EPOCH ANCHOR_CMR PRINCIPAL_CMR_SET_HASH AUX_ASSET X_T X_L'],
+  ]) {
+    const d = parseDescriptor(read(join(root, 'templates', name, 'descriptor.json')));
+    assert.deepEqual([d.template.version, d.template_hash], [1, hash], name);
+    for (const c of JSON.parse(read(join(root, 'templates', name, 'vectors.json'))).addresses) {
+      const values = { ...c.params, ...c.slots };
+      const data = fields.split(' ').map((f) => values[f]).join('');
+      assert.equal(derive(d, c.params, c.slots).leaves.terms.data, data, name);
+    }
+  }
+});
+
 test('bech32m matches BIP350', () => {
   const program = Buffer.from('751e76e8199196d454941c45d1b3a323f1433bd6751e76e8199196d454941c45d1b3a323f1433bd6', 'hex');
   assert.equal(segwitV1Address('bc', program),
