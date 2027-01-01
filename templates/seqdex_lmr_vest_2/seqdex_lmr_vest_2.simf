@@ -1,0 +1,171 @@
+/* seqdex/lmr-vest version 2. The unspent balance records cumulative releases.
+ *
+ * Version 1 (templates/seqdex_lmr_vest) is the linear release alone. Version 2
+ * fixes the schedule at 259,200 and 518,400 blocks after CLAIM_START, keeps the
+ * remainder of a release at output 0, and adds STAKE_SPLIT: the intact grant
+ * becomes seven Sequentia Core staking outputs, which carry weight at once and
+ * stay locked until the height each tranche would have vested.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR), H_TapData(terms)))
+ *
+ * with terms = ASSET || MAKER_PUBKEY || TOTAL_GRANT || CLAIM_START ||
+ * STAGE2_END || STAKING_LOCK_END, numbers big-endian (helpers/lmr.simf).
+ *
+ * Both paths spend the coin at input 0, beside at most one fee sponsor, under
+ * the maker's BIP340 signature over sig_all_hash. */
+// include output_reader
+// include wide_arith
+// include lmr
+
+/* a + b; refuses a sum that does not fit in 32 bits. */
+fn add_height(a: u32, b: u32) -> u32 {
+    let (carry, sum): (bool, u32) = jet::add_32(a, b);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    sum
+}
+
+/* a - b; refuses a difference below zero. */
+fn sub_amount(a: u64, b: u64) -> u64 {
+    let (borrow, d): (bool, u64) = jet::subtract_64(a, b);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    d
+}
+
+/* The balance of the coin being spent, with lmr_input's rules on the tree, the
+ * index, the inputs and the asset. lmr_input also reads the lock time, which
+ * only RELEASE may constrain, so the shared part is stated here. */
+fn vest_input(asset: u256, total: u64) -> u64 {
+    assert!(jet::eq_256(jet::internal_key(),
+        0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0));
+    assert!(is_none::<u256>(jet::tappath(1)));
+    assert!(jet::eq_32(jet::current_index(), 0));
+    lmr_clean(0);
+    match jet::eq_32(jet::num_inputs(), 1) {
+        true => (),
+        false => {
+            assert!(jet::eq_32(jet::num_inputs(), 2));
+            lmr_clean(1);
+        },
+    };
+    let (id, value): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(id, asset));
+    // 1 <= value <= total, so a grant of zero has no spend.
+    assert!(jet::lt_64(0, value));
+    assert!(jet::le_64(value, total));
+    value
+}
+
+/* RELEASE: R atoms leave, and output 0 keeps the rest under this script. */
+fn release(asset: u256, total: u64, value: u64, start: u32, lock: u32, r: u64) {
+    assert!(jet::lt_32(unwrap(jet::input_sequence(0)), 0xffffffff));
+    assert!(jet::lt_32(jet::lock_time(), 500000000));
+    let height: u32 = jet::tx_lock_height();
+    // lock >= start, so the elapsed blocks below cannot borrow.
+    assert!(jet::le_32(lock, height));
+    let (borrow, blocks): (bool, u32) = jet::subtract_32(height, start);
+    let elapsed: u32 = jet::min_32(518400, blocks);
+
+    assert!(jet::lt_64(0, r));
+    let rest: u64 = sub_amount(value, r);
+    // total - rest counts every atom released so far, this release included.
+    // Nothing left means total * D <= total * E, which holds only once E = D.
+    // wide_sub refuses a difference below zero, so this is wide_le without its
+    // branch on the amounts: one pruned program serves every amount.
+    let unused: u128 = wide_sub(wide_mul(total, <(u32, u32)>::into((0, elapsed))),
+                                wide_mul(sub_amount(total, rest), 518400));
+    match jet::eq_64(rest, 0) {
+        true => (),
+        false => out_require(0, asset, rest, jet::current_script_hash()),
+    };
+}
+
+/* SHA256 of BuildStakeScript(parity || maker, 0x004009e4, {}, {}, height):
+ *
+ *   03 e40940 OP_CSV OP_DROP <height> OP_CLTV OP_DROP 21 <key 33> OP_CHECKSIG
+ *
+ * The lock 0x004009e4 is BIP68's time flag with 2,532 units of 512 seconds.
+ * A height here is at least 259,200 and below 500,000,000, so its minimal
+ * script number is three bytes up to 0x7fffff and four above: the fourth byte
+ * is at most 0x1d and never needs a sign byte after it. */
+fn stake_script_hash(parity: u8, maker: Pubkey, height: u32) -> u256 {
+    let (b3, b2, b1, b0): (u8, u8, u8, u8) = <u32>::into(height);
+    let low: u16 = <(u8, u8)>::into((b0, b1));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x03e40940);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xb275);
+    let ctx: Ctx8 = match jet::le_32(height, 0x007fffff) {
+        true => {
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x03);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, low);
+            jet::sha_256_ctx_8_add_1(ctx, b2)
+        },
+        false => {
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x04);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, low);
+            jet::sha_256_ctx_8_add_2(ctx, <(u8, u8)>::into((b2, b3)))
+        },
+    };
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xb175);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x21);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, parity);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, maker);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, 0xac))
+}
+
+/* Output i holds one tranche, locked until `height`; returns what is left of
+ * the grant after it. */
+fn tranche(i: u32, asset: u256, left: u64, amount: u64, parity: u8, maker: Pubkey, height: u32) -> u64 {
+    out_require(i, asset, amount, stake_script_hash(parity, maker, height));
+    sub_amount(left, amount)
+}
+
+/* STAKE_SPLIT: outputs 0 to 6 hold the whole grant as staking outputs, half at
+ * the lock's end and a twelfth each protocol month after it. The seventh takes
+ * the rounding, so the seven always sum to the grant. */
+fn stake_split(asset: u256, maker: Pubkey, total: u64, value: u64, lock: u32, odd: bool) {
+    assert!(jet::eq_64(value, total));
+    assert!(jet::le_64(12000, total));
+    // Core credits a stake only to a key that is a point. The jet reduces x
+    // modulo the field; bip_0340_verify in main refuses an x not reduced.
+    let point: Ge = unwrap(jet::decompress((<bool>::into(odd), maker)));
+    let parity: u8 = jet::or_8(0x02, jet::left_pad_low_1_8(<bool>::into(odd)));
+    let half: u64 = jet::divide_64(total, 2);
+    let q: u64 = jet::divide_64(total, 12);
+    assert!(jet::le_32(7, jet::num_outputs()));
+    let left: u64 = tranche(0, asset, total, half, parity, maker, lock);
+    let t: u32 = add_height(lock, 43200);
+    let left: u64 = tranche(1, asset, left, q, parity, maker, t);
+    let t: u32 = add_height(t, 43200);
+    let left: u64 = tranche(2, asset, left, q, parity, maker, t);
+    let t: u32 = add_height(t, 43200);
+    let left: u64 = tranche(3, asset, left, q, parity, maker, t);
+    let t: u32 = add_height(t, 43200);
+    let left: u64 = tranche(4, asset, left, q, parity, maker, t);
+    let t: u32 = add_height(t, 43200);
+    let left: u64 = tranche(5, asset, left, q, parity, maker, t);
+    let t: u32 = add_height(t, 43200);
+    out_require(6, asset, left, stake_script_hash(parity, maker, t));
+}
+
+fn main() {
+    // Each value is read in a statement of its own, so that two equal values
+    // are never one shared node and the program does not depend on the terms.
+    let asset: u256 = witness::ASSET;
+    let maker: Pubkey = witness::MAKER_PUBKEY;
+    let total: u64 = witness::TOTAL_GRANT;
+    let start: u32 = witness::CLAIM_START;
+    let end: u32 = witness::STAGE2_END;
+    let lock: u32 = witness::STAKING_LOCK_END;
+    // lmr_terms refuses an end at or above 500,000,000.
+    assert!(jet::eq_256(lmr_terms(asset, maker, total, start, end, lock), unwrap(jet::tappath(0))));
+    assert!(jet::eq_32(lock, add_height(start, 259200)));
+    assert!(jet::eq_32(end, add_height(start, 518400)));
+    let value: u64 = vest_input(asset, total);
+    match witness::IS_STAKE_SPLIT {
+        true => stake_split(asset, maker, total, value, lock, witness::PARITY_ODD),
+        false => release(asset, total, value, start, lock, witness::RELEASE_AMOUNT),
+    };
+    jet::bip_0340_verify((maker, jet::sig_all_hash()), witness::SIG);
+}
