@@ -1,0 +1,548 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/perp-liq-contest",
+    "params": [
+      {
+        "label": "The vault: SHA256 of \"SeqDEX/perp-vault\", the genesis hash and the outpoint that funded it first",
+        "name": "VAULT_ID",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Trader's key, X_T",
+        "name": "TRADER_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Clearing maker's key, X_L",
+        "name": "CLEARING_KEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "SHA256 of the roots of seqdex/perp-vault, seqdex/perp-contest and this program in order",
+        "name": "CMR_SET_HASH",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "The settlement asset the coin holds",
+        "name": "SETTLE_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The vault's token, of which two atoms exist and no reissuance token",
+        "name": "VAULT_TOKEN_ASSET",
+        "role": "asset",
+        "type": "u256"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "Replace the state with a strictly higher one signed by both parties. Output 0 keeps the roots, the credit bit and the liquidation bond. The old supersession bond goes to the drip at 2. The new one doubles from $10 at hop 2 through hop 16 and stays level thereafter. Outputs 1 and 3 keep the anchor and liquidation clock. No escrow or receipt moves.",
+        "leaf": "liquidation",
+        "name": "challenge_higher_state",
+        "who": "anyone"
+      },
+      {
+        "effect": "Before clock maturity, after the earliest message plus 7200 seconds, refund the challenger at 2 and pay the liquidation bond to the trader at 9. Return to the ordinary contest at hop 1 with no bond, the clock floor set to the authorized time and all active escrows carried.",
+        "leaf": "liquidation",
+        "name": "abort_stale_liq",
+        "who": "the trader or two of three trader watchtowers"
+      },
+      {
+        "effect": "After 60 blocks at hops 0 and 1 or 30 thereafter, with a mature clock or its own 30 blocks, refund the challenger. A stale or solvent state gives the trader the liquidation bond and resumes the ordinary contest at hop 1. Otherwise burn both atoms and settle PnL before penalties, sweeping auxiliary coins and then Bitcoin. Release or certify the receipt and escrow or return the release bond.",
+        "leaf": "liquidation",
+        "name": "finalize_liquidation",
+        "who": "anyone"
+      },
+      {
+        "effect": "After 180 blocks on this input, refund the challenger and slash the liquidation bond to the trader. Return to the ordinary contest at hop 1 with no bond. Carry the escrows and leave the receipt alone. No oracle openings.",
+        "leaf": "liquidation",
+        "name": "liq_withhold_timeout",
+        "who": "anyone"
+      }
+    ],
+    "slots": [
+      {
+        "label": "The funding epoch, its 8 bytes little-endian: epoch 1 is 0100000000000000",
+        "name": "FUNDING_EPOCH_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "SHA256 of the epoch's 887 bytes of terms: watchtowers, payout scripts, scale, bond, auxiliary assets, catalog root, signers and pledge",
+        "name": "EPOCH_DATA_HASH",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "The Arca operator's x-only key, which no path here checks a signature by",
+        "name": "OPERATOR_KEY",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "The VTXO's expiry height in Arca, its 4 bytes little-endian",
+        "name": "EXPIRY_HEIGHT_LE",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "The VTXO's exit delay in Arca, its 2 bytes little-endian",
+        "name": "EXIT_DELTA_LE",
+        "role": "number",
+        "type": "u16"
+      },
+      {
+        "label": "Settlement atoms before either bond, little-endian",
+        "name": "SETTLE_TOTAL_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "The fee of the Arca transaction that lands the vault, 8 bytes little-endian",
+        "name": "EXIT_FEE_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "1 while a Bitcoin pledge is registered",
+        "name": "PLEDGE_PRESENT",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "The registered pledge's token; zero without one",
+        "name": "PLEDGE_TOKEN_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "The least staker fees a state of this epoch may hold, 8 bytes little-endian",
+        "name": "COMMITTED_FEE_FLOOR_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "Digest of the highest co-signed state submitted so far",
+        "name": "STATE_DIGEST",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Challenge count, little-endian",
+        "name": "HOP_LE",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Refundable settlement atoms, little-endian",
+        "name": "CHALLENGER_BOND_BAL_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "SHA256 of the refund script, zero without a bond",
+        "name": "CHALLENGER_SPK_HASH",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Signer index at place 1, from 1 to 7 in ascending order",
+        "name": "INDEX_1",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "Time of message 1, little-endian",
+        "name": "TIME_1_LE",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Markets root of message 1",
+        "name": "ROOT_1",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Signer index at place 2, from 1 to 7 in ascending order",
+        "name": "INDEX_2",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "Time of message 2, little-endian",
+        "name": "TIME_2_LE",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Markets root of message 2",
+        "name": "ROOT_2",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Signer index at place 3, from 1 to 7 in ascending order",
+        "name": "INDEX_3",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "Time of message 3, little-endian",
+        "name": "TIME_3_LE",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Markets root of message 3",
+        "name": "ROOT_3",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Signer index at place 4, from 1 to 7 in ascending order",
+        "name": "INDEX_4",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "Time of message 4, little-endian",
+        "name": "TIME_4_LE",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Markets root of message 4",
+        "name": "ROOT_4",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "Signer index at place 5, from 1 to 7 in ascending order",
+        "name": "INDEX_5",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "Time of message 5, little-endian",
+        "name": "TIME_5_LE",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Markets root of message 5",
+        "name": "ROOT_5",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "1 if the pledge counted at initiation, 0 otherwise",
+        "name": "BTC_CREDIT_ACTIVE_T0",
+        "role": "number",
+        "type": "u8"
+      }
+    ],
+    "summary": "The liquidation contest of a SeqDEX perpetuals vault. Its five original roots and Bitcoin credit bit stay fixed across higher signed states. Input 0 holds the settlement coins and both bonds, input 1 the sibling anchor and input 2 the liquidation clock.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "liquidation",
+          "simplicity": {
+            "cmr": "10fa6cf17bf91575bf26581a43a74f7eaa204b561ea8caa26daebd4ccf678766",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 206737,
+            "source": "seqdex_perp_liq_contest.simf",
+            "source_sha256": "1068b831598806c0223516d5e999a61801a01979d478ab92ae11de45f7f2504a",
+            "witness": [
+              {
+                "name": "VAULT_ID",
+                "source": "param:VAULT_ID",
+                "type": "u256"
+              },
+              {
+                "name": "FUNDING_EPOCH_LE",
+                "source": "slot:FUNDING_EPOCH_LE",
+                "type": "u64"
+              },
+              {
+                "name": "EPOCH_DATA_HASH",
+                "source": "slot:EPOCH_DATA_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "TRADER_KEY",
+                "source": "param:TRADER_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "CLEARING_KEY",
+                "source": "param:CLEARING_KEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "OPERATOR_KEY",
+                "source": "slot:OPERATOR_KEY",
+                "type": "u256"
+              },
+              {
+                "name": "CMR_SET_HASH",
+                "source": "param:CMR_SET_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "EXPIRY_HEIGHT_LE",
+                "source": "slot:EXPIRY_HEIGHT_LE",
+                "type": "u32"
+              },
+              {
+                "name": "EXIT_DELTA_LE",
+                "source": "slot:EXIT_DELTA_LE",
+                "type": "u16"
+              },
+              {
+                "name": "SETTLE_ASSET",
+                "source": "param:SETTLE_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "SETTLE_TOTAL_LE",
+                "source": "slot:SETTLE_TOTAL_LE",
+                "type": "u64"
+              },
+              {
+                "name": "EXIT_FEE_LE",
+                "source": "slot:EXIT_FEE_LE",
+                "type": "u64"
+              },
+              {
+                "name": "VAULT_TOKEN_ASSET",
+                "source": "param:VAULT_TOKEN_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "PLEDGE_PRESENT",
+                "source": "slot:PLEDGE_PRESENT",
+                "type": "u8"
+              },
+              {
+                "name": "PLEDGE_TOKEN_ASSET",
+                "source": "slot:PLEDGE_TOKEN_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "COMMITTED_FEE_FLOOR_LE",
+                "source": "slot:COMMITTED_FEE_FLOOR_LE",
+                "type": "u64"
+              },
+              {
+                "name": "STATE_DIGEST",
+                "source": "slot:STATE_DIGEST",
+                "type": "u256"
+              },
+              {
+                "name": "HOP_LE",
+                "source": "slot:HOP_LE",
+                "type": "u32"
+              },
+              {
+                "name": "CHALLENGER_BOND_BAL_LE",
+                "source": "slot:CHALLENGER_BOND_BAL_LE",
+                "type": "u64"
+              },
+              {
+                "name": "CHALLENGER_SPK_HASH",
+                "source": "slot:CHALLENGER_SPK_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "INDEX_1",
+                "source": "slot:INDEX_1",
+                "type": "u8"
+              },
+              {
+                "name": "TIME_1_LE",
+                "source": "slot:TIME_1_LE",
+                "type": "u32"
+              },
+              {
+                "name": "ROOT_1",
+                "source": "slot:ROOT_1",
+                "type": "u256"
+              },
+              {
+                "name": "INDEX_2",
+                "source": "slot:INDEX_2",
+                "type": "u8"
+              },
+              {
+                "name": "TIME_2_LE",
+                "source": "slot:TIME_2_LE",
+                "type": "u32"
+              },
+              {
+                "name": "ROOT_2",
+                "source": "slot:ROOT_2",
+                "type": "u256"
+              },
+              {
+                "name": "INDEX_3",
+                "source": "slot:INDEX_3",
+                "type": "u8"
+              },
+              {
+                "name": "TIME_3_LE",
+                "source": "slot:TIME_3_LE",
+                "type": "u32"
+              },
+              {
+                "name": "ROOT_3",
+                "source": "slot:ROOT_3",
+                "type": "u256"
+              },
+              {
+                "name": "INDEX_4",
+                "source": "slot:INDEX_4",
+                "type": "u8"
+              },
+              {
+                "name": "TIME_4_LE",
+                "source": "slot:TIME_4_LE",
+                "type": "u32"
+              },
+              {
+                "name": "ROOT_4",
+                "source": "slot:ROOT_4",
+                "type": "u256"
+              },
+              {
+                "name": "INDEX_5",
+                "source": "slot:INDEX_5",
+                "type": "u8"
+              },
+              {
+                "name": "TIME_5_LE",
+                "source": "slot:TIME_5_LE",
+                "type": "u32"
+              },
+              {
+                "name": "ROOT_5",
+                "source": "slot:ROOT_5",
+                "type": "u256"
+              },
+              {
+                "name": "BTC_CREDIT_ACTIVE_T0",
+                "source": "slot:BTC_CREDIT_ACTIVE_T0",
+                "type": "u8"
+              },
+              {
+                "name": "CONTEST_CMR",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "HEAD",
+                "source": "spender",
+                "type": "((u64, u32, u32), (u64, u64, u64, u64), u128, (Option<(u64, u64)>, Option<(u64, u64)>), Option<(u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256)>, u8)"
+              },
+              {
+                "name": "TERMS",
+                "source": "spender",
+                "type": "(((Pubkey, Pubkey, Pubkey), (Pubkey, Pubkey, Pubkey)), (u256, u256), (u8, u64, u16), (Option<(u256, u16, u8, (u16, u16), u64)>, Option<(u256, u16, u8, (u16, u16), u64)>), u256, [(Pubkey, u256); 7], u256)"
+              },
+              {
+                "name": "MATURED",
+                "source": "spender",
+                "type": "u8"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<(((u64, u32, u32), (u64, u64, u64, u64), u128, (Option<(u64, u64)>, Option<(u64, u64)>), Option<(u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256)>, u8), (Option<(u16, u64, u64, u128)>, List<(u16, u64, u64, u128), 16>), (Option<(u16, u64, u64, u128)>, List<(u16, u64, u64, u128), 16>), (Signature, Signature), u256, u8), Either<((Option<(u16, u64, u64, u128)>, List<(u16, u64, u64, u128), 16>), Option<(u32, Either<Signature, (Option<Signature>, Option<Signature>, Option<Signature>)>)>), (Option<(u256, u8, u8)>, Either<(Option<(u16, u64, u64, u128)>, List<(u16, u64, u64, u128), 16>), ((u64, u64), (u64, u64), u64)>)>>"
+              },
+              {
+                "name": "COLLATERAL",
+                "source": "spender",
+                "type": "(Option<(((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]), [(u64, u64, u128, u8, [u256; 8]); 5])>, Option<(((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]), [(u64, u64, u128, u8, [u256; 8]); 5])>, Option<(((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]), [(u64, u64, u128, u8, [u256; 8]); 5])>)"
+              },
+              {
+                "name": "BOOK",
+                "source": "spender",
+                "type": "(Option<((u16, u64, u64, u128), (((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]), [(u64, u64, u128, u8, [u256; 8]); 5]))>, List<((u16, u64, u64, u128), (((u256, u256), u8, (u16, u16, u16, u16), u8, [u256; 8]), [(u64, u64, u128, u8, [u256; 8]); 5])), 16>)"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "VAULT_ID",
+            "FUNDING_EPOCH_LE",
+            "EPOCH_DATA_HASH",
+            "TRADER_KEY",
+            "CLEARING_KEY",
+            "OPERATOR_KEY",
+            "CMR_SET_HASH",
+            "EXPIRY_HEIGHT_LE",
+            "EXIT_DELTA_LE",
+            "SETTLE_ASSET",
+            "SETTLE_TOTAL_LE",
+            "EXIT_FEE_LE",
+            "VAULT_TOKEN_ASSET",
+            "PLEDGE_PRESENT",
+            "PLEDGE_TOKEN_ASSET",
+            "COMMITTED_FEE_FLOOR_LE",
+            "STATE_DIGEST",
+            "HOP_LE",
+            "CHALLENGER_BOND_BAL_LE",
+            "CHALLENGER_SPK_HASH",
+            "INDEX_1",
+            "TIME_1_LE",
+            "ROOT_1",
+            "INDEX_2",
+            "TIME_2_LE",
+            "ROOT_2",
+            "INDEX_3",
+            "TIME_3_LE",
+            "ROOT_3",
+            "INDEX_4",
+            "TIME_4_LE",
+            "ROOT_4",
+            "INDEX_5",
+            "TIME_5_LE",
+            "ROOT_5",
+            "BTC_CREDIT_ACTIVE_T0"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "4fb3f017c1989edd3abc50d013fb06264deb1d8e4db95d067cda10a3102a2ade",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

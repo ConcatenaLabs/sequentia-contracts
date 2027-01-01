@@ -1,0 +1,583 @@
+/* The liquidation contest's commitments, clock and settlement. Amounts in
+ * the book are in units of 10^-8 dollar. Only payments are in whole atoms. */
+
+type LiqBid = (u32, u64, u256);
+type LiqSnapshot = ([PerpRoot; 5], u8);
+type LiqAssets = ((u256, u64), (u256, u64));
+type LiqQuorum = (Option<Signature>, Option<Signature>, Option<Signature>);
+type LiqAuth = Either<Signature, LiqQuorum>;
+
+fn liq_prefix(v: PerpVault, digest: u256, bid: LiqBid) -> Ctx8 {
+    let (hop, bond, payee): LiqBid = bid;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(perp_vault_data(v), digest);
+    jet::sha_256_ctx_8_add_32(perp_u64(perp_u32(ctx, hop), bond), payee)
+}
+
+fn liq_data(v: PerpVault, digest: u256, bid: LiqBid, snapshot: LiqSnapshot) -> Ctx8 {
+    let (roots, credit): LiqSnapshot = snapshot;
+    jet::sha_256_ctx_8_add_1(array_fold::<perp_add_root, 5>(roots, liq_prefix(v, digest, bid)), credit)
+}
+
+/* Only the escalation stops at sixteen. Both scales divide $10 exactly. */
+fn liq_bond(hop: u32, scale: u64) -> u64 {
+    match jet::lt_32(hop, 2) {
+        true => 0,
+        false => {
+            let (borrow, power): (bool, u32) = jet::subtract_32(jet::min_32(hop, 16), 2);
+            jet::left_shift_64(jet::rightmost_32_8(power), jet::divide_64(1000000000, scale))
+        },
+    }
+}
+
+/* The four buckets, fee floor and pledge token must still be the vault's. */
+fn liq_head(v: PerpVault, head: PerpHead) -> Ctx8 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (vault, epoch, terms): (u256, u64, u256) = ids;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (present, pledge_token): (u8, u256) = pledge;
+    let (times, buckets, realized, aux, pledged, count): PerpHead = head;
+    let (trader, reserve, fees, release_bond): (u64, u64, u64, u64) = buckets;
+    assert!(jet::eq_64(perp_plus(perp_plus(trader, reserve), perp_plus(fees, release_bond)), total));
+    assert!(jet::le_64(floor, fees));
+    match pledged {
+        Some(p: PerpPledge) => {
+            let (asset, registration, sats, coin, users, spk, h_rel, heights, least, q_vault): PerpPledge = p;
+            assert!(jet::eq_8(present, 1));
+            assert!(jet::eq_256(asset, pledge_token));
+        },
+        None => {
+            assert!(jet::eq_8(present, 0));
+            assert!(jet::eq_256(pledge_token, 0));
+        },
+    };
+    perp_state_head(vault, epoch, head)
+}
+
+/* Input 0 and its sibling, then the clock which can have moved on its own. */
+fn liq_inputs(v: PerpVault, amount: u64, clock: u256) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    assert!(jet::eq_32(jet::current_index(), 0));
+    let (txid, at): (u256, u32) = jet::current_prev_outpoint();
+    let (sibling, index): (u256, u32) = unwrap(jet::input_prev_outpoint(1));
+    assert!(jet::eq_32(at, 0));
+    assert!(jet::eq_256(sibling, txid));
+    assert!(jet::eq_32(index, 1));
+    let (asset, atoms): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(asset, settle));
+    assert!(jet::eq_64(atoms, amount));
+    perp_require_input(1, token, 1, perp_anchor_script(v));
+    perp_require_input(2, token, 1, clock);
+}
+
+fn liq_clock(v: PerpVault, watch: PerpWatch, earliest: u32, matured: u8) -> u256 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (trader, clearing, operator): (Pubkey, Pubkey, u256) = keys;
+    assert!(jet::le_8(matured, 1));
+    let ctx: Ctx8 = perp_add_pair(perp_companion_data(v), perp_anchor_cmr(), set);
+    let ctx: Ctx8 = perp_add_watch(perp_add_pair(ctx, perp_contest_clock_cmr(), trader), watch);
+    perp_program(perp_liq_clock_cmr(), jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_4(ctx, earliest), matured))
+}
+
+/* This is the companion's input. The principal's own wait uses rel_lock_blocks. */
+fn liq_ready(matured: u8) {
+    match jet::eq_8(matured, 1) {
+        true => (),
+        false => {
+            assert!(jet::le_32(2, jet::version()));
+            match unwrap(jet::parse_sequence(unwrap(jet::input_sequence(2)))) {
+                Left(d: u16) => assert!(jet::le_16(30, d)),
+                Right(seconds: u16) => panic!(),
+            };
+        },
+    }
+}
+
+fn liq_signed(key: Pubkey, digest: u256, sig: Option<Signature>) -> u1 {
+    match sig {
+        Some(s: Signature) => {
+            jet::bip_0340_verify((key, digest), s);
+            1
+        },
+        None => 0,
+    }
+}
+
+/* The very same authorization as the clock's ABORT_STALE_LIQ. Its ordinary
+ * co-spend can also make a contest clock, so the principal checks it here. */
+fn liq_abort(trader: Pubkey, watch: PerpWatch, earliest: u32, matured: u8, now: u32, auth: LiqAuth) {
+    assert!(jet::eq_8(matured, 0));
+    let (carry, stale): (bool, u32) = jet::add_32(earliest, 7200);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    assert!(jet::lt_32(stale, now));
+    assert!(jet::le_32(500000000, now));
+    jet::check_lock_time(now);
+    let (txid, vout): (u256, u32) = unwrap(jet::input_prev_outpoint(2));
+    let ctx: Ctx8 = perp_tagged(0xa297ef6d385178d4ff7e378d5028caf583ab95ef1bac787c3b918991db648771);
+    let ctx: Ctx8 = perp_add_pair(jet::sha_256_ctx_8_add_1(ctx, 1), jet::genesis_block_hash(), txid);
+    let digest: u256 = jet::sha_256_ctx_8_finalize(perp_u32(jet::sha_256_ctx_8_add_4(ctx, vout), now));
+    match auth {
+        Left(sig: Signature) => jet::bip_0340_verify((trader, digest), sig),
+        Right(sigs: LiqQuorum) => {
+            let (a, b, c): PerpWatch = watch;
+            let (sa, sb, sc): LiqQuorum = sigs;
+            let votes: u1 = jet::maj_1(liq_signed(a, digest, sa), liq_signed(b, digest, sb), liq_signed(c, digest, sc));
+            assert!(jet::eq_1(votes, 1));
+        },
+    }
+}
+
+/* An auxiliary asset that has a balance goes on in the same escrow. */
+fn liq_carry(v: PerpVault, at: u32, aux: (u256, u64)) {
+    let (asset, balance): (u256, u64) = aux;
+    match jet::eq_64(balance, 0) {
+        true => (),
+        false => out_require(at, asset, balance, perp_escrow(v, asset)),
+    }
+}
+
+/* How many inputs are the escrow of the first auxiliary asset, of the second,
+ * and the pledge's token. */
+type LiqSeen = (u8, u8, u8);
+
+/* Input j, when there is one. An escrow of this vault and epoch, of any asset, is
+ * one of the two whole balances, and the pledge's token is at `receipt`. */
+fn liq_scan_input(seen: LiqSeen, ctx: (PerpVault, LiqAssets, u256), j: u4) -> Either<(), LiqSeen> {
+    let i: u32 = <(u16, u16)>::into((0, <(u8, u8)>::into((0, <(u4, u4)>::into((0, j))))));
+    match jet::lt_32(i, jet::num_inputs()) {
+        true => {
+            let (v, aux, receipt): (PerpVault, LiqAssets, u256) = ctx;
+            let ((asset1, balance1), (asset2, balance2)): LiqAssets = aux;
+            let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+            let (present, pledge_token): (u8, u256) = pledge;
+            let (n1, n2, n3): LiqSeen = seen;
+            let (asset, amount, script): (u256, u64, u256) = perp_read_input(i);
+            let escrow: u1 = <bool>::into(jet::eq_256(script, perp_escrow(v, asset)));
+            let first: u1 = jet::and_1(<bool>::into(jet::eq_256(asset, asset1)), <bool>::into(jet::eq_64(amount, balance1)));
+            let second: u1 = jet::and_1(<bool>::into(jet::eq_256(asset, asset2)), <bool>::into(jet::eq_64(amount, balance2)));
+            assert!(jet::eq_1(jet::or_1(jet::complement_1(escrow), jet::or_1(first, second)), 1));
+            let pledged: u1 = <bool>::into(jet::eq_256(asset, pledge_token));
+            let in_receipt: u1 = jet::and_1(<bool>::into(jet::eq_256(script, receipt)), <bool>::into(jet::eq_64(amount, 1)));
+            assert!(jet::eq_1(jet::or_1(jet::complement_1(pledged), in_receipt), 1));
+            let (carry, n1): (bool, u8) = jet::full_add_8(<u1>::into(jet::and_1(escrow, first)), n1, 0);
+            let (carry, n2): (bool, u8) = jet::full_add_8(<u1>::into(jet::and_1(escrow, second)), n2, 0);
+            let (carry, n3): (bool, u8) = jet::full_add_8(<u1>::into(pledged), n3, 0);
+            Right((n1, n2, n3))
+        },
+        false => Right(seen),
+    }
+}
+
+/* At most 16 inputs, every one explicit and clean. Each auxiliary asset with a
+ * balance is spent once from its escrow, no other escrow of this epoch is, and
+ * the pledge's token is spent `receipts` times. */
+fn liq_scan_inputs(v: PerpVault, aux: LiqAssets, receipt: u256, receipts: u8) {
+    let ((asset1, balance1), (asset2, balance2)): LiqAssets = aux;
+    assert!(jet::le_32(jet::num_inputs(), 16));
+    match for_while::<liq_scan_input>((0, 0, 0), (v, aux, receipt)) {
+        Left(none: ()) => panic!(),
+        Right(seen: LiqSeen) => {
+            let (n1, n2, n3): LiqSeen = seen;
+            assert!(jet::eq_8(n1, jet::left_pad_low_1_8(<bool>::into(jet::some_64(balance1)))));
+            assert!(jet::eq_8(n2, jet::left_pad_low_1_8(<bool>::into(jet::some_64(balance2)))));
+            assert!(jet::eq_8(n3, receipts));
+        },
+    }
+}
+
+/* One opening per market supplies both margin tests and the settlement.
+ * Keep mark gains and losses apart from margin so the waterfall can net them. */
+type LiqEntry = (PerpPosition, PerpOpening);
+type LiqBook = (Option<LiqEntry>, List<LiqEntry, 16>);
+type LiqCollateral = (Option<PerpOpening>, Option<PerpOpening>, Option<PerpOpening>);
+type LiqPair = (u128, u128);
+type LiqWalk = ((Ctx8, u16, u8), PerpRoots, LiqPair, LiqPair, LiqPair);
+
+fn liq_rate(notional: u128, rate: u16) -> u128 {
+    let (due, left): (u128, u1) = perp_div(perp_mul(notional, jet::left_pad_low_16_64(rate)), 10000);
+    perp_round_up(due, left)
+}
+
+fn liq_position(entry: LiqEntry, acc: LiqWalk) -> LiqWalk {
+    let (state, roots, pnl, average, charges): LiqWalk = acc;
+    let (gain, loss): LiqPair = pnl;
+    let (margin, target): LiqPair = charges;
+    let (position, opening): LiqEntry = entry;
+    let (id, quantity, price, entry_funding): PerpPosition = position;
+    let view: PerpView = perp_view(roots, id, opening);
+    let (unit, decimals, maintenance, prices, funding): PerpView = view;
+    let (mark, twap): (u64, u64) = prices;
+    let (market, quotes): PerpOpening = opening;
+    let (feed, d, rates, regime, proof): PerpMarket = market;
+    let (initial, mmr, penalty, beta): (u16, u16, u16, u16) = rates;
+    let (short, size): (bool, u64) = perp_sign_64(quantity);
+    let (n, remainder): (u128, u1) = perp_div_unit(jet::multiply_64(size, mark), unit);
+    let n: u128 = perp_round_up(n, remainder);
+    let charges: LiqPair = (wide_add(margin, liq_rate(n, maintenance)), wide_add(target, liq_rate(n, penalty)));
+
+    // The signed floor in perp_hold, before adding maintenance.
+    let now: u128 = wide_add(perp_q32(mark), perp_bias(entry_funding));
+    let then: u128 = wide_add(perp_q32(price), funding);
+    let (fell, change): (bool, u128) = perp_distance(now, then);
+    let (value, dropped): (u128, u1) = perp_mul_q32(change, size);
+    let (value, left): (u128, u1) = perp_div_unit(value, unit);
+    let pnl: LiqPair = match <u1>::into(jet::xor_1(<bool>::into(short), <bool>::into(fell))) {
+        true => (gain, wide_add(loss, perp_round_up(value, jet::or_1(dropped, left)))),
+        false => (wide_add(gain, value), loss),
+    };
+    (perp_add_position(position, state), roots, pnl, perp_hold(average, twap, position, view), charges)
+}
+
+fn liq_aux(book: PerpBook, roots: PerpRoots, aux: Option<PerpAuxTerms>, opening: Option<PerpOpening>) -> (PerpBook, u64) {
+    match opening {
+        Some(market: PerpOpening) => {
+            let (asset, id, d, weights, balance): PerpAuxTerms = unwrap(aux);
+            let (initial, maintenance): (u16, u16) = weights;
+            let view: PerpView = perp_view(roots, id, market);
+            let (unit, decimals, rate, prices, funding): PerpView = view;
+            let (mark, twap): (u64, u64) = prices;
+            assert!(jet::eq_8(decimals, d));
+            (perp_collateral(book, balance, maintenance, view), mark)
+        },
+        None => {
+            match aux {
+                Some(a: PerpAuxTerms) => {
+                    let (asset, id, d, weights, balance): PerpAuxTerms = a;
+                    assert!(jet::eq_64(balance, 0));
+                },
+                None => (),
+            };
+            (book, 0)
+        },
+    }
+}
+
+/* The liquidation predicate, nettable mark PnL, junior claim and three marks. */
+type LiqValue = (u1, LiqPair, u128, (u64, u64, u64));
+
+fn liq_value(head: PerpHead, start: Ctx8, digest: u256, terms: PerpTerms, snapshot: LiqSnapshot, collateral: LiqCollateral, positions: LiqBook) -> LiqValue {
+    let (times, buckets, realized, held, pledged, count): PerpHead = head;
+    let (trader, reserve, fees, release_bond): (u64, u64, u64, u64) = buckets;
+    let (watch, payouts, scale, specs, catalog, signers, static_hash): PerpTerms = terms;
+    let (settle_scale, bond, fee_bps): (u8, u64, u16) = scale;
+    let (first, second): (Option<PerpAuxTerms>, Option<PerpAuxTerms>) = specs;
+    let (signed, credit): LiqSnapshot = snapshot;
+    let roots: PerpRoots = (catalog, perp_root_hashes(signed));
+    let (m1, m2, bitcoin): LiqCollateral = collateral;
+    let book: PerpBook = perp_cash(trader, jet::left_pad_low_8_64(settle_scale), 0);
+    let (book, p1): (PerpBook, u64) = liq_aux(book, roots, first, m1);
+    let (book, p2): (PerpBook, u64) = liq_aux(book, roots, second, m2);
+    // Expired credit still needs a mark for the seizure calculation.
+    let (book, btc): (PerpBook, u64) = match pledged {
+        Some(p: PerpPledge) => {
+            let (asset, registration, sats, coin, users, spk, h_rel, heights, least, q_vault): PerpPledge = p;
+            let view: PerpView = perp_view(roots, 0, unwrap(bitcoin));
+            let (unit, decimals, rate, prices, funding): PerpView = view;
+            let (mark, twap): (u64, u64) = prices;
+            let weight: u16 = match jet::eq_8(credit, 1) {
+                true => 9500,
+                false => 0,
+            };
+            (perp_collateral(book, sats, weight, view), mark)
+        },
+        None => {
+            assert!(is_none::<PerpOpening>(bitcoin));
+            (book, 0)
+        },
+    };
+    let ((cash, zero), (avg, none)): PerpBook = book;
+    let ((gain, loss), other): PerpBook = perp_cash(0, 1, realized);
+    let walk: LiqWalk = ((start, 0, 0), roots, (gain, loss), (wide_add(avg, gain), loss), (0, 0));
+    let (one, rest): LiqBook = positions;
+    let walk: LiqWalk = match one {
+        Some(entry: LiqEntry) => liq_position(entry, walk),
+        None => walk,
+    };
+    let (state, same, pnl, average, charges): LiqWalk = fold::<liq_position, 16>(rest, walk);
+    let (ctx, next, n): (Ctx8, u16, u8) = state;
+    assert!(jet::eq_8(n, count));
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), digest));
+    let (gain, loss): LiqPair = pnl;
+    let (margin, target): LiqPair = charges;
+    let below: u1 = perp_below(((wide_add(cash, gain), wide_add(loss, margin)), average));
+    (below, pnl, target, (p1, p2, btc))
+}
+
+/* Emit positive payments consecutively. At most thirteen outputs are needed. */
+fn liq_pay(at: u32, asset: u256, amount: u64, script: u256) -> u32 {
+    match jet::some_64(amount) {
+        true => {
+            out_require(at, asset, amount, script);
+            let (carry, next): (bool, u32) = jet::increment_32(at);
+            next
+        },
+        false => at,
+    }
+}
+
+fn liq_minus(a: u64, b: u64) -> u64 {
+    let (borrow, result): (bool, u64) = jet::subtract_64(a, b);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    result
+}
+
+fn liq_excess(a: u128, b: u128) -> u128 {
+    match wide_lt(a, b) {
+        true => 0,
+        false => wide_sub(a, b),
+    }
+}
+
+/* min(cap, debt / scale), rounded up for losses and penalties. */
+fn liq_cash(debt: u128, scale: u64, cap: u64, up: u1) -> u64 {
+    match wide_le(jet::multiply_64(cap, scale), debt) {
+        true => cap,
+        false => {
+            // cap <= 4 * 10^16 and scale <= 100.
+            let (high, low): (u64, u64) = <u128>::into(debt);
+            assert!(jet::eq_64(high, 0));
+            let (q, r): (u64, u64) = jet::div_mod_64(low, scale);
+            perp_plus(q, jet::left_pad_low_1_64(jet::and_1(up, <bool>::into(jet::some_64(r)))))
+        },
+    }
+}
+
+fn liq_partition(t: u64, l: u64, scale: u64, pnl: LiqPair, target: u128) -> ((u64, u64, u64), LiqPair) {
+    let (gain, loss): LiqPair = pnl;
+    let (negative, amount): (bool, u128) = perp_distance(gain, loss);
+    let (t1, l1, senior, remaining): (u64, u64, u128, u128) = match negative {
+        true => {
+            let d: u64 = liq_cash(amount, scale, t, 1);
+            let paid: u128 = jet::multiply_64(d, scale);
+            (liq_minus(t, d), perp_plus(l, d), liq_excess(amount, paid), liq_excess(target, liq_excess(paid, amount)))
+        },
+        false => {
+            let d: u64 = liq_cash(amount, scale, l, 0);
+            (perp_plus(t, d), liq_minus(l, d), 0, target)
+        },
+    };
+    let penalty: u64 = liq_cash(remaining, scale, t1, 1);
+    let drip: u64 = jet::divide_64(penalty, 5);
+    let junior: u128 = liq_excess(remaining, jet::multiply_64(penalty, scale));
+    ((liq_minus(t1, penalty), perp_plus(l1, liq_minus(penalty, drip)), drip), (senior, junior))
+}
+
+/* Verify min(cap, ceil(debt * unit / price)) without ever scaling an
+ * unbounded deficit. If the last atom covers the debt, its predecessor must
+ * fall short. Otherwise all atoms must have been taken. */
+fn liq_take(debt: u128, unit: (u32, u32), price: u64, cap: u64, take: u64) -> u128 {
+    assert!(jet::le_64(take, cap));
+    let (value, fraction): (u128, u1) = perp_div_unit(jet::multiply_64(take, price), unit);
+    match wide_lt(value, debt) {
+        true => assert!(jet::eq_64(take, cap)),
+        false => match jet::some_64(take) {
+            true => {
+                let (a, b): (u32, u32) = unit;
+                let before: u128 = jet::multiply_64(liq_minus(take, 1), price);
+                assert!(wide_lt(before, perp_mul(debt, jet::multiply_32(a, b))));
+            },
+            false => (),
+        },
+    };
+    value
+}
+
+type LiqTakes = ((u64, u64), (u64, u64), u64);
+
+fn liq_sweep(at: u32, debt: LiqPair, payouts: (u256, u256), aux: Option<PerpAuxTerms>, price: u64, takes: (u64, u64)) -> (u32, LiqPair) {
+    let (senior, junior): LiqPair = debt;
+    let (trader, clearing): (u256, u256) = payouts;
+    let (s, j): (u64, u64) = takes;
+    match aux {
+        Some(a: PerpAuxTerms) => {
+            let (asset, market, decimals, weights, balance): PerpAuxTerms = a;
+            let unit: (u32, u32) = perp_unit(decimals);
+            let paid: u128 = liq_take(senior, unit, price, balance, s);
+            let junior: u128 = liq_excess(junior, liq_excess(paid, senior));
+            let left: u64 = liq_minus(balance, s);
+            let fine: u128 = liq_take(junior, unit, price, left, j);
+            let drip: u64 = jet::divide_64(j, 5);
+            let at: u32 = liq_pay(at, asset, perp_plus(s, liq_minus(j, drip)), clearing);
+            let at: u32 = liq_pay(at, asset, drip, perp_drip_script());
+            let at: u32 = liq_pay(at, asset, liq_minus(left, j), trader);
+            (at, (liq_excess(senior, paid), liq_excess(junior, fine)))
+        },
+        None => (at, debt),
+    }
+}
+
+/* Bitcoin TapLeaf of <144> CSV DROP <trader> CHECKSIG, 39 bytes. */
+fn liq_surplus_key(trader: u256) -> u256 {
+    let ctx: Ctx8 = perp_tagged(0xaeea8fdc4208983105734b58081d1e2638d35f1cb54008d4d357ca03be78e9ee);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0xc027029000b27520);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_32(ctx, trader), 0xac);
+    perp_btc_key(jet::sha_256_ctx_8_finalize(ctx))
+}
+
+/* SHA256 of the serialized Bitcoin outputs without an output count. */
+fn liq_outputs(spk: List<u8, 64>, trader: u256, sats: u64, raw: u64) -> u256 {
+    let surplus: u64 = liq_minus(sats, raw);
+    let dust: bool = jet::lt_64(surplus, 330);
+    let seize: u64 = match dust {
+        true => sats,
+        false => raw,
+    };
+    let ctx: Ctx8 = perp_u64(jet::sha_256_ctx_8_init(), seize);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, fold::<perp_count_byte, 64>(spk, 0));
+    let ctx: Ctx8 = fold::<perp_add_byte, 64>(spk, ctx);
+    let ctx: Ctx8 = match dust {
+        true => ctx,
+        false => {
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(perp_u64(ctx, surplus), 0x22);
+            jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_2(ctx, 0x5120), liq_surplus_key(trader))
+        },
+    };
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+fn liq_certified(v: PerpVault, receipt: PerpReceipt, expected: u256) -> u256 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (vault, epoch, terms): (u256, u64, u256) = ids;
+    let (static_hash, credit_expired, seize_expired): PerpReceipt = receipt;
+    let ctx: Ctx8 = perp_add_pair(jet::sha_256_ctx_8_init(), token, perp_anchor_cmr());
+    let ctx: Ctx8 = perp_add_pair(ctx, set, 0xa784e8cde1b0f480c5109eb7d7800127a3f0515110a7d6390146851b91c719a8);
+    let binding: u256 = jet::sha_256_ctx_8_finalize(ctx);
+    let ctx: Ctx8 = perp_u64(perp_add_pair(jet::tapdata_init(), static_hash, binding), epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_add_1(ctx, credit_expired), seize_expired);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_1(ctx, 2), expected);
+    perp_program(0xbff929f0fa17d2b14baa4fb4230e202f2380073d88d15c80c1f72a661a0d8c40, ctx)
+}
+
+/* The receipt and the portion of the release bond returned to the maker. */
+fn liq_bitcoin(v: PerpVault, payouts: (u256, u256), at: u32, p: PerpPledge, receipt: PerpReceipt, bond: u64, price: u64, debt: LiqPair, raw: u64) -> u64 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (trader, clearing): (u256, u256) = payouts;
+    let (asset, registration, sats, coin, users, spk, h_rel, heights, least, q_vault): PerpPledge = p;
+    let (btc_trader, btc_clearing): (u256, u256) = users;
+    let (static_hash, credit_expired, seize_expired): PerpReceipt = receipt;
+    let (senior, junior): LiqPair = debt;
+    let value: u128 = liq_take(wide_add(senior, junior), (1, 100000000), price, sats, raw);
+    let release: u1 = jet::or_1(<bool>::into(jet::lt_64(raw, 330)), <bool>::into(jet::eq_8(seize_expired, 1)));
+    match <u1>::into(release) {
+        true => {
+            let ctx: Ctx8 = perp_add_pair(perp_add_pair(jet::tapdata_init(), settle, h_rel), clearing, trader);
+            let escrow: u256 = perp_program(0xa42318be9f7224681887495857e48e818b08f1a18d72a2e376d356d1ca4e1a83, ctx);
+            let next: u32 = liq_pay(at, asset, 1, perp_receipt_script(v, receipt, 1));
+            out_require(next, settle, bond, escrow);
+            0
+        },
+        false => {
+            let outputs: u256 = liq_outputs(spk, btc_trader, sats, raw);
+            out_require(at, asset, 1, liq_certified(v, receipt, outputs));
+            bond
+        },
+    }
+}
+
+/* Output 0 always pays the maker, 1 burns both atoms. Output 2, if needed,
+ * refunds the winning challenger. All other payments skip zero amounts. */
+fn liq_settle(v: PerpVault, terms: PerpTerms, head: PerpHead, at: u32, receipt: Option<PerpReceipt>, valuation: LiqValue, takes: LiqTakes) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (watch, payouts, scale, specs, catalog, signers, static_hash): PerpTerms = terms;
+    let (trader, clearing): (u256, u256) = payouts;
+    let (settle_scale, bond, fee_bps): (u8, u64, u16) = scale;
+    let (first, second): (Option<PerpAuxTerms>, Option<PerpAuxTerms>) = specs;
+    let (times, buckets, realized, held, pledged, count): PerpHead = head;
+    let (t, l, fees, release): (u64, u64, u64, u64) = buckets;
+    let (below, pnl, target, prices): LiqValue = valuation;
+    let (p1, p2, btc): (u64, u64, u64) = prices;
+    let (take1, take2, raw): LiqTakes = takes;
+    out_require(1, token, 2, 0x189f40034be7a199f1fa9891668ee3ab6049f82d38c68be70f596eab2e1857b7);
+    let ((t, l, drip), debt): ((u64, u64, u64), LiqPair) = liq_partition(t, l, jet::left_pad_low_8_64(settle_scale), pnl, target);
+    let at: u32 = liq_pay(at, settle, t, trader);
+    let at: u32 = liq_pay(at, settle, perp_plus(fees, drip), perp_drip_script());
+    let (at, debt): (u32, LiqPair) = liq_sweep(at, debt, payouts, first, p1, take1);
+    let (at, debt): (u32, LiqPair) = liq_sweep(at, debt, payouts, second, p2, take2);
+    let returned: u64 = match pledged {
+        Some(p: PerpPledge) => liq_bitcoin(v, payouts, at, p, unwrap(receipt), release, btc, debt, raw),
+        None => 0,
+    };
+    out_require(0, settle, perp_plus(perp_plus(l, bond), returned), clearing);
+}
+
+/* Branch A also serves the abort and the withholding timeout. */
+fn liq_resume(v: PerpVault, terms: PerpTerms, digest: u256, contest: u256, time: u32, aux: LiqAssets) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (watch, payouts, scale, specs, catalog, signers, static_hash): PerpTerms = terms;
+    let (trader, clearing): (u256, u256) = payouts;
+    let (settle_scale, bond, fee_bps): (u8, u64, u16) = scale;
+    let (first, second): LiqAssets = aux;
+    out_require(0, settle, total, perp_program(contest, liq_prefix(v, digest, (1, 0, 0))));
+    out_require(1, token, 1, perp_anchor_script(v));
+    out_require(3, token, 1, perp_contest_clock(v, watch, time));
+    liq_carry(v, 5, first);
+    liq_carry(v, 7, second);
+    out_require(9, settle, bond, trader);
+}
+
+/* The current digest already commits a signed state. A challenge opens it
+ * for its sequence number and supplies both signatures on the replacement. */
+type LiqChallenge = (PerpHead, PerpPositions, PerpPositions, (Signature, Signature), u256, u8);
+
+fn liq_challenge(v: PerpVault, head: PerpHead, start: Ctx8, digest: u256, bid: LiqBid, snapshot: LiqSnapshot, scale: u64, base: u64, watch: PerpWatch, earliest: u32, matured: u8, change: LiqChallenge) {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (vault, epoch, data_hash): (u256, u64, u256) = ids;
+    let (trader, clearing, operator): (Pubkey, Pubkey, u256) = keys;
+    let (settle, total, exit_fee): (u256, u64, u64) = money;
+    let (old, prior, positions, sigs, payee, next_matured): LiqChallenge = change;
+    let (old_times, old_cash, old_pnl, old_aux, old_btc, old_count): PerpHead = old;
+    let (old_seq, old_time, old_height): (u64, u32, u32) = old_times;
+    let (times, buckets, realized, held, pledged, count): PerpHead = head;
+    let (seq, time, height): (u64, u32, u32) = times;
+    assert!(jet::eq_256(perp_state_digest(perp_state_head(vault, epoch, old), old_count, prior), digest));
+    assert!(jet::lt_64(old_seq, seq));
+    let next: u256 = perp_state_digest(start, count, positions);
+    let (sig_t, sig_l): (Signature, Signature) = sigs;
+    jet::bip_0340_verify((trader, next), sig_t);
+    jet::bip_0340_verify((clearing, next), sig_l);
+
+    let (hop, previous, prior_payee): LiqBid = bid;
+    let (carry, higher): (bool, u32) = jet::increment_32(jet::min_32(hop, 0xfffffffe));
+    let bond: u64 = liq_bond(higher, scale);
+    assert!(jet::eq_1(<bool>::into(jet::eq_64(bond, 0)), <bool>::into(jet::eq_256(payee, 0))));
+    let data: Ctx8 = liq_data(v, next, (higher, bond, payee), snapshot);
+    out_require(0, settle, perp_plus(base, bond), perp_script(jet::tapleaf_hash(), data));
+    out_require(1, token, 1, perp_anchor_script(v));
+    let after: u32 = liq_pay(2, settle, previous, perp_drip_script());
+    assert!(jet::le_8(matured, next_matured));
+    match jet::lt_8(matured, next_matured) {
+        true => liq_ready(matured),
+        false => (),
+    };
+    out_require(3, token, 1, liq_clock(v, watch, earliest, next_matured));
+}
+
+/* A finalization opens the current receipt, even if credit has expired since
+ * initiation. In Branch A it remains ACTIVE at output 4. */
+fn liq_receipt(v: PerpVault, static_hash: u256, receipt: Option<PerpReceipt>, aux: LiqAssets) -> u256 {
+    let (ids, keys, set, exit, money, token, pledge, floor): PerpVault = v;
+    let (present, asset): (u8, u256) = pledge;
+    let script: u256 = match receipt {
+        Some(r: PerpReceipt) => {
+            let (own, expired, barred): PerpReceipt = r;
+            assert!(jet::eq_8(present, 1));
+            assert!(jet::eq_256(own, static_hash));
+            assert!(jet::le_8(barred, expired));
+            assert!(jet::le_8(expired, 1));
+            perp_receipt_script(v, r, 0)
+        },
+        None => {
+            assert!(jet::eq_8(present, 0));
+            0
+        },
+    };
+    liq_scan_inputs(v, aux, script, present);
+    script
+}
+
+type LiqFallback = (PerpPositions, Option<(u32, LiqAuth)>);
+type LiqFinalize = (Option<PerpReceipt>, Either<PerpPositions, LiqTakes>);
+type LiqPath = Either<LiqChallenge, Either<LiqFallback, LiqFinalize>>;

@@ -317,8 +317,8 @@ fn every_compiled_template_agrees_with_library_roots_types_widths_and_costs() {
     }
 
     assert_eq!(
-        simf_count, 54,
-        "expected 54 .simf templates, checked {simf_count}"
+        simf_count, 55,
+        "expected 55 .simf templates, checked {simf_count}"
     );
     assert_eq!(
         v3_leaf_count, 12,

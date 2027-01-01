@@ -13,7 +13,7 @@
 //!     seqc run                     one JSON request on stdin, one JSON reply on stdout
 //!     seqc expand <file>           print a source with its helper includes resolved
 //!     seqc descriptor seal <dir>   fill in the source hash, root and template hash
-//!     seqc descriptor check <dir>...   validate descriptors and their golden vectors
+//!     seqc descriptor check <dir or descriptor.json>...   validate descriptors and their golden vectors
 //!     seqc descriptor vectors <dir>    rewrite the derived fields of the golden vectors
 //!     seqc descriptor as-v2 <dir>      print a version 1 template as the version 2
 //!                                  template of the same tree
@@ -586,9 +586,9 @@ fn pretty_v3(d: &Value) -> String {
     out
 }
 
-/// `seqc descriptor <cmd>` on a version 3 file, `descriptor.v3.json`, whose
-/// vectors are `vectors.v3.json` beside it.
-fn descriptor_v3(cmd: &str, dpath: &std::path::Path) -> Result<String, String> {
+/// File arguments normally name a version 3 descriptor. For checks, also
+/// accept the version 1 or 2 descriptor.json beside vectors.json.
+fn descriptor_file(cmd: &str, dpath: &std::path::Path) -> Result<String, String> {
     use sequentia_contracts::descriptor::{parse_json, VectorsV2};
     use sequentia_contracts::descriptor3::Descriptor3;
     use sequentia_contracts::seal3;
@@ -606,8 +606,15 @@ fn descriptor_v3(cmd: &str, dpath: &std::path::Path) -> Result<String, String> {
         }
         "check" | "vectors" => {
             let text = read(dpath)?;
+            let value = parse_json(&text)?;
+            if cmd == "check"
+                && dpath.ends_with("descriptor.json")
+                && matches!(value["descriptor"].as_u64(), Some(1 | 2))
+            {
+                return descriptor_one(cmd, dir);
+            }
             let d = Descriptor3::parse(&text)?;
-            seal3::check_sources(&parse_json(&text)?, dir)?;
+            seal3::check_sources(&value, dir)?;
             let v = VectorsV2::load(&vpath)?;
             let r = regenerate_v3(&d, &v)?;
             let n = r.addresses.len();
@@ -668,7 +675,7 @@ fn cmd_descriptor(args: &[String]) -> ExitCode {
     for dir in dirs {
         let path = std::path::Path::new(dir);
         let result = if path.is_file() {
-            descriptor_v3(cmd, path)
+            descriptor_file(cmd, path)
         } else {
             descriptor_one(cmd, path)
         };
