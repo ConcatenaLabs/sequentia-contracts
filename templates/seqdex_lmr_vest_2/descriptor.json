@@ -1,0 +1,166 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/lmr-vest",
+    "params": [
+      {
+        "label": "Asset",
+        "name": "ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Maker pubkey",
+        "name": "MAKER_PUBKEY",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Total grant",
+        "name": "TOTAL_GRANT",
+        "role": "amount",
+        "type": "u64"
+      },
+      {
+        "label": "Claim start height",
+        "name": "CLAIM_START",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Vesting end height",
+        "name": "STAGE2_END",
+        "role": "number",
+        "type": "u32"
+      },
+      {
+        "label": "Staking lock end height",
+        "name": "STAKING_LOCK_END",
+        "role": "number",
+        "type": "u32"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "From STAKING_LOCK_END the maker takes RELEASE_AMOUNT atoms, at most what has accrued linearly since CLAIM_START less what already left, and output 0 keeps the rest at this same script. IS_STAKE_SPLIT is false.",
+        "leaf": "vest",
+        "name": "release_partial",
+        "who": "the maker"
+      },
+      {
+        "effect": "From STAGE2_END the maker takes the whole balance; RELEASE_AMOUNT is the balance. IS_STAKE_SPLIT is false.",
+        "leaf": "vest",
+        "name": "release_full",
+        "who": "the maker"
+      },
+      {
+        "effect": "At any height the maker splits the intact grant, at least 12,000 atoms, into seven Sequentia Core staking outputs at outputs 0 to 6, locked until STAKING_LOCK_END and each 43,200 blocks after it up to STAGE2_END. PARITY_ODD is the parity of the staking key. IS_STAKE_SPLIT is true.",
+        "leaf": "vest",
+        "name": "stake_split",
+        "who": "the maker"
+      }
+    ],
+    "slots": [],
+    "summary": "Maker-signed linear release of an LMR grant after its staking lock, or a one-time split of the intact grant into seven staking outputs.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "vest",
+          "simplicity": {
+            "cmr": "4449e239c915fbd0afa2bbe33204404986bc37ec251a015fbd299e9b2fc47953",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 1578,
+            "source": "seqdex_lmr_vest_2.simf",
+            "source_sha256": "2e4e903bcefd2f1a4d911e612e5ad4b7b2179f4f7767e032a0627944035b3f02",
+            "witness": [
+              {
+                "name": "ASSET",
+                "source": "param:ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "MAKER_PUBKEY",
+                "source": "param:MAKER_PUBKEY",
+                "type": "Pubkey"
+              },
+              {
+                "name": "TOTAL_GRANT",
+                "source": "param:TOTAL_GRANT",
+                "type": "u64"
+              },
+              {
+                "name": "CLAIM_START",
+                "source": "param:CLAIM_START",
+                "type": "u32"
+              },
+              {
+                "name": "STAGE2_END",
+                "source": "param:STAGE2_END",
+                "type": "u32"
+              },
+              {
+                "name": "STAKING_LOCK_END",
+                "source": "param:STAKING_LOCK_END",
+                "type": "u32"
+              },
+              {
+                "name": "IS_STAKE_SPLIT",
+                "source": "spender",
+                "type": "bool"
+              },
+              {
+                "name": "PARITY_ODD",
+                "source": "spender",
+                "type": "bool"
+              },
+              {
+                "name": "RELEASE_AMOUNT",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "SIG",
+                "source": "signature:sig_all_hash:MAKER_PUBKEY",
+                "type": "Signature"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "ASSET",
+            "MAKER_PUBKEY",
+            "TOTAL_GRANT",
+            "CLAIM_START",
+            "STAGE2_END",
+            "STAKING_LOCK_END"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 2
+  },
+  "template_hash": "07defda1f9a9cda38b5d80ddeee5dd3d853f1f65ff059df36c8f15401b89dbd3",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}
