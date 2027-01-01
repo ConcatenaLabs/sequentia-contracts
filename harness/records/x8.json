@@ -1,0 +1,403 @@
+{
+ "whitelist": {
+  "bitcoin": 100000000,
+  "57ba5c732a3933f8fe2d54cf088184669f8b718180589c29265e20b6c99080f0": 100000000,
+  "bedec8c4c3d9e5651467186e2275fca72e8d7d2098189e320e7ccae2f422bef3": 100000000
+ },
+ "genesis": {
+  "size": 431,
+  "vsize": 344,
+  "weight": 1376,
+  "nin": 1,
+  "nout": 3,
+  "testmempoolaccept": true,
+  "fees": {
+   "base": "0.00060000",
+   "asset": "b2e15d0d7a0c94e4e2ce0fe6e8691b9e451377f6e46e8045a86f7c4b5d4f0f23",
+   "value": "0.00060000"
+  },
+  "txid": "94a3ccd4080df35c87e4762821f2840ac5b8690bc9c7a949b79d618c4df084f2",
+  "confirmed": true,
+  "block_height": 106,
+  "asset": "89b9683f59c9de4fcb86a661c74ad51767cf85ac15950a075c384894a4624aca",
+  "token": "7ad91e9622c700c6f8f7b2376734a299627162c9892f9b0422f8bf21cb15385f",
+  "entropy": "8c1ca7c86788f3479fd5d38b05db51181df59b7188656bd8e17e539ff2121a58",
+  "params": {
+   "ASSET": "f08090c9b6205e26299c588081718b9f66848108cf542dfef833392a735cba57",
+   "CREDIT_ASSET": "ca4a62a49448385c070a9515ac85cf6717d54ac761a686cb4fdec9593f68b989",
+   "TOKEN": "5f3815cb21bff822049b2f89c962716299a2346737b2f7f8c600c722961ed97a",
+   "FEE_BPS": "0000000000000005",
+   "DRIP_DENOM": "00000000000005a0",
+   "BASE_LOT": "0000000000000800"
+  },
+  "address": "ert1pp937vfdknfn9lht828akqzpzetlgg0r30e05gcq9e9yjr9vftxhs9umz48",
+  "script_pubkey": "51200963e625b69a665fdd6751fb600822cafe843c717e5f446005c94921958959af",
+  "witness_input0_bytes": 107
+ },
+ "neg/one_atom_over": {
+  "rejected": true,
+  "expect": "Assertion failed",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed) (code -25)",
+  "block-log": [
+   "[httpworker.0] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on add1a4acac238d3ce7d3ec4a607b57f1c24361f74052ce6441213a79fe5cd8f6 failed with mandatory-script-verify-flag-failed (Assertion failed)"
+  ]
+ },
+ "neg/one_atom_under": {
+  "rejected": true,
+  "expect": "Assertion failed inside jet",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed inside jet)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed inside jet) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed inside jet) (code -25)",
+  "block-log": [
+   "[httpworker.1] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on fe12e97a3c5c5639a155f93017a32cae6f17c5b316e690b5b726de6543415f9d failed with mandatory-script-verify-flag-failed (Assertion failed inside jet)"
+  ]
+ },
+ "neg/lot_not_doubled": {
+  "rejected": true,
+  "expect": "Assertion failed inside jet",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed inside jet)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed inside jet) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed inside jet) (code -25)",
+  "block-log": [
+   "[httpworker.3] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on ea2fd49091930a9ffca0ae992a82ac7141380da43f17d7b996cf3e3f294f604d failed with mandatory-script-verify-flag-failed (Assertion failed inside jet)"
+  ]
+ },
+ "neg/lot_below_base": {
+  "rejected": true,
+  "expect": "Assertion failed inside jet",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed inside jet)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed inside jet) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed inside jet) (code -25)",
+  "block-log": [
+   "[httpworker.2] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on 02c8638daf30f9ed9ec924de70b04bcb369d9cc6e33f3020a7ee3d73f1c2260e failed with mandatory-script-verify-flag-failed (Assertion failed inside jet)"
+  ]
+ },
+ "neg/lot_to_the_wallet": {
+  "rejected": true,
+  "expect": "Assertion failed inside jet",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed inside jet)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed inside jet) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed inside jet) (code -25)",
+  "block-log": [
+   "[httpworker.1] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on 3724563a51ea0cc9a959ccf9bca2afa5cb9e072bc83afdca6794d5fc47aa253b failed with mandatory-script-verify-flag-failed (Assertion failed inside jet)"
+  ]
+ },
+ "neg/token_to_the_wallet": {
+  "rejected": true,
+  "expect": "Assertion failed inside jet",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed inside jet)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed inside jet) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed inside jet) (code -25)",
+  "block-log": [
+   "[httpworker.2] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on f8ca4e8660950cf45ffd818c79952c6426549d4ce2648ec6876d79a7ad45fe4c failed with mandatory-script-verify-flag-failed (Assertion failed inside jet)"
+  ]
+ },
+ "neg/explicit_shards": {
+  "rejected": true,
+  "expect": "Assertion failed",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed) (code -25)",
+  "block-log": [
+   "[httpworker.1] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on 0a07355ed93d9c67d1ce5f2b590d17f044f7422d7233365d729918e33a4024ae failed with mandatory-script-verify-flag-failed (Assertion failed)"
+  ]
+ },
+ "neg/no_reissuance": {
+  "rejected": true,
+  "expect": "Assertion failed",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed) (code -25)",
+  "block-log": [
+   "[httpworker.2] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on ccfaf5596fdf5d2ae57269ef4f760732672d8dd65d9432174cafb13cdd6be485 failed with mandatory-script-verify-flag-failed (Assertion failed)"
+  ]
+ },
+ "neg/explicit_credit": {
+  "rejected": true,
+  "expect": "Assertion failed inside jet",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed inside jet)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed inside jet) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed inside jet) (code -25)",
+  "block-log": [
+   "[httpworker.1] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on 22c003ab2d2a9ce29688d426bd050f913610aa995c6c77384ffff4166cb510f9 failed with mandatory-script-verify-flag-failed (Assertion failed inside jet)"
+  ]
+ },
+ "neg/annex": {
+  "rejected": true,
+  "expect": "Assertion failed",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Simplicity annex is larger than the program's cost needs)",
+  "rpc-error": "mempool-script-verify-flag-failed (Simplicity annex is larger than the program's cost needs) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed) (code -25)",
+  "block-log": [
+   "[httpworker.3] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on 7b0986307280cb59a05df765ac426890f65dd6b2a2e3929cc3c43c5dc9877d28 failed with mandatory-script-verify-flag-failed (Assertion failed)"
+  ]
+ },
+ "neg/shard_to_op_return": {
+  "rejected": true,
+  "expect": "Assertion failed inside jet",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed inside jet)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed inside jet) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed inside jet) (code -25)",
+  "block-log": [
+   "[httpworker.2] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on 97dac31959cdccb440de6cec6eb21d03aa2c87431929a26449120963c99861ab failed with mandatory-script-verify-flag-failed (Assertion failed inside jet)"
+  ]
+ },
+ "neg/slots_swapped": {
+  "rejected": true,
+  "expect": "Assertion failed inside jet",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed inside jet)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed inside jet) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed inside jet) (code -25)",
+  "block-log": [
+   "[httpworker.0] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on d796c9623d82842d491bfe49575cddf51aed3cad5b063f2255b43d44eaf896ef failed with mandatory-script-verify-flag-failed (Assertion failed inside jet)"
+  ]
+ },
+ "consensus/shards_hold_one_more": {
+  "rejected": true,
+  "expect": "bad-txns-in-ne-out",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "bad-txns-in-ne-out",
+  "rpc-error": "bad-txns-in-ne-out, value in != value out (code -26)",
+  "block-error": "TestBlockValidity failed: bad-txns-in-ne-out, value in != value out (code -25)",
+  "block-log": [
+   "[httpworker.1] [validation.cpp:7397] [ConnectBlock] ERROR: ConnectBlock: Consensus::CheckTxInputs: 54bf1eac966a6ee5c51f44a29ba390c8b07d8355a48659979e7cb69f862a49e1, bad-txns-in-ne-out, value in != value out"
+  ]
+ },
+ "consensus/shards_hold_one_less": {
+  "rejected": true,
+  "expect": "bad-txns-in-ne-out",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "bad-txns-in-ne-out",
+  "rpc-error": "bad-txns-in-ne-out, value in != value out (code -26)",
+  "block-error": "TestBlockValidity failed: bad-txns-in-ne-out, value in != value out (code -25)",
+  "block-log": [
+   "[httpworker.3] [validation.cpp:7397] [ConnectBlock] ERROR: ConnectBlock: Consensus::CheckTxInputs: 15a3fb9bca1057f7b092ee615ed4b56f9799c9043f1128eba9f5b9d607cb0cf4, bad-txns-in-ne-out, value in != value out"
+  ]
+ },
+ "consensus/shard_of_the_quote_asset": {
+  "rejected": true,
+  "expect": "bad-txns-in-ne-out",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "bad-txns-in-ne-out",
+  "rpc-error": "bad-txns-in-ne-out, value in != value out (code -26)",
+  "block-error": "TestBlockValidity failed: bad-txns-in-ne-out, value in != value out (code -25)",
+  "block-log": [
+   "[httpworker.2] [validation.cpp:7397] [ConnectBlock] ERROR: ConnectBlock: Consensus::CheckTxInputs: 906111e19863dd59b384d821a89edd766ebf70ce571c240a53bd7faff53d38ab, bad-txns-in-ne-out, value in != value out"
+  ]
+ },
+ "neg/quote_atom_hidden_in_a_shard": {
+  "rejected": true,
+  "expect": "Assertion failed inside jet",
+  "control": {
+   "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+   "same_coin": true,
+   "vsize": 3813,
+   "testmempoolaccept": true
+  },
+  "reject-reason": "mempool-script-verify-flag-failed (Assertion failed inside jet)",
+  "rpc-error": "mempool-script-verify-flag-failed (Assertion failed inside jet) (code -26)",
+  "block-error": "TestBlockValidity failed: mandatory-script-verify-flag-failed (Assertion failed inside jet) (code -25)",
+  "block-log": [
+   "[httpworker.0] [validation.cpp:7482] [ConnectBlock] ERROR: ConnectBlock(): CheckInputScripts on d60a566e50d0aebee193e57012fd683393c863d88003699918cff4ee8bc94419 failed with mandatory-script-verify-flag-failed (Assertion failed inside jet)"
+  ]
+ },
+ "mint/2_shards": {
+  "size": 12858,
+  "vsize": 3813,
+  "weight": 15249,
+  "nin": 3,
+  "nout": 7,
+  "testmempoolaccept": true,
+  "fees": {
+   "base": "0.00060000",
+   "asset": "bedec8c4c3d9e5651467186e2275fca72e8d7d2098189e320e7ccae2f422bef3",
+   "value": "0.00060000"
+  },
+  "txid": "6b27386d0d2a8bdd7169c1d73ccdb7ff2bd408583afa5e36c2694ab723243360",
+  "confirmed": true,
+  "block_height": 109,
+  "program_bytes": 2883,
+  "witness_bytes": 223,
+  "stack_serialized_bytes": 3210,
+  "budget_wu": 12890,
+  "cost_bound_milli_wu": 7016932,
+  "cost_bound_wu": 7017,
+  "witness_hex": "f08090c9b6205e26299c588081718b9f66848108cf542dfef833392a735cba57ca4a62a49448385c070a9515ac85cf6717d54ac761a686cb4fdec9593f68b9895f3815cb21bff822049b2f89c962716299a2346737b2f7f8c600c722961ed97a000000000000000500000000000005a00000000000000800f3be22f4e2ca7c0e329e1898207d8d2ea7fc75226e18671465e5d9c3c4c8debe800a2ce2015477f33089a9772fbf090d9f7c7cde11b8000000000000000000000000544838a27fcdb930926126eb87fe66c1237e930b5dd7633e2d314b038d934cb87bfc800000",
+  "witness_input0_bytes": 3210
+ },
+ "mint/2_shards/shards": [
+  2048000,
+  2048000
+ ],
+ "transfer_of_a_shard": {
+  "txid": "64d00b818e1d2d64fe49c709902031b6aedc88cbf88c3b7dba8b6f7c9a2ea2a8",
+  "atoms": 1024000
+ },
+ "mint/16_shards": {
+  "size": 75259,
+  "vsize": 20695,
+  "weight": 82777,
+  "nin": 2,
+  "nout": 20,
+  "testmempoolaccept": true,
+  "fees": {
+   "base": "0.00060000",
+   "asset": "57ba5c732a3933f8fe2d54cf088184669f8b718180589c29265e20b6c99080f0",
+   "value": "0.00060000"
+  },
+  "txid": "695e8efbee49e683ef526bca6ba3705831f6d847df32b82d2ecf8f38dbf2d349",
+  "confirmed": true,
+  "block_height": 112,
+  "program_bytes": 2883,
+  "witness_bytes": 699,
+  "stack_serialized_bytes": 3688,
+  "budget_wu": 14802,
+  "cost_bound_milli_wu": 7016932,
+  "cost_bound_wu": 7017,
+  "witness_hex": "f08090c9b6205e26299c588081718b9f66848108cf542dfef833392a735cba57ca4a62a49448385c070a9515ac85cf6717d54ac761a686cb4fdec9593f68b9895f3815cb21bff822049b2f89c962716299a2346737b2f7f8c600c722961ed97a000000000000000500000000000005a00000000000000800f08090c9b6205e26299c588081718b9f66848108cf542dfef833392a735cba57800a01ade6aca96d3630035093ae37d273fba276b7bb00000000000000000000000054482ada0678cf5cedafd9c77ca6412159800bda16a930957406dae9b33b59713b3f60041e8fbe1489214e4a493f2ff40988f0b30dcdc84b1f613623f53d7e83ad0bfa6f30014302decb464ef19d25a8eec4ca24bfb5c4329e311000000000000000000000000a8902ce805cca941cb8c912e2398da786a6ede43ac0869a4f7b90dacd2518954c71240082f62bfea504f632be68087c738e7faf3825c48c0d970cf099cf9487cda88ca0b60028ddb4d214b126de7ea80873387d6601214027e94a00000000000000000000000151203fea19dfb9c6c99919bcf0dc09848734f5d0d1283e94eca540e54a80c7c2d08b80107a4a6cd5d2275e6926fbdeeb81dbe7be190b049059246e1ebeff0699603bb900c0053dce5cf00f5a35ae372840ec09767f9900c57781c000000000000000000000002a2401e1f2a7c00b4afef20c1c2aa103758b1fa390c6f3218a8945eab2ba1e57065a300206c958829d05f22fe7bcc92d66f7d18486753f1a289c32bf61042ed82c8d78075800a57ee5b09d00ff47c07e8ceeb7f651d4930dd31df80000000000000000000000054483bb9ebd5df0dc44e8d8f3d46634a3a2cfca8d16e44fca3640cc58335d8e330f1a00400d4f33dac367e9259fb25b61404daabf03d516e7a52e4868474b5b660254675f0014881582f04b19c8df0896c6eef068aaebc671e44800000000000000000000000000",
+  "witness_input0_bytes": 3688
+ },
+ "mint/16_shards/shards": [
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000,
+  1024000
+ ],
+ "mint/no_change": {
+  "size": 17328,
+  "vsize": 4944,
+  "weight": 19776,
+  "nin": 4,
+  "nout": 6,
+  "testmempoolaccept": true,
+  "fees": {
+   "base": "0.00060000",
+   "asset": "bedec8c4c3d9e5651467186e2275fca72e8d7d2098189e320e7ccae2f422bef3",
+   "value": "0.00060000"
+  },
+  "txid": "31039bda4314701bca60acc2d5ef3737fdf6981ca09c04ab34e2b0d6fabb8d76",
+  "confirmed": true,
+  "block_height": 116,
+  "program_bytes": 2883,
+  "witness_bytes": 257,
+  "stack_serialized_bytes": 3246,
+  "budget_wu": 13034,
+  "cost_bound_milli_wu": 7016932,
+  "cost_bound_wu": 7017,
+  "witness_hex": "f08090c9b6205e26299c588081718b9f66848108cf542dfef833392a735cba57ca4a62a49448385c070a9515ac85cf6717d54ac761a686cb4fdec9593f68b9895f3815cb21bff822049b2f89c962716299a2346737b2f7f8c600c722961ed97a000000000000000500000000000005a00000000000000800f3be22f4e2ca7c0e329e1898207d8d2ea7fc75226e18671465e5d9c3c4c8debe800a3ace939051840b0f333b9b14873fe599c3908e8800000000000000000000000040051ed2627e44f22a145562812c7f9d0d76decd1976c0000000000000000000000020028ad8bfe12125f7c2ee5d91dc99beb757a03db8d5200000000000000000000000000000",
+  "witness_input0_bytes": 3246
+ },
+ "mint/no_change/shards": [
+  2730668,
+  2730666,
+  2730666
+ ],
+ "drip_of_a_lot": {
+  "vsize": 638,
+  "weight": 2551,
+  "expect": "mined",
+  "mined": true,
+  "seconds": 0.03
+ }
+}

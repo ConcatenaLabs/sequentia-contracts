@@ -1,0 +1,301 @@
+/* Fee credit minter, `seqdex/fee-credit-minter` version 1: a keyless covenant
+ * that holds the sole reissuance token of a fee credit asset and reissues the
+ * credit only against fees paid in full, in the same transaction, to the
+ * staker fee drip `seqdex/fee-drip`.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR), H_TapData(params)))
+ *
+ * and this program is its only spendable leaf. The data leaf holds, in order:
+ *
+ *   ASSET         A, the quote asset the fees are paid in
+ *   CREDIT_ASSET  FC_A, the credit the token reissues
+ *   TOKEN         RT_FC_A, the reissuance token, one atom of which is the coin
+ *   FEE_BPS       b_min, the commission in basis points, 1 to 9,999
+ *   DRIP_DENOM    the denominator of the fee drip that is paid, 1 to 65,535
+ *   BASE_LOT      B_0, the smallest lot, above DRIP_DENOM
+ *
+ * There is one path, a mint, open to anyone. Nothing in the coin changes, so
+ * its successor is at the same script. With K the number of shards:
+ *
+ *   input 0          this coin, one explicit atom of TOKEN, reissuing
+ *                    explicitly M = floor(10,000 * B / FEE_BPS) of CREDIT_ASSET
+ *   inputs 1..       at most 15, explicit, with no issuance, none in CREDIT_ASSET
+ *   output 0         this script, one explicit atom of TOKEN, no nonce
+ *   output 1         B of ASSET, explicit, no nonce, to the fee drip's script.
+ *                    B is BASE_LOT times a power of two, and
+ *                    B <= floor((MAX_MONEY - 10^12) * FEE_BPS / 10,000)
+ *   outputs 2..K+1   2 <= K <= 16 shards, asset and amount both confidential,
+ *                    each to a P2WPKH, P2WSH or P2TR script
+ *   outputs K+2..    1 to 15, explicit, none in CREDIT_ASSET: the change and
+ *                    exactly one fee output
+ *
+ * Every explicit input from 1 on, and every explicit output from 1 on, is in
+ * ASSET or in one other asset the spender names, FEE_ASSET, and the inputs'
+ * total equals the outputs' total in each. So nothing explicit is left over
+ * to enter a shard, and nothing in a shard can leave it: consensus balances
+ * the shards against the reissuance alone. Their range proofs commit each to
+ * at least one atom, because no shard's script is provably unspendable, so
+ * every shard is of CREDIT_ASSET and together they hold exactly M.
+ *
+ * A shard's script is matched against the three standard witness programs.
+ * jet::output_null_datum cannot be used to refuse the unspendable scripts:
+ * it reports OP_RETURN followed by pushes, and consensus calls a script that
+ * starts with OP_RETURN unspendable whatever follows.
+ *
+ * The loops run one step past the largest count allowed and no branch depends
+ * on an amount, an asset or a script's type, so every mint prunes to one
+ * constant program.
+ */
+// include output_reader
+// include wide_arith
+
+/* a + b; refuses a sum that overflows. */
+fn plus(a: u64, b: u64) -> u64 {
+    let (carry, s): (bool, u64) = jet::add_64(a, b);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    s
+}
+
+/* i + j for an index i; refuses an index past 32 bits. */
+fn index_plus(i: u32, j: u4) -> u32 {
+    let wide: u32 = <(u16, u16)>::into((0, <(u8, u8)>::into((0, <(u4, u4)>::into((0, j))))));
+    let (carry, k): (bool, u32) = jet::add_32(i, wide);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    k
+}
+
+/* SHA256 of the 34-byte scriptPubKey `prefix` || `program`. */
+fn script_32(prefix: u16, program: u256) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, prefix);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, program);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+/* BIP341's point with no known discrete logarithm, the internal key of this
+ * coin and of the fee drip. */
+fn nums() -> u256 {
+    0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0
+}
+
+/* The script hash of `seqdex/fee-drip` version 1 at `denom`, by the root of
+ * its compiled program. */
+fn drip_script(denom: u64) -> u256 {
+    let cmr: u256 = 0x1a176032f6cc58f8f1f99e6ff39f817d5b02599588c02fd9fb9520d2c20f5010;
+    let data: u256 = jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_8(jet::tapdata_init(), denom));
+    let root: u256 = jet::build_tapbranch(jet::build_tapleaf_simplicity(cmr), data);
+    script_32(0x5120, jet::build_taptweak(nums(), root))
+}
+
+/* The two fields of an explicit input or output, refusing a confidential one. */
+fn explicit(coin: (Asset1, Amount1)) -> (u256, u64) {
+    let (asset, amount): (Asset1, Amount1) = coin;
+    let id: u256 = match asset {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(plain: u256) => plain,
+    };
+    let value: u64 = match amount {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(plain: u64) => plain,
+    };
+    (id, value)
+}
+
+/* Adds an explicit coin to the total of its asset, which is one of the two in
+ * `assets`. When the two are the same asset both totals count it. */
+fn tally(totals: (u64, u64), assets: (u256, u256), coin: (Asset1, Amount1)) -> (u64, u64) {
+    let (a, f): (u256, u256) = assets;
+    let (total_a, total_f): (u64, u64) = totals;
+    let (id, value): (u256, u64) = explicit(coin);
+    let in_a: u1 = <bool>::into(jet::eq_256(id, a));
+    let in_f: u1 = <bool>::into(jet::eq_256(id, f));
+    assert!(jet::eq_1(jet::or_1(in_a, in_f), 1));
+    (
+        plus(total_a, jet::and_64(value, jet::left_extend_1_64(in_a))),
+        plus(total_f, jet::and_64(value, jet::left_extend_1_64(in_f))),
+    )
+}
+
+/* Funding input 1 + j, when there is one: explicit, with no issuance. */
+fn funding(totals: (u64, u64), ctx: ((u256, u256), u32), j: u4) -> Either<(), (u64, u64)> {
+    let (assets, count): ((u256, u256), u32) = ctx;
+    let i: u32 = index_plus(1, j);
+    match jet::lt_32(i, count) {
+        true => {
+            assert!(is_none::<bool>(unwrap(jet::issuance(i))));
+            Right(tally(totals, assets, unwrap(jet::input_amount(i))))
+        },
+        false => Right(totals),
+    }
+}
+
+/* A shard takes the next output `i`, confidential in asset and amount, to the
+ * witness program the spender names; an empty slot takes none. Returns the
+ * index of the output after it.
+ *
+ * A program is its two leading script bytes and its data. A P2WPKH program's
+ * 20 bytes come first in the 32, and the 12 after them are zero. */
+fn shard(slot: Option<(u16, u256)>, i: u32) -> u32 {
+    match slot {
+        Some(named: (u16, u256)) => {
+            let (prefix, program): (u16, u256) = named;
+            let (asset, amount): (Asset1, Amount1) = unwrap(jet::output_amount(i));
+            match asset {
+                Left(blinded: (u1, u256)) => (),
+                Right(plain: u256) => panic!(),
+            };
+            match amount {
+                Left(blinded: (u1, u256)) => (),
+                Right(plain: u64) => panic!(),
+            };
+            let script: u256 = unwrap(jet::output_script_hash(i));
+
+            let (high, low): (u128, u128) = <u256>::into(program);
+            let (low_high, low_low): (u64, u64) = <u128>::into(low);
+            let (last, zeros): (u32, u32) = <u64>::into(low_high);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x0014);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, high);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, last);
+            let padded: u1 = jet::and_1(
+                <bool>::into(jet::eq_32(zeros, 0)),
+                <bool>::into(jet::eq_64(low_low, 0)),
+            );
+            let p2wpkh: u1 = jet::and_1(
+                jet::and_1(<bool>::into(jet::eq_16(prefix, 0x0014)), padded),
+                <bool>::into(jet::eq_256(script, jet::sha_256_ctx_8_finalize(ctx))),
+            );
+            let p2wsh_or_p2tr: u1 = jet::and_1(
+                jet::or_1(
+                    <bool>::into(jet::eq_16(prefix, 0x0020)),
+                    <bool>::into(jet::eq_16(prefix, 0x5120)),
+                ),
+                <bool>::into(jet::eq_256(script, script_32(prefix, program))),
+            );
+            assert!(jet::eq_1(jet::or_1(p2wpkh, p2wsh_or_p2tr), 1));
+            index_plus(i, 1)
+        },
+        None => i,
+    }
+}
+
+/* Output `first` + j, when there is one: explicit, and counted if it is a fee. */
+fn trailing(acc: ((u64, u64), u8), ctx: ((u256, u256), (u32, u32)), j: u4) -> Either<(), ((u64, u64), u8)> {
+    let (totals, fees): ((u64, u64), u8) = acc;
+    let (assets, (first, count)): ((u256, u256), (u32, u32)) = ctx;
+    let i: u32 = index_plus(first, j);
+    match jet::lt_32(i, count) {
+        true => {
+            let (carry, fees): (bool, u8) = jet::full_increment_8(unwrap(jet::output_is_fee(i)), fees);
+            Right((tally(totals, assets, unwrap(jet::output_amount(i))), fees))
+        },
+        false => Right((totals, fees)),
+    }
+}
+
+/* `lot` is `base` times a power of two: a whole multiple, with one bit set. */
+fn doubled_lot(lot: u64, base: u64) {
+    let (times, rest): (u64, u64) = jet::div_mod_64(lot, base);
+    assert!(jet::eq_64(rest, 0));
+    let (borrow, below): (bool, u64) = jet::decrement_64(times);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    assert!(jet::eq_64(jet::and_64(times, below), 0));
+}
+
+/* This input reissues CREDIT_ASSET, explicitly, from a token held explicitly,
+ * with the nonce consensus reads as a reissuance from one: the number 1, least
+ * significant byte first. Returns the amount. */
+fn reissued(credit_asset: u256) -> u64 {
+    assert!(unwrap(unwrap(jet::issuance(0))));
+    assert!(jet::eq_256(unwrap(unwrap(jet::issuance_asset(0))), credit_asset));
+    assert!(jet::eq_256(
+        unwrap(unwrap(jet::reissuance_blinding(0))),
+        0x0100000000000000000000000000000000000000000000000000000000000000,
+    ));
+    match unwrap(unwrap(jet::issuance_asset_amount(0))) {
+        Left(blinded: (u1, u256)) => panic!(),
+        Right(plain: u64) => plain,
+    }
+}
+
+fn main() {
+    let asset: u256 = witness::ASSET;
+    let credit_asset: u256 = witness::CREDIT_ASSET;
+    let token: u256 = witness::TOKEN;
+    let bps: u64 = witness::FEE_BPS;
+    let denom: u64 = witness::DRIP_DENOM;
+    let base: u64 = witness::BASE_LOT;
+
+    // The parameters are the data leaf's, the only leaf beside this program.
+    let ctx: Ctx8 = jet::tapdata_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, credit_asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, token);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, bps);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, denom);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, base);
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), unwrap(jet::tappath(0))));
+    assert!(is_none::<u256>(jet::tappath(1)));
+    assert!(jet::eq_256(jet::internal_key(), nums()));
+    assert!(jet::le_64(1, bps));
+    assert!(jet::lt_64(bps, 10000));
+    assert!(jet::le_64(1, denom));
+    assert!(jet::le_64(denom, 65535));
+    // A lot above the drip's sweep ceiling can never leave it in one sweep.
+    assert!(jet::lt_64(denom, base));
+
+    // This coin is input 0, one atom of the token, with no annex, and output 0
+    // puts that atom back at the same script.
+    assert!(is_none::<u256>(jet::current_annex_hash()));
+    assert!(jet::eq_32(jet::current_index(), 0));
+    let (held, atoms): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(held, token));
+    assert!(jet::eq_64(atoms, 1));
+    out_require(0, token, 1, jet::current_script_hash());
+
+    // Output 1 pays the lot to the fee drip.
+    let (paid_asset, lot, paid_script): (u256, u64, u256) = out_explicit(1);
+    out_require(1, asset, lot, drip_script(denom));
+    doubled_lot(lot, base);
+
+    // 10,000 * lot <= (MAX_MONEY - 10^12) * bps, with MAX_MONEY 4 * 10^16,
+    // and the reissued amount is floor(10,000 * lot / bps).
+    let room: u128 = wide_sub(wide_mul(39999000000000000, bps), wide_mul(lot, 10000));
+    let credit: u64 = wide_mul_div(10000, lot, bps, reissued(credit_asset));
+
+    // The explicit coins are in two assets, neither of them the credit.
+    let fee_asset: u256 = witness::FEE_ASSET;
+    assert!(jet::eq_1(<bool>::into(jet::eq_256(asset, credit_asset)), 0));
+    assert!(jet::eq_1(<bool>::into(jet::eq_256(fee_asset, credit_asset)), 0));
+    let assets: (u256, u256) = (asset, fee_asset);
+
+    // Inputs 1..=15 at most, all read.
+    let inputs: u32 = jet::num_inputs();
+    assert!(jet::le_32(inputs, 16));
+    let (in_a, in_f): (u64, u64) = match for_while::<funding>((0, 0), (assets, inputs)) {
+        Left(none: ()) => panic!(),
+        Right(totals: (u64, u64)) => totals,
+    };
+
+    // 2..=16 shards from output 2 on.
+    let first: u32 = array_fold::<shard, 17>(witness::SHARDS, 2);
+    assert!(jet::le_32(4, first));
+    assert!(jet::le_32(first, 18));
+
+    // At most 15 outputs after them, all read, one of them the fee.
+    let outputs: u32 = jet::num_outputs();
+    assert!(jet::le_32(outputs, index_plus(first, 15)));
+    let paid: (u64, u64) = tally((0, 0), assets, unwrap(jet::output_amount(1)));
+    let ((out_a, out_f), fees): ((u64, u64), u8) =
+        match for_while::<trailing>((paid, 0), (assets, (first, outputs))) {
+            Left(none: ()) => panic!(),
+            Right(acc: ((u64, u64), u8)) => acc,
+        };
+    assert!(jet::eq_8(fees, 1));
+
+    // Explicit in equals explicit out, in each asset.
+    assert!(jet::eq_64(in_a, out_a));
+    assert!(jet::eq_64(in_f, out_f));
+}
