@@ -1,0 +1,144 @@
+/* seqdex/lmr-vault version 2: one epoch's LMR awards under a Merkle tree of
+ * depth 16 to 48, each claimed by its maker into a seqdex/lmr-vest version 2.
+ *
+ * Version 1 (templates/seqdex_lmr_vault) has a tree of 16 levels and a schedule
+ * of its own in every leaf. Version 2 commits the depth beside the root, derives
+ * the schedule from the epoch, and puts the remaining vault at output 0.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR), H_TapData(STATE)))
+ *     STATE = SHA256(ASSET || H_GENESIS || CLIFF_BLOCKS || EPOCH_ID || DEPTH
+ *                    || MERKLE_ROOT)
+ *
+ * with the heights and the epoch in 4 bytes and the depth in 1, big-endian.
+ * Only the root changes between claims. */
+// include output_reader
+// include state
+// include merkle
+// include lmr
+
+/* a + b; refuses a sum that does not fit in 32 bits. */
+fn add_height(a: u32, b: u32) -> u32 {
+    let (carry, sum): (bool, u32) = jet::add_32(a, b);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    sum
+}
+
+/* CLAIM_START = H_GENESIS + CLIFF_BLOCKS + 1,440 * EPOCH_ID, in 32 bits. */
+fn claim_start(genesis: u32, cliff: u32, epoch: u32) -> u32 {
+    let (high, blocks): (u32, u32) = <u64>::into(jet::multiply_32(epoch, 1440));
+    assert!(jet::eq_32(high, 0));
+    add_height(add_height(genesis, cliff), blocks)
+}
+
+fn vault_state(prefix: Ctx8, root: u256) -> u256 {
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(prefix, root))
+}
+
+/* SHA256 of the script of seqdex/lmr-vest version 2 holding `terms`. The root is
+ * that program's, pinned here and independent of this coin's tree. */
+fn vest_script_v2(terms: u256) -> u256 {
+    let cmr: u256 = 0x4449e239c915fbd0afa2bbe33204404986bc37ec251a015fbd299e9b2fc47953;
+    let branch: u256 = jet::build_tapbranch(jet::build_tapleaf_simplicity(cmr), terms);
+    let key: u256 = jet::build_taptweak(jet::internal_key(), branch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_init(), 0x5120);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, key))
+}
+
+/* SHA256("LMR" || EPOCH_ID || MAKER_PUBKEY || R_i) per White Paper section 8.2. */
+fn award_leaf(epoch: u32, maker: Pubkey, amount: u64) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x4c4d);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x52);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, epoch);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, maker);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, amount);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+/* One of the 48 levels. `levels` counts the levels still to hash and `index`
+ * holds the index bits not yet used, the next one lowest. Past the tree's depth
+ * the step changes nothing and its sibling is not read. */
+fn level(sibling: u256, state: ((u256, u256), (u64, u8))) -> ((u256, u256), (u64, u8)) {
+    let (nodes, (index, levels)): ((u256, u256), (u64, u8)) = state;
+    match jet::eq_8(levels, 0) {
+        true => (nodes, (index, levels)),
+        false => {
+            let sibling_is_left: bool = <u1>::into(jet::rightmost_64_1(index));
+            let (borrow, rest): (bool, u8) = jet::subtract_8(levels, 1);
+            (merkle_update_step((sibling, sibling_is_left), nodes),
+             (jet::right_shift_64(1, index), rest))
+        },
+    }
+}
+
+/* The roots with `leaf` and with the spent marker at `index`, in a tree of
+ * `depth` levels; refuses an index of 2^depth or more. */
+fn roots(leaf: u256, index: u64, depth: u8, siblings: [u256; 48]) -> (u256, u256) {
+    let spent: u256 = 0;
+    let (nodes, (above, levels)): ((u256, u256), (u64, u8)) =
+        array_fold::<level, 48>(siblings, ((leaf, spent), (index, depth)));
+    // `above` is index >> depth, and every one of the depth levels was hashed.
+    assert!(jet::eq_64(above, 0));
+    assert!(jet::eq_8(levels, 0));
+    nodes
+}
+
+fn main() {
+    let asset: u256 = witness::ASSET;
+    let genesis: u32 = witness::H_GENESIS;
+    let cliff: u32 = witness::CLIFF_BLOCKS;
+    let epoch: u32 = witness::EPOCH_ID;
+    let depth: u8 = witness::DEPTH;
+    let root: u256 = witness::MERKLE_ROOT;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, genesis);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, cliff);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, epoch);
+    let prefix: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, depth);
+    state_require_current(vault_state(prefix, root));
+    assert!(jet::le_32(1, epoch));
+    assert!(jet::le_8(16, depth));
+    assert!(jet::le_8(depth, 48));
+
+    // lmr_terms below refuses an end at or above 500,000,000.
+    let start: u32 = claim_start(genesis, cliff, epoch);
+    let lock: u32 = add_height(start, 259200);
+    let end: u32 = add_height(start, 518400);
+    // The state commits no total, so the balance has no upper limit here.
+    let (value, height): (u64, u32) = lmr_input(asset, 0xffffffffffffffff);
+    assert!(jet::le_32(start, height));
+
+    let index: u64 = witness::LEAF_INDEX;
+    let maker: Pubkey = witness::MAKER_PUBKEY;
+    let amount: u64 = witness::CLAIM_AMOUNT;
+    assert!(jet::le_64(1, amount));
+    let (borrow, rest): (bool, u64) = jet::subtract_64(value, amount);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+
+    let (old, next): (u256, u256) =
+        roots(award_leaf(epoch, maker, amount), index, depth, witness::SIBLINGS);
+    assert!(jet::eq_256(old, root));
+    assert!(jet::eq_1(<bool>::into(jet::eq_256(next, root)), 0));
+    jet::bip_0340_verify((maker, jet::sig_all_hash()), witness::SIG);
+
+    let vest: u256 = vest_script_v2(lmr_terms(asset, maker, amount, start, end, lock));
+    match jet::eq_64(rest, 0) {
+        true => {
+            out_require(0, asset, amount, vest);
+            match jet::eq_32(jet::num_outputs(), 1) {
+                true => (),
+                false => {
+                    assert!(jet::eq_32(jet::num_outputs(), 2));
+                    assert!(unwrap(jet::output_is_fee(1)));
+                },
+            }
+        },
+        false => {
+            out_require(0, asset, rest, state_script_hash(vault_state(prefix, next)));
+            out_require(1, asset, amount, vest);
+        },
+    };
+}
