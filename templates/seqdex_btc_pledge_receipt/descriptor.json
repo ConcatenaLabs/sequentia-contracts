@@ -1,0 +1,175 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/btc-pledge-receipt",
+    "params": [
+      {
+        "label": "SHA256 of the pledge: its token, Bitcoin coin, keys, heights, vault and oracle committee, as seqdex/oracle-bond-v2 hashes it",
+        "name": "PLEDGE_STATIC_HASH",
+        "role": "hash",
+        "type": "u256"
+      },
+      {
+        "label": "SHA256 of the vault's token, the root of seqdex/principal-anchor, the anchor's PRINCIPAL_CMR_SET_HASH and the root of seqdex/oracle-bond-v2, in that order",
+        "name": "VAULT_BINDING_HASH",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "In any status, beside an input that is a bond of the seqdex/oracle-bond-v2 program the instance pins, whose ORACLE is one of the pledge's seven keys and whose RECEIPT_CMR is this program's root: output 2k is this coin unchanged, one atom of the pledge's token, explicitly. This coin is input k.",
+        "leaf": "receipt",
+        "name": "slash_passthrough",
+        "who": "anyone, with such a bond"
+      },
+      {
+        "effect": "While STATUS is 0 and neither flag is set, with this coin at input 0 and at input 1 the tapscript gate that opens beside this token once the chain is anchored at Bitcoin height h_btc_longstop - 1008: output 0 is this coin with CREDIT_EXPIRED 1, explicitly.",
+        "leaf": "receipt",
+        "name": "expire_btc_credit",
+        "who": "anyone"
+      },
+      {
+        "effect": "While STATUS is 0 and SEIZE_EXPIRED is 0, with this coin at input 0 and at input 1 the tapscript gate that opens beside this token once the chain is anchored at Bitcoin height h_btc_longstop - 288: output 0 is this coin with CREDIT_EXPIRED and SEIZE_EXPIRED 1, explicitly.",
+        "leaf": "receipt",
+        "name": "expire_btc_seize",
+        "who": "anyone"
+      },
+      {
+        "effect": "While STATUS is 0, beside the vault's seqdex/principal-anchor of this funding epoch at any input but 0 and this coin's own: an output of the spender's choice is this coin with a funding epoch no lower and flags no lower, or with STATUS 1, or, while SEIZE_EXPIRED is 0, with STATUS 2 and EXPECTED_SHA_OUTPUTS, explicitly. The vault's principal, which the anchor is spent with, decides which.",
+        "leaf": "receipt",
+        "name": "co_spend_with_anchor",
+        "who": "anyone, with the vault's anchor and principal"
+      }
+    ],
+    "slots": [
+      {
+        "label": "The vault's funding epoch the receipt is bound to, its 8 bytes little-endian: epoch 1 is 0100000000000000",
+        "name": "BOUND_FUNDING_EPOCH_LE",
+        "role": "number",
+        "type": "u64"
+      },
+      {
+        "label": "1 once the pledge no longer counts as collateral",
+        "name": "CREDIT_EXPIRED",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "1 once the pledge can no longer be certified for seizure",
+        "name": "SEIZE_EXPIRED",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "0 ACTIVE, 1 RELEASED, 2 CERTIFIED",
+        "name": "STATUS",
+        "role": "number",
+        "type": "u8"
+      },
+      {
+        "label": "SHA256 of the outputs of the one Bitcoin transaction certified to seize the pledge; zero unless STATUS is 2",
+        "name": "EXPECTED_SHA_OUTPUTS",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "summary": "The one atom of a Bitcoin pledge's token, holding the pledge's state for a SeqDEX perpetuals vault: whether it still counts as collateral, whether it can still be seized, and whether the vault released it or certified one Bitcoin transaction that seizes it. Anyone marks it expired once the chain is anchored near the pledge's longstop height, the vault's anchor moves it otherwise, and it passes unchanged beside a bond of one of the pledge's oracles. No spend carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "receipt",
+          "simplicity": {
+            "cmr": "d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 2341,
+            "source": "seqdex_btc_pledge_receipt.simf",
+            "source_sha256": "a0e527d12c30bfb98aeb85cf9da344e44be372e6f5fd78a739126c8d90606875",
+            "witness": [
+              {
+                "name": "PLEDGE_STATIC_HASH",
+                "source": "param:PLEDGE_STATIC_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "VAULT_BINDING_HASH",
+                "source": "param:VAULT_BINDING_HASH",
+                "type": "u256"
+              },
+              {
+                "name": "BOUND_FUNDING_EPOCH_LE",
+                "source": "slot:BOUND_FUNDING_EPOCH_LE",
+                "type": "u64"
+              },
+              {
+                "name": "CREDIT_EXPIRED",
+                "source": "slot:CREDIT_EXPIRED",
+                "type": "u8"
+              },
+              {
+                "name": "SEIZE_EXPIRED",
+                "source": "slot:SEIZE_EXPIRED",
+                "type": "u8"
+              },
+              {
+                "name": "STATUS",
+                "source": "slot:STATUS",
+                "type": "u8"
+              },
+              {
+                "name": "EXPECTED_SHA_OUTPUTS",
+                "source": "slot:EXPECTED_SHA_OUTPUTS",
+                "type": "u256"
+              },
+              {
+                "name": "PLEDGE",
+                "source": "spender",
+                "type": "(u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256, u256, [u256; 7])"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<Either<((u256, u256, u256, u256), u32, (u256, u256, u32, u8)), bool>, ((u256, u256, u256, u256), u32, u32, Either<(u64, u8, u8), Option<u256>>)>"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "PLEDGE_STATIC_HASH",
+            "VAULT_BINDING_HASH",
+            "BOUND_FUNDING_EPOCH_LE",
+            "CREDIT_EXPIRED",
+            "SEIZE_EXPIRED",
+            "STATUS",
+            "EXPECTED_SHA_OUTPUTS"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "d8b3205b3ede1dd90f96da075c842fee1e4237fe5823958cb7b8ba3236fa38e1",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

@@ -2,253 +2,253 @@
   "addresses": [
     {
       "address": {
-        "elementsregtest": "ert1p3fr7wdz84nw73ss0tckalcrn0h6jvvfyn05ke3y5em92fx3zj03spfumdx",
-        "sequentia-testnet": "tb1p3fr7wdz84nw73ss0tckalcrn0h6jvvfyn05ke3y5em92fx3zj03sar7r3c"
+        "elementsregtest": "ert1p42kmqpra3qnnhfh3vyruj5k4tf2m0jhpwnkp4fshf7h006dkg3xqrk6rsn",
+        "sequentia-testnet": "tb1p42kmqpra3qnnhfh3vyruj5k4tf2m0jhpwnkp4fshf7h006dkg3xqlucmvd"
       },
       "leaves": {
         "bond": {
-          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0118b4eb5ec8c44d245d415a1eaaa63781998940b038a1543014be9567e30caa9",
-          "hash": "9ce06e3d423c5986fdcda8babc3a0ebb9f9c6bf7af0fabf7d3ab4dac46b17e8e"
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac07e621a5576ddfc47d77d2d696dfa9f90e6aff7b10e1e8fba92ffa8af8029959e",
+          "hash": "b28c2a629b30a2754acc07644a512d299a1ade1b018d7c965317967084a207da"
         },
         "terms": {
-          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f110040100026fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af400",
-          "hash": "118b4eb5ec8c44d245d415a1eaaa63781998940b038a1543014be9567e30caa9"
+          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f1100401008d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e00",
+          "hash": "7e621a5576ddfc47d77d2d696dfa9f90e6aff7b10e1e8fba92ffa8af8029959e"
         }
       },
-      "merkle_root": "84d4afaf60cd90e7ad58a2ee58dde33a5e44417edada5033b129e8e0c7e1828a",
+      "merkle_root": "284948b54d2474a156dd4a2c4e5bed2c87dafb6b271159c0ec38efb1fc49c52c",
       "name": "data leaf first, output key parity 0, bonded",
-      "output_key": "8a47e73447acdde8c20f5e2ddfe0737df52631249be96cc494cecaa49a2293e3",
+      "output_key": "aaadb0047d88273ba6f16107c952d55a55b7cae174ec1aa6174faef7e9b6444c",
+      "output_key_parity": 0,
+      "params": {
+        "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
+        "NOTICE": "00401008",
+        "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
+        "RECEIPT_CMR": "d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e"
+      },
+      "script_pubkey": "5120aaadb0047d88273ba6f16107c952d55a55b7cae174ec1aa6174faef7e9b6444c",
+      "slots": {
+        "STATE": "00"
+      },
+      "tweak": "dc0b761338fd9690098fb34a33e98641437c0f3095eedb2d9941dc9e2f042530"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1p96cnqpygqs4ftejj4x2pd3zqsc6xpp3wmj2pa3f0t5q3pxaukjuqma98ga",
+        "sequentia-testnet": "tb1p96cnqpygqs4ftejj4x2pd3zqsc6xpp3wmj2pa3f0t5q3pxaukjuq8h8l5r"
+      },
+      "leaves": {
+        "bond": {
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac03230736b7abfa6988f5266305e200523a6ce0cf9cf1c288f08244089f1313c1d",
+          "hash": "b28c2a629b30a2754acc07644a512d299a1ade1b018d7c965317967084a207da"
+        },
+        "terms": {
+          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f1100401000d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e01",
+          "hash": "3230736b7abfa6988f5266305e200523a6ce0cf9cf1c288f08244089f1313c1d"
+        }
+      },
+      "merkle_root": "698e289ceb9b62b1289d597d78ac203208cf34f625645299a86efb19085cb041",
+      "name": "data leaf first, output key parity 0, notice given",
+      "output_key": "2eb1300488042a95e652a99416c440863460862edc941ec52f5d01109bbcb4b8",
       "output_key_parity": 0,
       "params": {
         "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
         "NOTICE": "00401000",
         "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
-        "RECEIPT_CMR": "26fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af4"
+        "RECEIPT_CMR": "d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e"
       },
-      "script_pubkey": "51208a47e73447acdde8c20f5e2ddfe0737df52631249be96cc494cecaa49a2293e3",
-      "slots": {
-        "STATE": "00"
-      },
-      "tweak": "4d968024dd03f3f2edf629bdff9ad9ca47629b3037332698ee5248ee663aeae3"
-    },
-    {
-      "address": {
-        "elementsregtest": "ert1p9enm20f36fkdg2z8n0pagnedp2sadpug3thcwvyt9uezez3cf5ysfx92kk",
-        "sequentia-testnet": "tb1p9enm20f36fkdg2z8n0pagnedp2sadpug3thcwvyt9uezez3cf5ys4v8j2g"
-      },
-      "leaves": {
-        "bond": {
-          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac01be8a1f9155745f645b5477d07a9d2e9cca4d2e8c2a76b4a698e3cdeff03e6db",
-          "hash": "9ce06e3d423c5986fdcda8babc3a0ebb9f9c6bf7af0fabf7d3ab4dac46b17e8e"
-        },
-        "terms": {
-          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f110040100326fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af401",
-          "hash": "1be8a1f9155745f645b5477d07a9d2e9cca4d2e8c2a76b4a698e3cdeff03e6db"
-        }
-      },
-      "merkle_root": "1df1b8e3799581651e721f3121463c149800ff181537ebdd1483bc0d0032a970",
-      "name": "data leaf first, output key parity 0, notice given",
-      "output_key": "2e67b53d31d26cd428479bc3d44f2d0aa1d687888aef87308b2f322c8a384d09",
-      "output_key_parity": 0,
-      "params": {
-        "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
-        "NOTICE": "00401003",
-        "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
-        "RECEIPT_CMR": "26fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af4"
-      },
-      "script_pubkey": "51202e67b53d31d26cd428479bc3d44f2d0aa1d687888aef87308b2f322c8a384d09",
+      "script_pubkey": "51202eb1300488042a95e652a99416c440863460862edc941ec52f5d01109bbcb4b8",
       "slots": {
         "STATE": "01"
       },
-      "tweak": "f4e00bd9e504240cca64563bbc13112c2bbcf86a42ee9b4f5860344a0051bfaf"
+      "tweak": "8e720c17642849834817a64f76df4fa172c2b8e03cf9f92d209cad5a189f821c"
     },
     {
       "address": {
-        "elementsregtest": "ert1pnkpzzv57lyeqpapqmgreytuxsyfplkcqttl35t8pqfpuctt62lfsay52ax",
-        "sequentia-testnet": "tb1pnkpzzv57lyeqpapqmgreytuxsyfplkcqttl35t8pqfpuctt62lfspwkjpc"
+        "elementsregtest": "ert1p5xem9v4569cs6jpp78hfqnv2unt8yac08aggv4znmue2plr0ydpswxd36e",
+        "sequentia-testnet": "tb1p5xem9v4569cs6jpp78hfqnv2unt8yac08aggv4znmue2plr0ydpsjv0fx8"
       },
       "leaves": {
         "bond": {
-          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0f8d2a789b70fee49ef77385c41ee1b1064ab30cb4b04809b140b9002f4a69c5d",
-          "hash": "9ce06e3d423c5986fdcda8babc3a0ebb9f9c6bf7af0fabf7d3ab4dac46b17e8e"
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0ddcbd0cc485449904656bd11c36aba4479dac563aff6726ee5f60d1cdc4666fd",
+          "hash": "b28c2a629b30a2754acc07644a512d299a1ade1b018d7c965317967084a207da"
         },
         "terms": {
-          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f110040102026fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af400",
-          "hash": "f8d2a789b70fee49ef77385c41ee1b1064ab30cb4b04809b140b9002f4a69c5d"
+          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f1100401001d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e00",
+          "hash": "ddcbd0cc485449904656bd11c36aba4479dac563aff6726ee5f60d1cdc4666fd"
         }
       },
-      "merkle_root": "19f34a7b00995b4b6e494df33ce87bae1ebecd7ea99452265f435f217904735d",
+      "merkle_root": "9a687a28cba44efe2550dbc669b5a082f6b12cd6b15fae0308f3bf5dc3df5fe8",
       "name": "program first, output key parity 0, bonded",
-      "output_key": "9d8221329ef93200f420da07922f8681121fdb005aff1a2ce10243cc2d7a57d3",
+      "output_key": "a1b3b2b2b4d1710d4821f1ee904d8ae4d672770f3f50865453df32a0fc6f2343",
       "output_key_parity": 0,
-      "params": {
-        "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
-        "NOTICE": "00401020",
-        "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
-        "RECEIPT_CMR": "26fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af4"
-      },
-      "script_pubkey": "51209d8221329ef93200f420da07922f8681121fdb005aff1a2ce10243cc2d7a57d3",
-      "slots": {
-        "STATE": "00"
-      },
-      "tweak": "311825e39f22dc2bf37b0fdd2c3153438459f87912eb473291cdda1b4bf5312c"
-    },
-    {
-      "address": {
-        "elementsregtest": "ert1pzdtwlhd5dgcgjsvn3k493md5qnff5u599ysggxkyz4ezx7236ksq50gl3z",
-        "sequentia-testnet": "tb1pzdtwlhd5dgcgjsvn3k493md5qnff5u599ysggxkyz4ezx7236ksqg928du"
-      },
-      "leaves": {
-        "bond": {
-          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0d6cd1cf36c8e7912fe05ad3bb5d267962ecc078caf807e630e9f1bfdd3c32d49",
-          "hash": "9ce06e3d423c5986fdcda8babc3a0ebb9f9c6bf7af0fabf7d3ab4dac46b17e8e"
-        },
-        "terms": {
-          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f110040101f26fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af401",
-          "hash": "d6cd1cf36c8e7912fe05ad3bb5d267962ecc078caf807e630e9f1bfdd3c32d49"
-        }
-      },
-      "merkle_root": "2d3e2a537efd1f49c86fd35d2654a58f8595d67dd4ed7b1618f57f0b5617c9c1",
-      "name": "program first, output key parity 0, notice given",
-      "output_key": "1356efddb46a308941938daa58edb404d29a72852920841ac41572237951d5a0",
-      "output_key_parity": 0,
-      "params": {
-        "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
-        "NOTICE": "0040101f",
-        "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
-        "RECEIPT_CMR": "26fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af4"
-      },
-      "script_pubkey": "51201356efddb46a308941938daa58edb404d29a72852920841ac41572237951d5a0",
-      "slots": {
-        "STATE": "01"
-      },
-      "tweak": "b0738c4ff4c3ff9f24be5072de12fce619877ae1412c78e4fc4e33b37eee2efc"
-    },
-    {
-      "address": {
-        "elementsregtest": "ert1p7nfchwjv4r0qw4q3tmrdt6q3gmtl2mvc8eeg309yl3j0exj8x3js0cm6a7",
-        "sequentia-testnet": "tb1p7nfchwjv4r0qw4q3tmrdt6q3gmtl2mvc8eeg309yl3j0exj8x3jsnjezpq"
-      },
-      "leaves": {
-        "bond": {
-          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac05f37c5e2cb1be59e44720c5000c78f61faed65256b0c4fd0ff5019e35ea444c5",
-          "hash": "9ce06e3d423c5986fdcda8babc3a0ebb9f9c6bf7af0fabf7d3ab4dac46b17e8e"
-        },
-        "terms": {
-          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f110040100c26fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af400",
-          "hash": "5f37c5e2cb1be59e44720c5000c78f61faed65256b0c4fd0ff5019e35ea444c5"
-        }
-      },
-      "merkle_root": "65e78052964b19a434fd77ced85b3c3509abed72e90c55758c76fe0a219e70a1",
-      "name": "data leaf first, output key parity 1, bonded",
-      "output_key": "f4d38bba4ca8de0754115ec6d5e81146d7f56d983e7288bca4fc64fc9a473465",
-      "output_key_parity": 1,
-      "params": {
-        "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
-        "NOTICE": "0040100c",
-        "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
-        "RECEIPT_CMR": "26fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af4"
-      },
-      "script_pubkey": "5120f4d38bba4ca8de0754115ec6d5e81146d7f56d983e7288bca4fc64fc9a473465",
-      "slots": {
-        "STATE": "00"
-      },
-      "tweak": "09b5ec84f6e103a74c6bc268fc8c3842e684f4888ff0b337687bbb10b404233c"
-    },
-    {
-      "address": {
-        "elementsregtest": "ert1pevgk2glged9yszn4gnu840lwcyztdvcydtytas9v64e7zeudcahqysjcls",
-        "sequentia-testnet": "tb1pevgk2glged9yszn4gnu840lwcyztdvcydtytas9v64e7zeudcahqc6sqrw"
-      },
-      "leaves": {
-        "bond": {
-          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac06d141b72a9887923357b327879cca6d8c7de5ddfb21494efa59b3e8a6c21fe37",
-          "hash": "9ce06e3d423c5986fdcda8babc3a0ebb9f9c6bf7af0fabf7d3ab4dac46b17e8e"
-        },
-        "terms": {
-          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f110040100126fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af401",
-          "hash": "6d141b72a9887923357b327879cca6d8c7de5ddfb21494efa59b3e8a6c21fe37"
-        }
-      },
-      "merkle_root": "ab16f7fe585e4b5fdd5530b1c1b96d6e70ffe4003f9164a7b95021a983cd1aa8",
-      "name": "data leaf first, output key parity 1, notice given",
-      "output_key": "cb116523e8cb4a480a7544f87abfeec104b6b3046ac8bec0acd573e1678dc76e",
-      "output_key_parity": 1,
       "params": {
         "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
         "NOTICE": "00401001",
         "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
-        "RECEIPT_CMR": "26fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af4"
+        "RECEIPT_CMR": "d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e"
       },
-      "script_pubkey": "5120cb116523e8cb4a480a7544f87abfeec104b6b3046ac8bec0acd573e1678dc76e",
+      "script_pubkey": "5120a1b3b2b2b4d1710d4821f1ee904d8ae4d672770f3f50865453df32a0fc6f2343",
       "slots": {
-        "STATE": "01"
+        "STATE": "00"
       },
-      "tweak": "de458d8c8ca00fe950551c7d4e2b69b036bf8e9c950098d25a0574cba8236e80"
+      "tweak": "5cf1d5afb856e9ab09a148655c423654ca067a41fcf854ea6a6b5ea396a54e81"
     },
     {
       "address": {
-        "elementsregtest": "ert1paey27lrjf78dp5sy0r2ztr2q22kdzfdpd4kehdqp4336rkp6pzts0uc87x",
-        "sequentia-testnet": "tb1paey27lrjf78dp5sy0r2ztr2q22kdzfdpd4kehdqp4336rkp6pztsnk6lzc"
+        "elementsregtest": "ert1p22z44z5r83lvgs2xjpt8a0j9x2cd3yjvw4hp2p398g6q3ynh03vsh2lals",
+        "sequentia-testnet": "tb1p22z44z5r83lvgs2xjpt8a0j9x2cd3yjvw4hp2p398g6q3ynh03vstqa9rw"
       },
       "leaves": {
         "bond": {
-          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0a200e719614786fcf393e8a11514fb3f03717516c1134cb6d75b80d53b120b55",
-          "hash": "9ce06e3d423c5986fdcda8babc3a0ebb9f9c6bf7af0fabf7d3ab4dac46b17e8e"
+          "control_block": "be50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0bbd2dc50bdbb9d6fb85980f847682d5b930ec1763030bf138200a2946bd92565",
+          "hash": "b28c2a629b30a2754acc07644a512d299a1ade1b018d7c965317967084a207da"
         },
         "terms": {
-          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f110040100626fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af400",
-          "hash": "a200e719614786fcf393e8a11514fb3f03717516c1134cb6d75b80d53b120b55"
+          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f1100401006d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e01",
+          "hash": "bbd2dc50bdbb9d6fb85980f847682d5b930ec1763030bf138200a2946bd92565"
         }
       },
-      "merkle_root": "432b45fd3501db65399648a7106cf62ec833d63811f4a54fe55718baa7ca63b1",
-      "name": "program first, output key parity 1, bonded",
-      "output_key": "ee48af7c724f8ed0d20478d4258d4052acd125a16d6d9bb401ac63a1d83a0897",
-      "output_key_parity": 1,
+      "merkle_root": "4135133db2351dc833d15cc649d49e69448d93f64f7d83b681faaf133d85ce9c",
+      "name": "program first, output key parity 0, notice given",
+      "output_key": "52855a8a833c7ec4414690567ebe4532b0d8924c756e1506253a340892777c59",
+      "output_key_parity": 0,
       "params": {
         "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
         "NOTICE": "00401006",
         "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
-        "RECEIPT_CMR": "26fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af4"
+        "RECEIPT_CMR": "d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e"
       },
-      "script_pubkey": "5120ee48af7c724f8ed0d20478d4258d4052acd125a16d6d9bb401ac63a1d83a0897",
-      "slots": {
-        "STATE": "00"
-      },
-      "tweak": "ea5576ecdf653b45b332aa9e8cae197bc1b165c306fe7991b3c6e08a8b1dfb5b"
-    },
-    {
-      "address": {
-        "elementsregtest": "ert1pke5qzgujnklh9fy333nhnax8z9ltwjpzk4f2m3qg84cr8nhsluksmtsrta",
-        "sequentia-testnet": "tb1pke5qzgujnklh9fy333nhnax8z9ltwjpzk4f2m3qg84cr8nhsluks8pjmhr"
-      },
-      "leaves": {
-        "bond": {
-          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0f2273534c50f91e2da96b182156565471bbb8edcd53ffe53fed5ce1143950e6c",
-          "hash": "9ce06e3d423c5986fdcda8babc3a0ebb9f9c6bf7af0fabf7d3ab4dac46b17e8e"
-        },
-        "terms": {
-          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f110040100926fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af401",
-          "hash": "f2273534c50f91e2da96b182156565471bbb8edcd53ffe53fed5ce1143950e6c"
-        }
-      },
-      "merkle_root": "f09254ab9903841c0aa4d98cff9262a721bb7cd80843a804b84ad3cbf678ccbc",
-      "name": "program first, output key parity 1, notice given",
-      "output_key": "b6680123929dbf72a4918c6779f4c7117eb74822b552adc4083d7033cef0ff2d",
-      "output_key_parity": 1,
-      "params": {
-        "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
-        "NOTICE": "00401009",
-        "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
-        "RECEIPT_CMR": "26fb590a55667f88272cc46d87990f7e0b3c5b6cbb3a491cd844d7e67e6a1af4"
-      },
-      "script_pubkey": "5120b6680123929dbf72a4918c6779f4c7117eb74822b552adc4083d7033cef0ff2d",
+      "script_pubkey": "512052855a8a833c7ec4414690567ebe4532b0d8924c756e1506253a340892777c59",
       "slots": {
         "STATE": "01"
       },
-      "tweak": "22c6fd4849a8beac603c0cb150b0778e03ba7cb92938899b129a6755ccbf0068"
+      "tweak": "8864309a29983a8fd96a68f81a90e0803ee103790b018eb8421eabfd168d5594"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1psl0fp854attf9kqxkhcy3hgpawppz29r7cpywf9j0807882lfhwseyu7dt",
+        "sequentia-testnet": "tb1psl0fp854attf9kqxkhcy3hgpawppz29r7cpywf9j0807882lfhws9w7x34"
+      },
+      "leaves": {
+        "bond": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac008c34f35fc964ad1460c7fe5a2737e84daa196511585fbf61b524f9776930128",
+          "hash": "b28c2a629b30a2754acc07644a512d299a1ade1b018d7c965317967084a207da"
+        },
+        "terms": {
+          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f1100401005d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e00",
+          "hash": "08c34f35fc964ad1460c7fe5a2737e84daa196511585fbf61b524f9776930128"
+        }
+      },
+      "merkle_root": "653132f589ab2ed6f477643d5d9f30bd6ed1c91471bfb2b0e515bb61ba80c1ac",
+      "name": "data leaf first, output key parity 1, bonded",
+      "output_key": "87de909e95ead692d806b5f048dd01eb821128a3f6024724b279dfe39d5f4ddd",
+      "output_key_parity": 1,
+      "params": {
+        "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
+        "NOTICE": "00401005",
+        "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
+        "RECEIPT_CMR": "d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e"
+      },
+      "script_pubkey": "512087de909e95ead692d806b5f048dd01eb821128a3f6024724b279dfe39d5f4ddd",
+      "slots": {
+        "STATE": "00"
+      },
+      "tweak": "59b1e0a01016b7451ebd22655cf5737ca1759af9370cff337768848af7c54d94"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pyzmlp4n5m9zmwalfcrwrl6nln8g7k9qf569zkmmnk5qzdjvnpkns7ch207",
+        "sequentia-testnet": "tb1pyzmlp4n5m9zmwalfcrwrl6nln8g7k9qf569zkmmnk5qzdjvnpknszj4jnq"
+      },
+      "leaves": {
+        "bond": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac07a58633899974d2c3b7cdafec767519f9f897db206c9122451f424bb93b02d51",
+          "hash": "b28c2a629b30a2754acc07644a512d299a1ade1b018d7c965317967084a207da"
+        },
+        "terms": {
+          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f110040100bd69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e01",
+          "hash": "7a58633899974d2c3b7cdafec767519f9f897db206c9122451f424bb93b02d51"
+        }
+      },
+      "merkle_root": "36f5749ca64c76393e2d9bb587daae2aff579f66e3a16dc14c5b743a0b0bab11",
+      "name": "data leaf first, output key parity 1, notice given",
+      "output_key": "20b7f0d674d945b777e9c0dc3fea7f99d1eb1409a68a2b6f73b50026c9930da7",
+      "output_key_parity": 1,
+      "params": {
+        "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
+        "NOTICE": "0040100b",
+        "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
+        "RECEIPT_CMR": "d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e"
+      },
+      "script_pubkey": "512020b7f0d674d945b777e9c0dc3fea7f99d1eb1409a68a2b6f73b50026c9930da7",
+      "slots": {
+        "STATE": "01"
+      },
+      "tweak": "42807f762b3979bc2e62bf562a6d418b9a0c610154e55ca2803dcf526f72c8d2"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1phxwdfkkvjngvgrk9dmxwrskqvp3n9ygu8hapgn6j5ll3uxy6plrq6gy73z",
+        "sequentia-testnet": "tb1phxwdfkkvjngvgrk9dmxwrskqvp3n9ygu8hapgn6j5ll3uxy6plrqxzxxdu"
+      },
+      "leaves": {
+        "bond": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0f424497675f7a09aba3af16d72e192287dddfe0ff4f92c4c64da4d7b4c46778e",
+          "hash": "b28c2a629b30a2754acc07644a512d299a1ade1b018d7c965317967084a207da"
+        },
+        "terms": {
+          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f1100401002d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e00",
+          "hash": "f424497675f7a09aba3af16d72e192287dddfe0ff4f92c4c64da4d7b4c46778e"
+        }
+      },
+      "merkle_root": "5e9a1dc03419fb7e38fd06541d1cec4ed1f9d5eb838e4d4de962ccc4f185ef4a",
+      "name": "program first, output key parity 1, bonded",
+      "output_key": "b99cd4dacc94d0c40ec56ecce1c2c0606332911c3dfa144f52a7ff1e189a0fc6",
+      "output_key_parity": 1,
+      "params": {
+        "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
+        "NOTICE": "00401002",
+        "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
+        "RECEIPT_CMR": "d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e"
+      },
+      "script_pubkey": "5120b99cd4dacc94d0c40ec56ecce1c2c0606332911c3dfa144f52a7ff1e189a0fc6",
+      "slots": {
+        "STATE": "00"
+      },
+      "tweak": "196ee8307602e5b88f4f4a90fef93e2f40af54ec1ef093897a1527e54ef98ac3"
+    },
+    {
+      "address": {
+        "elementsregtest": "ert1pwkvpl3tqnaftyvvkz8wp0pgahhsg0ztnqn66ex8k7hsj5h2f4mcqh6p8zq",
+        "sequentia-testnet": "tb1pwkvpl3tqnaftyvvkz8wp0pgahhsg0ztnqn66ex8k7hsj5h2f4mcqtsrl77"
+      },
+      "leaves": {
+        "bond": {
+          "control_block": "bf50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0e837b0cc9fa97b1e641a7570f28ef0978b012467f5a64ad41e5b6456ad227312",
+          "hash": "b28c2a629b30a2754acc07644a512d299a1ade1b018d7c965317967084a207da"
+        },
+        "terms": {
+          "data": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ecfaf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f1100401004d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e01",
+          "hash": "e837b0cc9fa97b1e641a7570f28ef0978b012467f5a64ad41e5b6456ad227312"
+        }
+      },
+      "merkle_root": "98a986b4046c99e72c35fa488f6f7219891a1c1fdc393ccfade3b4e66b578c00",
+      "name": "program first, output key parity 1, notice given",
+      "output_key": "75981fc5609f52b2319611dc17851dbde087897304f5ac98f6f5e12a5d49aef0",
+      "output_key_parity": 1,
+      "params": {
+        "BOND_ASSET": "faf4732db47da96b9e3b5bce4348aa40986d2fb1ca969a5d6825e2bb7c1e7f11",
+        "NOTICE": "00401004",
+        "ORACLE": "04e735a2a3b97c355b36aaedc221c8e467bacc976684ca694ad130f7630de6ec",
+        "RECEIPT_CMR": "d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e"
+      },
+      "script_pubkey": "512075981fc5609f52b2319611dc17851dbde087897304f5ac98f6f5e12a5d49aef0",
+      "slots": {
+        "STATE": "01"
+      },
+      "tweak": "d57ba09632a475415a11141b542ec2da7bf27494b056abde5b70ccf5949ca8aa"
     }
   ],
-  "template_hash": "80b754530e597ee70b4f63c71b2b827e1f9a8c8e79e0affb1e91476691d4aee3",
+  "template_hash": "5aa0802f593ce4ae10fd74319d8c4f27519c4809d3797b8bf0345f156ad9c7e8",
   "vectors": 2
 }

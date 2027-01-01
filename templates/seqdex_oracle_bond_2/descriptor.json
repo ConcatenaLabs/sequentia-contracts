@@ -80,14 +80,14 @@
         {
           "leaf": "bond",
           "simplicity": {
-            "cmr": "d04337a7f43a9c95140d15a621896a918c8aa8a4ecbfd73a42db4a10b9ca585b",
+            "cmr": "a784e8cde1b0f480c5109eb7d7800127a3f0515110a7d6390146851b91c719a8",
             "compiler": {
               "name": "simplicityhl",
               "version": "0.7.2"
             },
             "max_cost_wu": 5566,
             "source": "seqdex_oracle_bond_2.simf",
-            "source_sha256": "95b8305e9183a2148ab7f7c6ca8a67dc54b1757e3a40cd38e3324ef440af1198",
+            "source_sha256": "df14fa5d58be6a836e47ce14d11e57bc05a8cd924566f10dfad6b4f2c4667dc8",
             "witness": [
               {
                 "name": "ORACLE",
@@ -117,7 +117,7 @@
               {
                 "name": "PATH",
                 "source": "spender",
-                "type": "Either<Either<Signature, (u256, Signature)>, Either<((u32, u256, u64, u256, Signature), (u32, u256, u64, u256, Signature)), Either<(u256, u256, u32, (u64, u16, [Option<(u256, u128, u16)>; 25], Signature), (u64, u16, [Option<(u256, u128, u16)>; 25], Signature)), (u32, (u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256, u256, [u256; 7]), (u64, u8, u8, u8, u256), (u8, u32, u32, Either<(u256, u256, u256, u256, u32), ((u256, u32), u64, u256, u32)>, Option<u256>, Option<u256>), Signature)>>>"
+                "type": "Either<Either<Signature, (u256, Signature)>, Either<((u32, u256, u64, u256, Signature), (u32, u256, u64, u256, Signature)), Either<(u256, u256, u32, (u64, u16, [Option<(u256, u128, u16)>; 25], Signature), (u64, u16, [Option<(u256, u128, u16)>; 25], Signature)), (u32, (u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256, u256, [u256; 7]), (u256, u64, u8, u8, u8, u256), (u8, u32, u32, Either<(u256, u256, u256, u256, u32), ((u256, u32), u64, u256, u32)>, Option<u256>, Option<u256>), Signature)>>>"
               }
             ]
           }
@@ -136,7 +136,7 @@
     },
     "version": 1
   },
-  "template_hash": "80b754530e597ee70b4f63c71b2b827e1f9a8c8e79e0affb1e91476691d4aee3",
+  "template_hash": "5aa0802f593ce4ae10fd74319d8c4f27519c4809d3797b8bf0345f156ad9c7e8",
   "chains": [
     {
       "name": "sequentia-testnet",

@@ -1,0 +1,341 @@
+/* seqdex/btc-pledge-receipt: the one atom of a Bitcoin pledge's token, holding
+ * what Sequentia knows of a pledge to a SeqDEX perpetuals vault: whether it still
+ * counts as collateral, whether it can still be seized, and whether the vault
+ * released it or certified one Bitcoin transaction that seizes it.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR),
+ *          H_TapData(PLEDGE_STATIC_HASH || VAULT_BINDING_HASH ||
+ *                    BOUND_FUNDING_EPOCH_LE || CREDIT_EXPIRED ||
+ *                    SEIZE_EXPIRED || STATUS || EXPECTED_SHA_OUTPUTS)))
+ *
+ * params PLEDGE_STATIC_HASH (SHA256 of the pledge, as seqdex/oracle-bond-v2
+ *        hashes it: it holds the token, VAULT_ID, the committee's keys and
+ *        h_btc_longstop) and VAULT_BINDING_HASH, SHA256(VAULT_TOKEN_ASSET ||
+ *        ANCHOR_CMR || PRINCIPAL_CMR_SET_HASH || ORACLE_BOND_2_CMR);
+ * slots  BOUND_FUNDING_EPOCH_LE (the vault's funding epoch, its 8 bytes
+ *        little-endian), CREDIT_EXPIRED, SEIZE_EXPIRED, STATUS (0 ACTIVE, 1
+ *        RELEASED, 2 CERTIFIED) and EXPECTED_SHA_OUTPUTS (SHA256 of the certified
+ *        transaction's outputs, zero in every other status).
+ *
+ * The roots are values of an instance, so no program needs another's root to
+ * compile.
+ *
+ *   SLASH_PASSTHROUGH    in any status, beside a bond of seqdex/oracle-bond-v2
+ *                        whose oracle is one of the pledge's seven and which
+ *                        reads receipts of this program: this coin, unchanged, at
+ *                        twice its input's index.
+ *   EXPIRE_BTC_CREDIT    while ACTIVE, once the chain is anchored at Bitcoin
+ *                        height h_btc_longstop - 1008: CREDIT_EXPIRED becomes 1.
+ *   EXPIRE_BTC_SEIZE     while ACTIVE, at h_btc_longstop - 288: both flags
+ *                        become 1.
+ *   CO_SPEND_WITH_ANCHOR while ACTIVE, beside the vault's seqdex/principal-anchor
+ *                        of this epoch: the epoch moves on (REBIND_EPOCH), or the
+ *                        status becomes RELEASED or CERTIFIED, for good.
+ *
+ * No path takes a signature, and no path ends the coin. The anchor moves only
+ * with the vault's principal, whose program decides what the last path does.
+ *
+ * No jet reads the chain's Bitcoin anchor. The expiries read it through a
+ * tapscript at input 1, whose every byte is fixed here.
+ *
+ * Every input and output read here is explicit. The inputs have no annex and
+ * no issuance, and the outputs no nonce. */
+// include output_reader
+// include attestation
+
+/* PledgeStatic: the asset, the registration outpoint, the satoshis, the
+ * Bitcoin outpoint, the trader's and the clearing maker's Bitcoin keys, the
+ * clearing maker's script, the release hash, the funding and longstop heights,
+ * the least release bond, the Bitcoin output key, VAULT_ID and K_1 to K_7. */
+type Pledge = (u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256, u256, [u256; 7]);
+
+/* VAULT_TOKEN_ASSET, ANCHOR_CMR, PRINCIPAL_CMR_SET_HASH and ORACLE_BOND_2_CMR. */
+type Binding = (u256, u256, u256, u256);
+
+/* Epoch, credit_expired, seize_expired, status and expected_sha_outputs. */
+type State = (u64, u8, u8, u8, u256);
+
+/* An oracle bond's ORACLE, BOND_ASSET, NOTICE and STATE. */
+type Bond = (u256, u256, u32, u8);
+
+/* REBIND_EPOCH's next epoch, credit_expired and seize_expired, or RELEASE, or
+ * CERTIFY's expected_sha_outputs. */
+type Move = Either<(u64, u8, u8), Option<u256>>;
+
+/* SHA256 of the script P2TR(NUMS, root). */
+fn nums_script(root: u256) -> u256 {
+    let nums: u256 = 0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
+    att_beacon_script_hash(jet::build_taptweak(nums, root))
+}
+
+/* SHA256 of the script P2TR(NUMS, TapBranch(leaf, data)). */
+fn covenant_script(leaf: u256, data: u256) -> u256 {
+    nums_script(jet::build_tapbranch(leaf, data))
+}
+
+fn is_not(a: u32, b: u32) {
+    assert!(jet::eq_1(<bool>::into(jet::eq_32(a, b)), 0));
+}
+
+/* Input i has no annex, no issuance and no reissuance. */
+fn clean_input(i: u32) {
+    assert!(is_none::<u256>(unwrap(jet::input_annex_hash(i))));
+    assert!(is_none::<bool>(unwrap(jet::issuance(i))));
+}
+
+/* Input i is clean, explicit and held by `script`. Its asset and amount. */
+fn read_input(i: u32, script: u256) -> (u256, u64) {
+    clean_input(i);
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(i)), script));
+    let (asset, amount): (Asset1, Amount1) = unwrap(jet::input_amount(i));
+    (unwrap_right::<(u1, u256)>(asset), unwrap_right::<(u1, u256)>(amount))
+}
+
+/* A Bitcoin outpoint's 36 bytes. */
+fn add_outpoint(ctx: Ctx8, outpoint: (u256, u32)) -> Ctx8 {
+    let (txid, vout): (u256, u32) = outpoint;
+    jet::sha_256_ctx_8_add_4(jet::sha_256_ctx_8_add_32(ctx, txid), att_le32(vout))
+}
+
+fn count_byte(byte: u8, n: u8) -> u8 {
+    let (carry, next): (bool, u8) = jet::increment_8(n);
+    next
+}
+
+fn add_byte(byte: u8, ctx: Ctx8) -> Ctx8 {
+    jet::sha_256_ctx_8_add_1(ctx, byte)
+}
+
+fn add_key(key: u256, ctx: Ctx8) -> Ctx8 {
+    jet::sha_256_ctx_8_add_32(ctx, key)
+}
+
+/* PLEDGE_STATIC_HASH: the pledge's fields in the order of the vault's state, the
+ * numbers little-endian and the script after its length in one byte, then
+ * VAULT_ID and K_1 to K_7. The same as in seqdex/oracle-bond-v2. */
+fn pledge_hash(pledge: Pledge) -> u256 {
+    let (asset, registration, sats, coin, users, clearing_spk, h_rel, heights, bond, q_vault, vault, keys): Pledge = pledge;
+    let (trader, clearing): (u256, u256) = users;
+    let (fund, longstop): (u32, u32) = heights;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_init(), 0x01);
+    let ctx: Ctx8 = add_outpoint(jet::sha_256_ctx_8_add_32(ctx, asset), registration);
+    let ctx: Ctx8 = add_outpoint(jet::sha_256_ctx_8_add_8(ctx, att_le64(sats)), coin);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, trader);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, clearing);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, fold::<count_byte, 64>(clearing_spk, 0));
+    let ctx: Ctx8 = fold::<add_byte, 64>(clearing_spk, ctx);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, h_rel);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, att_le32(fund));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, att_le32(longstop));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, att_le64(bond));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, q_vault);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, vault);
+    jet::sha_256_ctx_8_finalize(array_fold::<add_key, 7>(keys, ctx))
+}
+
+fn binding_hash(binding: Binding) -> u256 {
+    let (token, anchor_cmr, principals, bond_cmr): Binding = binding;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), token);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, anchor_cmr);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, principals);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, bond_cmr))
+}
+
+/* This coin's data leaf, 107 bytes, the epoch little-endian. */
+fn receipt_data(static_hash: u256, binding: u256, state: State) -> u256 {
+    let (epoch, credit_expired, seize_expired, status, expected): State = state;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), static_hash);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, binding);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, att_le64(epoch));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, credit_expired);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, seize_expired);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, status);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, expected))
+}
+
+/* The data leaf of seqdex/principal-anchor, the epoch big-endian. */
+fn anchor_data(token: u256, vault: u256, epoch: u64, principals: u256) -> u256 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), token);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, vault);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, epoch);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, principals))
+}
+
+/* The data leaf of seqdex/oracle-bond-v2, with this program's root as its
+ * RECEIPT_CMR. */
+fn bond_data(bond: Bond) -> u256 {
+    let (oracle, asset, notice, state): Bond = bond;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), oracle);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, notice);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, jet::script_cmr());
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, state))
+}
+
+/* SHA256 of the script P2TR(NUMS, TapLeaf_0xc4(gate)), the gate being the 48
+ * bytes
+ *
+ *   OP_0 OP_INSPECTINPUTASSET OP_1 OP_EQUALVERIFY <asset> OP_EQUALVERIFY
+ *   <floor, 4 bytes little-endian> OP_LE32TOLE64 OP_LE64TOSCRIPTNUM
+ *   OP_CHECKANCHORHEIGHTVERIFY OP_DROP OP_1
+ *
+ * It opens beside input 0 of `asset`, explicit, once the chain is anchored at
+ * `floor`. A floor of 2^31 or more is no four-byte script number. */
+fn gate_script(asset: u256, floor: u32) -> u256 {
+    assert!(jet::le_32(floor, 0x7fffffff));
+    // SHA256("TapLeaf/elements").
+    let tag: u256 = 0x69ffb55ab8c81c21f58b2adcb0835a08608af59d042f033764339cd8e6ba33e7;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), tag), tag);
+    // The leaf version and the script's length.
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xc430);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x00c85188);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_1(ctx, 0x20), asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(jet::sha_256_ctx_8_add_2(ctx, 0x8804), att_le32(floor));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xe2e1e775);
+    nums_script(jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, 0x51)))
+}
+
+fn is_member(key: u256, acc: (u256, u1)) -> (u256, u1) {
+    let (oracle, found): (u256, u1) = acc;
+    (oracle, jet::or_1(found, <bool>::into(jet::eq_256(key, oracle))))
+}
+
+/* The flags are 0 or 1, and a pledge past its seizure is past its credit. */
+fn check_flags(credit_expired: u8, seize_expired: u8) {
+    assert!(jet::le_8(credit_expired, 1));
+    assert!(jet::le_8(seize_expired, credit_expired));
+}
+
+/* A state this coin may hold. */
+fn check_state(state: State) {
+    let (epoch, credit_expired, seize_expired, status, expected): State = state;
+    check_flags(credit_expired, seize_expired);
+    assert!(jet::le_8(status, 2));
+    match jet::eq_8(status, 2) {
+        true => (),
+        false => assert!(jet::eq_256(expected, 0)),
+    }
+}
+
+/* Input i is a bond of one of the pledge's seven oracles that reads receipts of
+ * this program. Its own program moves only for that oracle or for a fault, so no
+ * one else can respend this coin at will. */
+fn beside_bond(i: u32, k: u32, cmr: u256, bond: Bond, keys: [u256; 7]) {
+    is_not(i, k);
+    let (oracle, bond_asset, notice, state): Bond = bond;
+    let (key, found): (u256, u1) = array_fold::<is_member, 7>(keys, (oracle, 0));
+    assert!(jet::eq_1(found, 1));
+    let script: u256 = covenant_script(jet::build_tapleaf_simplicity(cmr), bond_data(bond));
+    let (held, value): (u256, u64) = read_input(i, script);
+}
+
+/* Once the chain is anchored `before` blocks below the longstop. This coin is
+ * input 0, and the gate input 1. */
+fn past_cutoff(k: u32, asset: u256, longstop: u32, before: u32) {
+    assert!(jet::eq_32(k, 0));
+    let (borrow, floor): (bool, u32) = jet::subtract_32(longstop, before);
+    assert!(jet::eq_1(<bool>::into(borrow), 0));
+    let (held, value): (u256, u64) = read_input(1, gate_script(asset, floor));
+}
+
+/* Input i is the vault's anchor at this epoch, with one atom or both. The
+ * anchor's program holds the principal to input 0. */
+fn beside_anchor(i: u32, k: u32, binding: Binding, vault: u256, epoch: u64) {
+    is_not(i, 0);
+    is_not(i, k);
+    let (token, cmr, principals, bond_cmr): Binding = binding;
+    let data: u256 = anchor_data(token, vault, epoch, principals);
+    let (held, atoms): (u256, u64) = read_input(i, covenant_script(jet::build_tapleaf_simplicity(cmr), data));
+    assert!(jet::eq_256(held, token));
+    let one: u1 = <bool>::into(jet::eq_64(atoms, 1));
+    let both: u1 = <bool>::into(jet::eq_64(atoms, 2));
+    assert!(jet::eq_1(jet::or_1(one, both), 1));
+}
+
+/* What an ACTIVE receipt becomes beside the anchor. */
+fn moved(state: State, move: Move) -> State {
+    let (epoch, credit_expired, seize_expired, status, expected): State = state;
+    match move {
+        Left(next: (u64, u8, u8)) => {
+            let (next_epoch, next_credit, next_seize): (u64, u8, u8) = next;
+            assert!(jet::le_64(epoch, next_epoch));
+            assert!(jet::le_8(credit_expired, next_credit));
+            assert!(jet::le_8(seize_expired, next_seize));
+            check_flags(next_credit, next_seize);
+            (next_epoch, next_credit, next_seize, 0, 0)
+        },
+        Right(end: Option<u256>) => match end {
+            None => (epoch, credit_expired, seize_expired, 1, 0),
+            Some(outputs: u256) => {
+                assert!(jet::eq_8(seize_expired, 0));
+                (epoch, credit_expired, seize_expired, 2, outputs)
+            },
+        },
+    }
+}
+
+fn main() {
+    let static_hash: u256 = witness::PLEDGE_STATIC_HASH;
+    let binding: u256 = witness::VAULT_BINDING_HASH;
+    // The slot is the epoch's little-endian bytes.
+    let epoch: u64 = att_le64(witness::BOUND_FUNDING_EPOCH_LE);
+    let credit_expired: u8 = witness::CREDIT_EXPIRED;
+    let seize_expired: u8 = witness::SEIZE_EXPIRED;
+    let status: u8 = witness::STATUS;
+    let expected: u256 = witness::EXPECTED_SHA_OUTPUTS;
+    let state: State = (epoch, credit_expired, seize_expired, status, expected);
+
+    // The parameters and the state are the data leaf's, and the pledge is the
+    // one the parameters name.
+    assert!(jet::eq_256(receipt_data(static_hash, binding, state), unwrap(jet::tappath(0))));
+    check_state(state);
+    let pledge: Pledge = witness::PLEDGE;
+    assert!(jet::eq_256(pledge_hash(pledge), static_hash));
+    let (asset, registration, sats, coin, users, clearing_spk, h_rel, heights, bond, q_vault, vault, keys): Pledge = pledge;
+    let (fund, longstop): (u32, u32) = heights;
+
+    // The coin is clean and is the pledge's one atom, explicitly.
+    let k: u32 = jet::current_index();
+    clean_input(k);
+    let (held, atoms): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(held, asset));
+    assert!(jet::eq_64(atoms, 1));
+
+    // Where the atom goes, and the state it holds there.
+    let (at, next): (u32, State) = match witness::PATH {
+        Left(open: Either<(Binding, u32, Bond), bool>) => match open {
+            Left(slash: (Binding, u32, Bond)) => {
+                let (terms, i, bond): (Binding, u32, Bond) = slash;
+                assert!(jet::eq_256(binding_hash(terms), binding));
+                let (token, anchor_cmr, principals, bond_cmr): Binding = terms;
+                beside_bond(i, k, bond_cmr, bond, keys);
+                let (carry, twice): (bool, u32) = jet::add_32(k, k);
+                assert!(jet::eq_1(<bool>::into(carry), 0));
+                (twice, state)
+            },
+            Right(seize: bool) => {
+                assert!(jet::eq_8(status, 0));
+                assert!(jet::eq_8(seize_expired, 0));
+                match seize {
+                    false => {
+                        assert!(jet::eq_8(credit_expired, 0));
+                        past_cutoff(k, asset, longstop, 1008);
+                    },
+                    true => past_cutoff(k, asset, longstop, 288),
+                };
+                (0, (epoch, 1, jet::left_pad_low_1_8(<bool>::into(seize)), 0, 0))
+            },
+        },
+        Right(anchored: (Binding, u32, u32, Move)) => {
+            let (terms, i, out, move): (Binding, u32, u32, Move) = anchored;
+            assert!(jet::eq_256(binding_hash(terms), binding));
+            assert!(jet::eq_8(status, 0));
+            beside_anchor(i, k, terms, vault, epoch);
+            (out, moved(state, move))
+        },
+    };
+    let script: u256 = covenant_script(jet::tapleaf_hash(), receipt_data(static_hash, binding, next));
+    out_require(at, asset, 1, script);
+}

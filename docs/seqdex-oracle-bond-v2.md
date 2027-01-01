@@ -16,10 +16,10 @@ prices and burn half. It changes nothing for them.
 
 | | |
 | --- | --- |
-| Root (CMR) | `d04337a7f43a9c95140d15a621896a918c8aa8a4ecbfd73a42db4a10b9ca585b` |
-| Source SHA256 | `95b8305e9183a2148ab7f7c6ca8a67dc54b1757e3a40cd38e3324ef440af1198` |
-| Template hash | `80b754530e597ee70b4f63c71b2b827e1f9a8c8e79e0affb1e91476691d4aee3` |
-| Committed program, without witness | 5,782 bytes |
+| Root (CMR) | `a784e8cde1b0f480c5109eb7d7800127a3f0515110a7d6390146851b91c719a8` |
+| Source SHA256 | `df14fa5d58be6a836e47ce14d11e57bc05a8cd924566f10dfad6b4f2c4667dc8` |
+| Template hash | `5aa0802f593ce4ae10fd74319d8c4f27519c4809d3797b8bf0345f156ad9c7e8` |
+| Committed program, without witness | 5,803 bytes |
 | Cost bound, every branch kept | 5,566 WU |
 
 ## The output
@@ -118,17 +118,24 @@ step.
 
 The spend has the pledge's receipt at an input `r` of the presenter's choice, not
 the bond's own, and holds it again, unchanged, at output `2r`. The receipt's script
-is `P2TR(NUMS, TapBranch(TapLeaf_0xbe(RECEIPT_CMR), H_TapData(...)))` over these 75
+is `P2TR(NUMS, TapBranch(TapLeaf_0xbe(RECEIPT_CMR), H_TapData(...)))` over these 107
 bytes:
 
 | Field | Bytes |
 | --- | ---: |
 | `pledge_static_hash` | 32 |
+| `vault_binding_hash` | 32 |
 | `bound_funding_epoch`, little-endian | 8 |
 | `credit_expired` | 1 |
 | `seize_expired` | 1 |
 | `status`: 0 `ACTIVE`, 1 `RELEASED`, 2 `CERTIFIED` | 1 |
 | `expected_sha_outputs` | 32 |
+
+`vault_binding_hash` is `SHA256(VAULT_TOKEN_ASSET || ANCHOR_CMR ||
+PRINCIPAL_CMR_SET_HASH || ORACLE_BOND_2_CMR)`. It names the vault's anchor to the
+receipt, so that no other coin can move the receipt's status, and this program to
+it. The presenter gives the hash and this program does not open it: the one atom of
+the pledge's token stands at one script, and the hash is part of that script.
 
 `pledge_static_hash` is the plain SHA256 of the pledge, integers little-endian:
 
@@ -153,8 +160,10 @@ bytes:
 The fields to `q_vault_btc` are the specification's `btc_pledge` tuple, encoded as
 the SeqDEX daemon's `perpmath` package encodes it. That tuple has neither the vault
 nor the committee's keys, which `L_liquidate` needs, so the receipt's hash ends with
-them. `seqdex/btc-pledge-receipt` must commit exactly these two layouts and allow
-this spend, which changes nothing in it, or the slash cannot run.
+them. [`seqdex/btc-pledge-receipt`](seqdex-btc-pledge-receipt.md) commits exactly
+these two layouts. Its `slash_passthrough` path is this spend, which changes nothing
+in it, and it takes only a bond whose `RECEIPT_CMR` is its own root and whose
+`ORACLE` is one of `K_1` to `K_7`.
 
 The receipt must be exactly one explicit atom of `pledge_token_asset`. Anyone can
 pay a coin to a script with any state they like. The one atom of that asset is what
@@ -218,7 +227,8 @@ The pledge and the receipt of `tests/seqdex_oracle_bond_2.rs`, `CERTIFIED`:
 | | |
 | --- | --- |
 | `pledge_static_hash` | `1850116f2b960a6e6f05cf2c8a5dfa81e61c3a5626595d023af1e2a5ed3b22b2` |
-| Receipt script | `5120c0607d1ea679bb414441c828a91687b50dc1b63be5bcf59388b5557c3a817f3b` |
+| `vault_binding_hash` | `76826c5098f20ebcd52ed702dcae0918ef4ee31213befa2f7b242ffa38eb90e9` |
+| Receipt script | `512063e54a3362df908c4adfba6c3ddc4211a52eaa962424e8aa47f624f7b4239436` |
 | `TapLeaf(c0, L_liquidate)` | `831c5b9e0b347ad8205c5413e8fee2039c7a3e2a3ba9e1d6df296d642700560c` |
 
 ## Programs and weights
@@ -230,9 +240,9 @@ The pledge and the receipt of `tests/seqdex_oracle_bond_2.rs`, `CERTIFIED`:
 | `slash_f3_root` | 1,353 | 382 | 1,841 | 651 |
 | `slash_qc`, 1 row a vote | 1,523 | 424 | 2,053 | 5,566 |
 | `slash_qc`, 25 rows a vote | 1,538 | 2,824 | 4,468 | 5,566 |
-| `slash_tapsighash`, `0x00` | 4,708 | 933 | 5,747 | 3,686 |
-| `slash_tapsighash`, `0x82` | 4,064 | 849 | 5,019 | 2,874 |
-| `slash_tapsighash`, `0x83` and an annex | 4,105 | 913 | 5,124 | 2,986 |
+| `slash_tapsighash`, `0x00` | 4,729 | 965 | 5,800 | 3,741 |
+| `slash_tapsighash`, `0x82` | 4,085 | 881 | 5,072 | 2,911 |
+| `slash_tapsighash`, `0x83` and an annex | 4,126 | 945 | 5,177 | 3,022 |
 
 Witness is the satisfied Simplicity witness. Stack is the input's serialized witness
 stack (witness, program, root, control block). The cost is the bound a node charges
@@ -251,4 +261,6 @@ cargo test --test seqdex_oracle_bond_2
 The tests run the program on the Bit Machine. They take the format-3 root and the
 checkpoint from `vectors/perp-format3.json`, a pinned copy of the oracle
 repository's, and check each Bitcoin digest and `L_liquidate` against
-`rust-bitcoin`. The harness does not yet spend this template on a regtest node.
+`rust-bitcoin`. `cargo test --test seqdex_btc_pledge_receipt` runs the slash and the
+receipt's own program over one transaction. The harness does not yet spend this
+template on a regtest node.
