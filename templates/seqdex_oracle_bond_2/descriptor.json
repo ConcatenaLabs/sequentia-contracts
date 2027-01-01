@@ -1,0 +1,152 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/oracle-bond-v2",
+    "params": [
+      {
+        "label": "Oracle signer key, whose format-3 roots, QuorumStepCert votes and pledge signatures the bond stands behind",
+        "name": "ORACLE",
+        "role": "pubkey",
+        "type": "Pubkey"
+      },
+      {
+        "label": "Asset the bond is held in",
+        "name": "BOND_ASSET",
+        "role": "asset",
+        "type": "u256"
+      },
+      {
+        "label": "Notice: how long a coin waits between notice and withdrawal, a BIP68 relative lock in units of 512 seconds",
+        "name": "NOTICE",
+        "role": "sequence",
+        "type": "u32"
+      },
+      {
+        "label": "Root of the seqdex/btc-pledge-receipt program whose coins the seizure slash reads",
+        "name": "RECEIPT_CMR",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "paths": [
+      {
+        "effect": "While STATE is 0: output 2k is this bond with STATE 1, holding at least this coin in BOND_ASSET, explicitly. ORACLE signs, BIP340, tagged(\"Sequentia/oracle/bond\", 0x01 || genesis hash || this coin's txid || vout as 4 bytes big-endian). This coin is input k.",
+        "leaf": "bond",
+        "name": "notice",
+        "who": "the holder of ORACLE"
+      },
+      {
+        "effect": "While STATE is 1, once this coin has waited NOTICE by its own sequence: output 2k pays the script whose SHA256 is DEST at least this coin in BOND_ASSET, explicitly. ORACLE signs, BIP340, tagged(\"Sequentia/oracle/bond\", 0x02 || genesis hash || this coin's txid || vout as 4 bytes big-endian || DEST). This coin is input k.",
+        "leaf": "bond",
+        "name": "withdraw",
+        "who": "the holder of ORACLE"
+      },
+      {
+        "effect": "In either state, with two format-3 root messages by ORACLE at one time or one sequence number, over two markets roots: output 2k burns at least floor(9,500 * c / 10,000) of this coin of c in BOND_ASSET to the script OP_RETURN, explicitly; the rest goes wherever the presenter puts it. This coin is input k.",
+        "leaf": "bond",
+        "name": "slash_f3_root",
+        "who": "anyone"
+      },
+      {
+        "effect": "In either state, with two QuorumStepCert votes by ORACLE for one chain, committee and step, over two checkpoints: output 2k burns at least floor(9,500 * c / 10,000) of this coin of c in BOND_ASSET to the script OP_RETURN, explicitly; the rest goes wherever the presenter puts it. This coin is input k.",
+        "leaf": "bond",
+        "name": "slash_qc",
+        "who": "anyone"
+      },
+      {
+        "effect": "In either state, with a signature by ORACLE over a BIP341 digest that spends a pledge through L_liquidate, and the pledge's one-atom receipt at input r, held again by output 2r, that did not certify exactly that Bitcoin transaction: output 2k burns at least floor(9,500 * c / 10,000) of this coin of c in BOND_ASSET to the script OP_RETURN, explicitly; the rest goes wherever the presenter puts it. This coin is input k.",
+        "leaf": "bond",
+        "name": "slash_tapsighash",
+        "who": "anyone"
+      }
+    ],
+    "slots": [
+      {
+        "label": "0 while bonded, 1 once notice is given",
+        "name": "STATE",
+        "role": "number",
+        "type": "u8"
+      }
+    ],
+    "summary": "Coins a SeqDEX perpetuals oracle signer puts behind its format-3 roots, its quorum votes and its signatures over Bitcoin pledges: withdrawn by its key only after giving notice and waiting it out, and slashed at once by anyone who shows two roots for one observation, two votes for one step or a pledge seizure its receipt did not certify, at least 95% burned and the rest to the presenter. No spend carries an annex.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "bond",
+          "simplicity": {
+            "cmr": "d04337a7f43a9c95140d15a621896a918c8aa8a4ecbfd73a42db4a10b9ca585b",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 5566,
+            "source": "seqdex_oracle_bond_2.simf",
+            "source_sha256": "95b8305e9183a2148ab7f7c6ca8a67dc54b1757e3a40cd38e3324ef440af1198",
+            "witness": [
+              {
+                "name": "ORACLE",
+                "source": "param:ORACLE",
+                "type": "Pubkey"
+              },
+              {
+                "name": "BOND_ASSET",
+                "source": "param:BOND_ASSET",
+                "type": "u256"
+              },
+              {
+                "name": "NOTICE",
+                "source": "param:NOTICE",
+                "type": "u32"
+              },
+              {
+                "name": "RECEIPT_CMR",
+                "source": "param:RECEIPT_CMR",
+                "type": "u256"
+              },
+              {
+                "name": "STATE",
+                "source": "slot:STATE",
+                "type": "u8"
+              },
+              {
+                "name": "PATH",
+                "source": "spender",
+                "type": "Either<Either<Signature, (u256, Signature)>, Either<((u32, u256, u64, u256, Signature), (u32, u256, u64, u256, Signature)), Either<(u256, u256, u32, (u64, u16, [Option<(u256, u128, u16)>; 25], Signature), (u64, u16, [Option<(u256, u128, u16)>; 25], Signature)), (u32, (u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256, u256, [u256; 7]), (u64, u8, u8, u8, u256), (u8, u32, u32, Either<(u256, u256, u256, u256, u32), ((u256, u32), u64, u256, u32)>, Option<u256>, Option<u256>), Signature)>>>"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "ORACLE",
+            "BOND_ASSET",
+            "NOTICE",
+            "RECEIPT_CMR",
+            "STATE"
+          ],
+          "leaf": "terms"
+        }
+      ]
+    },
+    "version": 1
+  },
+  "template_hash": "80b754530e597ee70b4f63c71b2b827e1f9a8c8e79e0affb1e91476691d4aee3",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}

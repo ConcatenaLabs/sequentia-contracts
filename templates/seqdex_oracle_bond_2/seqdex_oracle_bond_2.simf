@@ -1,0 +1,504 @@
+/* seqdex/oracle-bond-v2: coins a SeqDEX perpetuals oracle signer puts behind
+ * its format-3 roots, its QuorumStepCert votes and its signatures over Bitcoin
+ * pledges. Anyone who shows a fault burns at least 95% of a coin.
+ *
+ * The output is
+ *
+ *     P2TR(NUMS, TapBranch(TapLeaf_0xbe(CMR),
+ *          H_TapData(ORACLE || BOND_ASSET || NOTICE || RECEIPT_CMR || STATE)))
+ *
+ * params ORACLE (the signer's key), BOND_ASSET (the asset the bond is held in,
+ *        internal byte order), NOTICE (a BIP68 relative lock in units of 512
+ *        seconds, as its nSequence value) and RECEIPT_CMR (the root of the
+ *        seqdex/btc-pledge-receipt program whose coins SLASH_TAPSIGHASH reads);
+ * slot   STATE: 0 while bonded, 1 once notice is given.
+ *
+ * Every coin at the address is a bond on its own. The coin at input k owns
+ * output 2k. No path signs over the rest of the transaction.
+ *
+ *   NOTICE    the oracle key, while bonded. Output 2k is this bond with STATE
+ *             1 and at least the whole coin. The key signs
+ *             tagged(BOND, 0x01 || genesis || txid || vout).
+ *   WITHDRAW  the oracle key, once notice is given and the coin has waited
+ *             NOTICE by its own sequence. Output 2k pays DEST at least the
+ *             whole coin. The key signs
+ *             tagged(BOND, 0x02 || genesis || txid || vout || DEST).
+ *
+ * The slashes are anyone's, in either state. Each burns at least
+ * floor(9,500 * c / 10,000) of a coin of c to OP_RETURN at output 2k:
+ *
+ *   SLASH_F3_ROOT     two format-3 messages by ORACLE at one time or one
+ *                     sequence number, over two markets roots.
+ *   SLASH_QC          two QuorumStepCert votes by ORACLE for one step of one
+ *                     committee on one chain, over two checkpoints.
+ *   SLASH_TAPSIGHASH  a signature by ORACLE over a BIP341 digest that spends a
+ *                     pledge through L_liquidate, when the pledge's receipt,
+ *                     at input r and again at output 2r, did not certify
+ *                     exactly that Bitcoin transaction.
+ *
+ * Every input and output read here is explicit. The inputs have no annex and
+ * no issuance, and the outputs no nonce. */
+// include output_reader
+// include relative_lock
+// include attestation
+
+/* One row of a checkpoint, its 50 bytes as they are signed. */
+type Row = (u256, u128, u16);
+
+/* A format-3 message's own fields: time, markets root, sequence, beacon. */
+type Root = (u32, u256, u64, u256, Signature);
+
+/* A vote's own fields: epoch, count, rows. */
+type Vote = (u64, u16, [Option<Row>; 25], Signature);
+
+/* PledgeStatic: the asset, the registration outpoint, the satoshis, the
+ * Bitcoin outpoint, the trader's and the clearing maker's Bitcoin keys, the
+ * clearing maker's script, the release hash, the funding and longstop heights,
+ * the least release bond, the Bitcoin output key, VAULT_ID and K_1 to K_7. */
+type Pledge = (u256, (u256, u32), u64, (u256, u32), (u256, u256), List<u8, 64>, u256, (u32, u32), u64, u256, u256, [u256; 7]);
+
+/* A receipt's own state: epoch, credit_expired, seize_expired, status and
+ * expected_sha_outputs. */
+type Receipt = (u64, u8, u8, u8, u256);
+
+/* What a BIP341 digest commits of the coins it spends: with ANYONECANPAY off,
+ * the four hashes and the input's index; with it on, the input's outpoint,
+ * amount, output key and sequence. */
+type Spent = Either<(u256, u256, u256, u256, u32), ((u256, u32), u64, u256, u32)>;
+
+/* The rest of the digest: hash_type, nVersion, nLockTime, the coins, the
+ * annex's hash if there is one, and the hash of the outputs (or of the single
+ * output) unless hash_type is NONE. */
+type Digest = (u8, u32, u32, Spent, Option<u256>, Option<u256>);
+
+/* The start of SHA256(tag || tag || ...). */
+fn tagged(tag: u256) -> Ctx8 {
+    jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), tag), tag)
+}
+
+/* SHA256 of the script P2TR(NUMS, TapBranch(leaf, data)). */
+fn covenant_script(leaf: u256, data: u256) -> u256 {
+    let nums: u256 = 0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
+    let key: u256 = jet::build_taptweak(nums, jet::build_tapbranch(leaf, data));
+    att_beacon_script_hash(key)
+}
+
+fn bond_data(oracle: Pubkey, asset: u256, notice: u32, receipt: u256, state: u8) -> u256 {
+    let ctx: Ctx8 = jet::tapdata_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, oracle);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, notice);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, receipt);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, state);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+/* The start of every digest the oracle key signs for a bond. */
+fn bond_ctx(kind: u8) -> Ctx8 {
+    let (txid, vout): (u256, u32) = jet::current_prev_outpoint();
+    let ctx: Ctx8 = tagged(0xa564e4ae4e11e467ff558ad7e43e627aedf5562e43b9c1acce595824b954784f);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, kind);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, jet::genesis_block_hash());
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, txid);
+    jet::sha_256_ctx_8_add_4(ctx, vout)
+}
+
+/* Input i has no annex, no issuance and no reissuance. */
+fn clean_input(i: u32) {
+    assert!(is_none::<u256>(unwrap(jet::input_annex_hash(i))));
+    assert!(is_none::<bool>(unwrap(jet::issuance(i))));
+}
+
+/* The output input i owns: 2i. */
+fn own_output(i: u32) -> u32 {
+    let (carry, twice): (bool, u32) = jet::add_32(i, i);
+    assert!(jet::eq_1(<bool>::into(carry), 0));
+    twice
+}
+
+/* Output i pays `script` at least `least` of `asset`, explicitly and with no
+ * nonce. */
+fn pays_at_least(i: u32, asset: u256, least: u64, script: u256) {
+    let (id, value, s): (u256, u64, u256) = out_explicit(i);
+    assert!(jet::eq_256(id, asset));
+    assert!(jet::eq_256(s, script));
+    assert!(jet::le_64(least, value));
+    out_no_nonce(i);
+}
+
+/* floor(9,500 * c / 10,000) = floor(19 * c / 20), exactly. With c = 20q + r it
+ * is 19q + floor(19r / 20). Neither product overflows: 19q < c, and 19r is at
+ * most 361. */
+fn burn_least(c: u64) -> u64 {
+    let (q, r): (u64, u64) = jet::div_mod_64(c, 20);
+    let (high, whole): (u64, u64) = <u128>::into(jet::multiply_64(19, q));
+    let (zero, small): (u32, u32) = <u64>::into(r);
+    let (carry, sum): (bool, u64) = jet::add_64(whole, jet::divide_64(jet::multiply_32(19, small), 20));
+    sum
+}
+
+/* The digest of a format-3 message by `oracle`, whose version, depth and key
+ * are written here, with the signature checked. */
+fn root_verify(oracle: Pubkey, time: u32, root: u256, seq: u64, beacon: u256, sig: Signature) {
+    assert!(jet::le_32(500000000, time));
+    assert!(jet::eq_1(<bool>::into(jet::eq_256(beacon, 0)), 0));
+    let ctx: Ctx8 = tagged(0x04f9b4b5362359ba6ca6a54cd7eda8bb680ed8f0946ab8e818b47be8f907beed);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x03);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, oracle);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, att_le32(time));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x08);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, root);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, att_le64(seq));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, beacon);
+    jet::bip_0340_verify((oracle, jet::sha_256_ctx_8_finalize(ctx)), sig);
+}
+
+fn slash_root(oracle: Pubkey, one: Root, two: Root) {
+    let (time1, root1, seq1, beacon1, sig1): (u32, u256, u64, u256, Signature) = one;
+    let (time2, root2, seq2, beacon2, sig2): (u32, u256, u64, u256, Signature) = two;
+    root_verify(oracle, time1, root1, seq1, beacon1, sig1);
+    root_verify(oracle, time2, root2, seq2, beacon2, sig2);
+    let same_time: u1 = <bool>::into(jet::eq_32(time1, time2));
+    let same_seq: u1 = <bool>::into(jet::eq_64(seq1, seq2));
+    assert!(jet::eq_1(jet::or_1(same_time, same_seq), 1));
+    assert!(jet::eq_1(<bool>::into(jet::eq_256(root1, root2)), 0));
+}
+
+/* Row i of a vote is present exactly when i is below the count. */
+fn add_row(row: Option<Row>, acc: (Ctx8, u16, u16)) -> (Ctx8, u16, u16) {
+    let (ctx, i, count): (Ctx8, u16, u16) = acc;
+    let used: bool = jet::lt_16(i, count);
+    let ctx: Ctx8 = match row {
+        Some(bytes: Row) => {
+            assert!(used);
+            let (a, b, c): (u256, u128, u16) = bytes;
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, a);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, b);
+            jet::sha_256_ctx_8_add_2(ctx, c)
+        },
+        None => {
+            assert!(jet::eq_1(<bool>::into(used), 0));
+            ctx
+        },
+    };
+    let (carry, next): (bool, u16) = jet::increment_16(i);
+    (ctx, next, count)
+}
+
+/* The digest of a vote by `oracle`, with the signature checked. `ctx` holds the
+ * tag, the chain and the committee. */
+fn vote_digest(oracle: Pubkey, ctx: Ctx8, step: u32, vote: Vote) -> u256 {
+    let (epoch, count, rows, sig): (u64, u16, [Option<Row>; 25], Signature) = vote;
+    assert!(jet::le_16(1, count));
+    assert!(jet::le_16(count, 25));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, att_le64(epoch));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, att_le32(step));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, att_le16(count));
+    let (ctx, i, n): (Ctx8, u16, u16) = array_fold::<add_row, 25>(rows, (ctx, 0, count));
+    let digest: u256 = jet::sha_256_ctx_8_finalize(ctx);
+    jet::bip_0340_verify((oracle, digest), sig);
+    digest
+}
+
+fn slash_vote(oracle: Pubkey, chain: u256, committee: u256, step: u32, one: Vote, two: Vote) {
+    let ctx: Ctx8 = tagged(0x9c625f12a6b0419a1c0e8fc60c4317ae8a8b4332017086d947e55138fb7dbf56);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, chain);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, committee);
+    let digest1: u256 = vote_digest(oracle, ctx, step, one);
+    let digest2: u256 = vote_digest(oracle, ctx, step, two);
+    assert!(jet::eq_1(<bool>::into(jet::eq_256(digest1, digest2)), 0));
+}
+
+/* A Bitcoin outpoint's 36 bytes. */
+fn add_outpoint(ctx: Ctx8, outpoint: (u256, u32)) -> Ctx8 {
+    let (txid, vout): (u256, u32) = outpoint;
+    jet::sha_256_ctx_8_add_4(jet::sha_256_ctx_8_add_32(ctx, txid), att_le32(vout))
+}
+
+/* The script OP_1 <key> after its length, 35 bytes. */
+fn add_p2tr(ctx: Ctx8, key: u256) -> Ctx8 {
+    jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_2(jet::sha_256_ctx_8_add_1(ctx, 0x22), 0x5120), key)
+}
+
+fn count_byte(byte: u8, n: u8) -> u8 {
+    let (carry, next): (bool, u8) = jet::increment_8(n);
+    next
+}
+
+fn add_byte(byte: u8, ctx: Ctx8) -> Ctx8 {
+    jet::sha_256_ctx_8_add_1(ctx, byte)
+}
+
+fn add_key(key: u256, ctx: Ctx8) -> Ctx8 {
+    jet::sha_256_ctx_8_add_32(ctx, key)
+}
+
+/* The hash a receipt commits of its PledgeStatic: the pledge's fields in the
+ * order of the vault's state, the numbers little-endian and the script after
+ * its length in one byte, then VAULT_ID and K_1 to K_7. */
+fn pledge_hash(pledge: Pledge) -> u256 {
+    let (asset, registration, sats, coin, users, clearing_spk, h_rel, heights, bond, q_vault, vault, keys): Pledge = pledge;
+    let (trader, clearing): (u256, u256) = users;
+    let (fund, longstop): (u32, u32) = heights;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_init(), 0x01);
+    let ctx: Ctx8 = add_outpoint(jet::sha_256_ctx_8_add_32(ctx, asset), registration);
+    let ctx: Ctx8 = add_outpoint(jet::sha_256_ctx_8_add_8(ctx, att_le64(sats)), coin);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, trader);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, clearing);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, fold::<count_byte, 64>(clearing_spk, 0));
+    let ctx: Ctx8 = fold::<add_byte, 64>(clearing_spk, ctx);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, h_rel);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, att_le32(fund));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, att_le32(longstop));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, att_le64(bond));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, q_vault);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, vault);
+    jet::sha_256_ctx_8_finalize(array_fold::<add_key, 7>(keys, ctx))
+}
+
+/* H_TapData(pledge_static_hash || bound_funding_epoch:8 || credit_expired:1 ||
+ * seize_expired:1 || status:1 || expected_sha_outputs), the epoch
+ * little-endian: a receipt's data leaf. */
+fn receipt_data(static_hash: u256, state: Receipt) -> u256 {
+    let (epoch, credit_expired, seize_expired, status, expected): (u64, u8, u8, u8, u256) = state;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::tapdata_init(), static_hash);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, att_le64(epoch));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, credit_expired);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, seize_expired);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, status);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, expected))
+}
+
+/* K_2 to K_7 each follow the last key's checksig and these eleven bytes:
+ * OP_SWAP OP_SIZE OP_0NOTEQUAL OP_IF OP_SIZE <64> OP_EQUALVERIFY OP_ENDIF
+ * OP_SWAP and the push. `head` is that checksig and the first seven. */
+fn add_member(ctx: Ctx8, head: u64, key: u256) -> Ctx8 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, head);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x88687c20);
+    jet::sha_256_ctx_8_add_32(ctx, key)
+}
+
+/* Bitcoin's TapLeaf hash, version 0xc0, of L_liquidate, which is 414 bytes:
+ *
+ *   <VAULT_ID> OP_DROP <PLEDGE_TOKEN_ASSET> OP_DROP
+ *   OP_SIZE <64> OP_EQUALVERIFY <P_clearing> OP_CHECKSIGVERIFY
+ *   OP_SIZE OP_0NOTEQUAL OP_IF OP_SIZE <64> OP_EQUALVERIFY OP_ENDIF <K_1> OP_CHECKSIG
+ *   OP_SWAP OP_SIZE OP_0NOTEQUAL OP_IF OP_SIZE <64> OP_EQUALVERIFY OP_ENDIF OP_SWAP
+ *       <K_i> OP_CHECKSIGADD                                 for i = 2 to 7
+ *   OP_5 OP_GREATERTHANOREQUAL
+ */
+fn liquidate_leaf(vault: u256, asset: u256, clearing: u256, keys: [u256; 7]) -> u256 {
+    let [k1, k2, k3, k4, k5, k6, k7]: [u256; 7] = keys;
+    let ctx: Ctx8 = tagged(0xaeea8fdc4208983105734b58081d1e2638d35f1cb54008d4d357ca03be78e9ee);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xc0fd9e01);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_1(ctx, 0x20), vault);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_2(ctx, 0x7520), asset);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x75820140);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_2(ctx, 0x8820), clearing);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0xad82926382014088);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_add_2(ctx, 0x6820), k1);
+    let ctx: Ctx8 = add_member(ctx, 0xac7c829263820140, k2);
+    let ctx: Ctx8 = add_member(ctx, 0xba7c829263820140, k3);
+    let ctx: Ctx8 = add_member(ctx, 0xba7c829263820140, k4);
+    let ctx: Ctx8 = add_member(ctx, 0xba7c829263820140, k5);
+    let ctx: Ctx8 = add_member(ctx, 0xba7c829263820140, k6);
+    let ctx: Ctx8 = add_member(ctx, 0xba7c829263820140, k7);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0xba55);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_1(ctx, 0xa2))
+}
+
+/* BIP341's TapSighash of a tapscript spend of `leaf` that runs no
+ * OP_CODESEPARATOR. hash_type is one BIP341 allows, and what the witness gives
+ * is exactly what that hash_type commits. */
+fn tap_sighash(digest: Digest, leaf: u256) -> u256 {
+    let (hash_type, version, lock_time, spent, annex, outputs): Digest = digest;
+    // 0x00 to 0x03 and 0x81 to 0x83.
+    assert!(jet::eq_8(jet::and_8(hash_type, 0x7c), 0x00));
+    assert!(jet::eq_1(<bool>::into(jet::eq_8(hash_type, 0x80)), 0));
+    let anyone_can_pay: bool = jet::eq_8(jet::and_8(hash_type, 0x80), 0x80);
+    let base: u8 = jet::and_8(hash_type, 0x03);
+    let none: bool = jet::eq_8(base, 0x02);
+    let single: bool = jet::eq_8(base, 0x03);
+
+    let ctx: Ctx8 = tagged(0xf40a48df4b2a70c8b4924bf2654661ed3d95fd66a313eb87237597c628e4a031);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x00);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, hash_type);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, att_le32(version));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, att_le32(lock_time));
+    let ctx: Ctx8 = match spent {
+        Left(all: (u256, u256, u256, u256, u32)) => {
+            assert!(jet::eq_1(<bool>::into(anyone_can_pay), 0));
+            let (prevouts, amounts, scripts, sequences, index): (u256, u256, u256, u256, u32) = all;
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, prevouts);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, amounts);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, scripts);
+            jet::sha_256_ctx_8_add_32(ctx, sequences)
+        },
+        Right(one: ((u256, u32), u64, u256, u32)) => {
+            assert!(anyone_can_pay);
+            ctx
+        },
+    };
+    // The outputs' hash, here for ALL and after the annex for SINGLE.
+    let ctx: Ctx8 = match outputs {
+        Some(hash: u256) => {
+            assert!(jet::eq_1(<bool>::into(none), 0));
+            match single {
+                true => ctx,
+                false => jet::sha_256_ctx_8_add_32(ctx, hash),
+            }
+        },
+        None => {
+            assert!(none);
+            ctx
+        },
+    };
+    // spend_type: a tapscript spend, without an annex or with one.
+    let ctx: Ctx8 = match annex {
+        Some(hash: u256) => jet::sha_256_ctx_8_add_1(ctx, 0x03),
+        None => jet::sha_256_ctx_8_add_1(ctx, 0x02),
+    };
+    let ctx: Ctx8 = match spent {
+        Left(all: (u256, u256, u256, u256, u32)) => {
+            let (prevouts, amounts, scripts, sequences, index): (u256, u256, u256, u256, u32) = all;
+            jet::sha_256_ctx_8_add_4(ctx, att_le32(index))
+        },
+        Right(one: ((u256, u32), u64, u256, u32)) => {
+            let (coin, sats, key, sequence): ((u256, u32), u64, u256, u32) = one;
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(add_outpoint(ctx, coin), att_le64(sats));
+            jet::sha_256_ctx_8_add_4(add_p2tr(ctx, key), att_le32(sequence))
+        },
+    };
+    let ctx: Ctx8 = match annex {
+        Some(hash: u256) => jet::sha_256_ctx_8_add_32(ctx, hash),
+        None => ctx,
+    };
+    let ctx: Ctx8 = match single {
+        true => jet::sha_256_ctx_8_add_32(ctx, unwrap(outputs)),
+        false => ctx,
+    };
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, leaf);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x00);
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_4(ctx, 0xffffffff))
+}
+
+/* One more condition beside those that hold so far. */
+fn both(so_far: u1, condition: bool) -> u1 {
+    jet::and_1(so_far, <bool>::into(condition))
+}
+
+/* Whether the digest is of the one transaction the receipt certified. An
+ * ANYONECANPAY digest never is: its hash_type is not 0x00. */
+fn certified(digest: Digest, pledge: Pledge, state: Receipt) -> u1 {
+    let (hash_type, version, lock_time, spent, annex, outputs): Digest = digest;
+    let (asset, registration, sats, coin, users, clearing_spk, h_rel, heights, bond, q_vault, vault, keys): Pledge = pledge;
+    let (fund, longstop): (u32, u32) = heights;
+    let (epoch, credit_expired, seize_expired, status, expected): (u64, u8, u8, u8, u256) = state;
+    match spent {
+        Left(all: (u256, u256, u256, u256, u32)) => {
+            let (prevouts, amounts, scripts, sequences, index): (u256, u256, u256, u256, u32) = all;
+            // nLockTime <= h_btc_longstop - 288, as integers.
+            let (late, cutoff): (bool, u32) = jet::add_32(lock_time, 288);
+            let ok: u1 = jet::complement_1(<bool>::into(late));
+            let ok: u1 = both(ok, jet::le_32(cutoff, longstop));
+            let ok: u1 = both(ok, jet::eq_8(status, 2));
+            let ok: u1 = both(ok, jet::eq_8(hash_type, 0x00));
+            let ok: u1 = both(ok, jet::eq_32(version, 3));
+            let want: u256 = jet::sha_256_ctx_8_finalize(add_outpoint(jet::sha_256_ctx_8_init(), coin));
+            let ok: u1 = both(ok, jet::eq_256(prevouts, want));
+            let want: u256 = jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_8(jet::sha_256_ctx_8_init(), att_le64(sats)));
+            let ok: u1 = both(ok, jet::eq_256(amounts, want));
+            let want: u256 = jet::sha_256_ctx_8_finalize(add_p2tr(jet::sha_256_ctx_8_init(), q_vault));
+            let ok: u1 = both(ok, jet::eq_256(scripts, want));
+            // SHA256 of the one nSequence 0xfffffffd, little-endian.
+            let want: u256 = 0x23e9829bfb4e23fbd3c4848baa035af15d73bcb83e510f7f097f90a21a4280d2;
+            let ok: u1 = both(ok, jet::eq_256(sequences, want));
+            let ok: u1 = both(ok, is_none::<u256>(annex));
+            let ok: u1 = both(ok, jet::eq_32(index, 0));
+            match outputs {
+                Some(hash: u256) => both(ok, jet::eq_256(hash, expected)),
+                None => 0,
+            }
+        },
+        Right(one: ((u256, u32), u64, u256, u32)) => 0,
+    }
+}
+
+/* The receipt at input r, held again by output 2r. Its one atom of
+ * PLEDGE_TOKEN_ASSET is what makes its state the pledge's own. */
+fn slash_seizure(oracle: Pubkey, cmr: u256, k: u32, r: u32, pledge: Pledge, state: Receipt, digest: Digest, sig: Signature) {
+    assert!(jet::eq_1(<bool>::into(jet::eq_32(r, k)), 0));
+    clean_input(r);
+    let (asset, registration, sats, coin, users, clearing_spk, h_rel, heights, bond, q_vault, vault, keys): Pledge = pledge;
+    let (trader, clearing): (u256, u256) = users;
+    let script: u256 = covenant_script(jet::build_tapleaf_simplicity(cmr), receipt_data(pledge_hash(pledge), state));
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(r)), script));
+    let (held, atoms): (Asset1, Amount1) = unwrap(jet::input_amount(r));
+    assert!(jet::eq_256(unwrap_right::<(u1, u256)>(held), asset));
+    assert!(jet::eq_64(unwrap_right::<(u1, u256)>(atoms), 1));
+    out_require(own_output(r), asset, 1, script);
+
+    // The leaf is built from the receipt's own pledge, never given.
+    let hash: u256 = tap_sighash(digest, liquidate_leaf(vault, asset, clearing, keys));
+    jet::bip_0340_verify((oracle, hash), sig);
+    assert!(jet::eq_1(certified(digest, pledge, state), 0));
+}
+
+fn main() {
+    let oracle: Pubkey = witness::ORACLE;
+    let asset: u256 = witness::BOND_ASSET;
+    let delay: u32 = witness::NOTICE;
+    let receipt: u256 = witness::RECEIPT_CMR;
+    let state: u8 = witness::STATE;
+
+    // The parameters and the state are the data leaf's.
+    assert!(jet::eq_256(bond_data(oracle, asset, delay, receipt, state), unwrap(jet::tappath(0))));
+
+    // The coin is clean and holds the bond's asset, explicitly.
+    let k: u32 = jet::current_index();
+    clean_input(k);
+    let (held, c): (u256, u64) = in_explicit_current();
+    assert!(jet::eq_256(held, asset));
+    let main: u32 = own_output(k);
+
+    match witness::PATH {
+        Left(own: Either<Signature, (u256, Signature)>) => match own {
+            Left(sig: Signature) => {
+                assert!(jet::eq_8(state, 0));
+                jet::bip_0340_verify((oracle, jet::sha_256_ctx_8_finalize(bond_ctx(1))), sig);
+                let next: u256 = bond_data(oracle, asset, delay, receipt, 1);
+                pays_at_least(main, asset, c, covenant_script(jet::tapleaf_hash(), next));
+            },
+            Right(w: (u256, Signature)) => {
+                let (dest, sig): (u256, Signature) = w;
+                assert!(jet::eq_8(state, 1));
+                // NOTICE counts time. A count of blocks leaves no withdrawal.
+                rel_lock_time(unwrap_right::<u16>(unwrap(jet::parse_sequence(delay))));
+                let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(bond_ctx(2), dest);
+                jet::bip_0340_verify((oracle, jet::sha_256_ctx_8_finalize(ctx)), sig);
+                pays_at_least(main, asset, c, dest);
+            },
+        },
+        Right(fault: Either<(Root, Root), Either<(u256, u256, u32, Vote, Vote), (u32, Pledge, Receipt, Digest, Signature)>>) => {
+            match fault {
+                Left(roots: (Root, Root)) => {
+                    let (one, two): (Root, Root) = roots;
+                    slash_root(oracle, one, two);
+                },
+                Right(other: Either<(u256, u256, u32, Vote, Vote), (u32, Pledge, Receipt, Digest, Signature)>) => match other {
+                    Left(votes: (u256, u256, u32, Vote, Vote)) => {
+                        let (chain, committee, step, one, two): (u256, u256, u32, Vote, Vote) = votes;
+                        slash_vote(oracle, chain, committee, step, one, two);
+                    },
+                    Right(seizure: (u32, Pledge, Receipt, Digest, Signature)) => {
+                        let (r, pledge, held, digest, sig): (u32, Pledge, Receipt, Digest, Signature) = seizure;
+                        slash_seizure(oracle, receipt, k, r, pledge, held, digest, sig);
+                    },
+                },
+            };
+            // SHA256 of the script OP_RETURN, 0x6a.
+            let op_return: u256 = 0x189f40034be7a199f1fa9891668ee3ab6049f82d38c68be70f596eab2e1857b7;
+            pays_at_least(main, asset, burn_least(c), op_return);
+        },
+    };
+}
