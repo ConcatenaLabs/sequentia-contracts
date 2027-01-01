@@ -46,6 +46,12 @@
         "leaf": "receipt",
         "name": "co_spend_with_anchor",
         "who": "anyone, with the vault's anchor and principal"
+      },
+      {
+        "effect": "While STATUS is 0, a distinct clean input must hold exactly two explicit atoms of VAULT_TOKEN_ASSET. Both parties sign sig_all_hash. The named output holds the explicit receipt with either a nondecreasing epoch and flags (STATUS 0), or the same epoch and flags (STATUS 1). EXPECTED_SHA_OUTPUTS stays zero.",
+        "leaf": "receipt",
+        "name": "co_spend_vtxo_splice",
+        "who": "the trader and clearing maker together, with their Bitcoin keys from the pledge"
       }
     ],
     "slots": [
@@ -80,20 +86,20 @@
         "type": "u256"
       }
     ],
-    "summary": "The one atom of a Bitcoin pledge's token, holding the pledge's state for a SeqDEX perpetuals vault: whether it still counts as collateral, whether it can still be seized, and whether the vault released it or certified one Bitcoin transaction that seizes it. Anyone marks it expired once the chain is anchored near the pledge's longstop height, the vault's anchor moves it otherwise, and it passes unchanged beside a bond of one of the pledge's oracles. No spend carries an annex.",
+    "summary": "One atom of a Bitcoin pledge's token records its credit, seizure and release status for a SeqDEX perpetuals vault. Anyone can mark expiry near the longstop height. The vault's anchor can rebind, release or certify a seizure. The trader and clearing maker can rebind or release together in a VTXO splice. The coin passes unchanged beside a bond of one of the pledge's oracles. No spend carries an annex.",
     "tree": {
       "branch": [
         {
           "leaf": "receipt",
           "simplicity": {
-            "cmr": "d69a1d48eaf02b8a71fb453a9926ab473135b617c79af4137b02a65619a3bd0e",
+            "cmr": "bff929f0fa17d2b14baa4fb4230e202f2380073d88d15c80c1f72a661a0d8c40",
             "compiler": {
               "name": "simplicityhl",
               "version": "0.7.2"
             },
-            "max_cost_wu": 2341,
+            "max_cost_wu": 2346,
             "source": "seqdex_btc_pledge_receipt.simf",
-            "source_sha256": "a0e527d12c30bfb98aeb85cf9da344e44be372e6f5fd78a739126c8d90606875",
+            "source_sha256": "078f38b410c9c30c593f878f9c5cbb056695b39b235778a6844f391f74d69cc3",
             "witness": [
               {
                 "name": "PLEDGE_STATIC_HASH",
@@ -138,7 +144,7 @@
               {
                 "name": "PATH",
                 "source": "spender",
-                "type": "Either<Either<((u256, u256, u256, u256), u32, (u256, u256, u32, u8)), bool>, ((u256, u256, u256, u256), u32, u32, Either<(u64, u8, u8), Option<u256>>)>"
+                "type": "Either<Either<((u256, u256, u256, u256), u32, (u256, u256, u32, u8)), bool>, ((u256, u256, u256, u256), u32, u32, Either<Either<(u64, u8, u8), Option<u256>>, (Option<(u64, u8, u8)>, Signature, Signature)>)>"
               }
             ]
           }
@@ -159,7 +165,7 @@
     },
     "version": 1
   },
-  "template_hash": "d8b3205b3ede1dd90f96da075c842fee1e4237fe5823958cb7b8ba3236fa38e1",
+  "template_hash": "dd4dab408131152753c2c7ff684a2f418a5401a63166909f377c91d64d9e3f47",
   "chains": [
     {
       "name": "sequentia-testnet",
