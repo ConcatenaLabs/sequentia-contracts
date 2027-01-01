@@ -1,0 +1,130 @@
+{
+  "descriptor": 2,
+  "template": {
+    "budget": {
+      "max": 4000050,
+      "offset": 50,
+      "per_witness_byte": 4
+    },
+    "internal_key": "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+    "name": "seqdex/lmr-vault",
+    "params": [],
+    "paths": [
+      {
+        "effect": "From CLAIM_START the maker's award moves to its vest at output 1, and output 0 keeps the rest in the vault with that leaf spent.",
+        "leaf": "vault",
+        "name": "claim",
+        "who": "the maker"
+      },
+      {
+        "effect": "From CLAIM_START the maker whose award is the whole balance moves it to its vest at output 0, with nothing else but an optional fee output.",
+        "leaf": "vault",
+        "name": "drain",
+        "who": "the maker"
+      }
+    ],
+    "slots": [
+      {
+        "label": "SHA256 of ASSET, H_GENESIS, CLIFF_BLOCKS, EPOCH_ID, DEPTH and MERKLE_ROOT",
+        "name": "STATE",
+        "role": "hash",
+        "type": "u256"
+      }
+    ],
+    "summary": "Keyless vault of one LMR epoch's awards: each maker claims its leaf of a 16 to 48 level tree into a version 2 vest.",
+    "tree": {
+      "branch": [
+        {
+          "leaf": "vault",
+          "simplicity": {
+            "cmr": "08e5f39bb26269ee8d205b285442029868cbe31df073bb5cbfe53104018729b9",
+            "compiler": {
+              "name": "simplicityhl",
+              "version": "0.7.2"
+            },
+            "max_cost_wu": 6205,
+            "source": "seqdex_lmr_vault_2.simf",
+            "source_sha256": "62a0ff38065ef1668b8c31c6b45af8ff0e4533dbbc43eb5a9439af3f042d4373",
+            "witness": [
+              {
+                "name": "ASSET",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "H_GENESIS",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "CLIFF_BLOCKS",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "EPOCH_ID",
+                "source": "spender",
+                "type": "u32"
+              },
+              {
+                "name": "DEPTH",
+                "source": "spender",
+                "type": "u8"
+              },
+              {
+                "name": "MERKLE_ROOT",
+                "source": "spender",
+                "type": "u256"
+              },
+              {
+                "name": "LEAF_INDEX",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "MAKER_PUBKEY",
+                "source": "spender",
+                "type": "Pubkey"
+              },
+              {
+                "name": "CLAIM_AMOUNT",
+                "source": "spender",
+                "type": "u64"
+              },
+              {
+                "name": "SIBLINGS",
+                "source": "spender",
+                "type": "[u256; 48]"
+              },
+              {
+                "name": "SIG",
+                "source": "spender",
+                "type": "Signature"
+              }
+            ]
+          }
+        },
+        {
+          "data": [
+            "STATE"
+          ],
+          "leaf": "state"
+        }
+      ]
+    },
+    "version": 2
+  },
+  "template_hash": "0f581a24ec444d08ffcabcf15bc3b4ed52504ce9e4cbea6d8e92f8ce8baccff7",
+  "chains": [
+    {
+      "name": "sequentia-testnet",
+      "genesis": "ddd11d54c87a2bd94400fd31ce05d8e1110bb4b78e7103f738342086fc4ea92e",
+      "bech32_hrp": "tb"
+    },
+    {
+      "name": "elementsregtest",
+      "genesis": null,
+      "bech32_hrp": "ert"
+    }
+  ]
+}
