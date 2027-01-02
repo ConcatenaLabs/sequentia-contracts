@@ -239,8 +239,13 @@ so none needs an annex, which the programs would refuse.
 cargo run --bin seqc -- lint templates/seqdex_perp_liq_init_clock/*.simf templates/seqdex_perp_aux_escrow/*.simf
 cargo run --bin seqc -- descriptor check templates/seqdex_perp_liq_init_clock templates/seqdex_perp_aux_escrow
 cargo test --test seqdex_perp_liq_aux
+harness/run.py x10 --node-repo /path/to/Sequentia
 ```
 
 The tests run both programs on the Bit Machine. The principal, the anchor and the
-contest clock in them are scripts whose programs are not run. The harness does not
-yet spend these templates on a regtest node.
+contest clock in them are scripts whose programs are not run.
+
+The anchored regtest `x10` matures the liquidation clock after 30 blocks
+and replaces it with a contest clock on timeout. It carries the auxiliary
+escrow through the timeout and the cooperative roll, then spends it on
+close. It does not run initiation, challenge or price settlement.

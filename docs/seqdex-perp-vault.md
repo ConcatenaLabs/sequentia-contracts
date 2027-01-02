@@ -440,6 +440,7 @@ signed by the clearing maker. Its budget is 9.7 percent above its cost.
 cargo run --bin seqc -- lint templates/seqdex_perp_vault/*.simf
 cargo run --bin seqc -- descriptor check templates/seqdex_perp_vault
 cargo test --release --test seqdex_perp_vault
+harness/run.py x10 --node-repo /path/to/Sequentia
 ```
 
 The tests run the program on the Bit Machine for every path, and the anchor, the
@@ -448,7 +449,12 @@ the clocks that are made and the Bitcoin proof are scripts there, and no program
 theirs runs. Bytes shared with Arca, the wallet kit, SeqDEX and the oracle are compared
 with values those repositories give.
 
-The harness does not yet spend this template on a regtest node. The tapscript of the
-Bitcoin proof was spent once by hand on a regtest node that follows a Bitcoin regtest
-chain: it opened at six confirmations, and not earlier, nor with another amount, key,
-output, transaction, height, token or floor. That run is not part of this repository.
+The anchored regtest `x10` rolls an ordinary contest into a vault. The trader
+and clearing maker then close the vault together, burn the anchor and spend
+the auxiliary escrow. The test does not run initiation, challenge or price
+settlement.
+
+The tapscript of the Bitcoin proof was spent once by hand on a regtest node
+that follows a Bitcoin regtest chain. It opened at six confirmations, and not
+earlier, nor with another amount, key, output, transaction, height, token or
+floor. That run is not part of this repository.

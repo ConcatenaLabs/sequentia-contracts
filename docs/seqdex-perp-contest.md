@@ -327,6 +327,7 @@ dearest is a finalization with every collateral, at 173,915 WU.
 cargo run --bin seqc -- lint templates/seqdex_perp_contest/*.simf
 cargo run --bin seqc -- descriptor check templates/seqdex_perp_contest
 cargo test --release --test seqdex_perp_contest
+harness/run.py x10 --node-repo /path/to/Sequentia
 ```
 
 The tests run the program on the Bit Machine for every path. `seqdex/perp-vault`'s own
@@ -336,4 +337,7 @@ a script only. Every payment is compared with the specification's formulas, in s
 arithmetic, to the last atom: at each boundary, at the extremes of every range, in 48
 random vaults, and in one case whose amounts the wallet kit gives.
 
-The harness does not yet spend this template on a regtest node.
+The anchored regtest `x10` funds a liquidation contest directly. After the
+timeout it resumes as an ordinary contest at hop 1. The trader raises the
+clock floor and both parties roll the contest into a vault. The test does
+not run initiation, challenge or price settlement.

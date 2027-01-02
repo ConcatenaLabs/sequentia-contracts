@@ -289,8 +289,14 @@ cargo run --bin seqc -- lint templates/seqdex_solvent_release_escrow/*.simf temp
 cargo run --bin seqc -- descriptor check templates/seqdex_solvent_release_escrow \
   templates/seqdex_perp_principal_anchor templates/seqdex_perp_contest_clock
 cargo test --test seqdex_perp_companions
+harness/run.py x10 --node-repo /path/to/Sequentia
 ```
 
 The tests run the programs on the Bit Machine, the anchor and the clock over one
 transaction. The principal and the liquidation clock in them are scripts whose
-programs are not run. The harness does not yet spend these templates on a regtest node.
+programs are not run.
+
+The anchored regtest `x10` raises the contest clock's floor by 600 seconds,
+merges the clock into the anchor on a cooperative roll and burns the anchor
+on close. It pays one release bond by reveal and another by timeout.
+It does not run initiation, challenge or price settlement.
