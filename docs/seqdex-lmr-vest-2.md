@@ -173,5 +173,8 @@ cargo test --test seqdex_lmr_vest_2
 ```
 
 `UPDATE_LMR_VEST_2_FILLS=1` with the last command rewrites `fills.json`. The
-tests run the program on the Bit Machine. The harness does not yet spend this
-template on a regtest node.
+tests run the program on the Bit Machine.
+
+The anchored regtest [`x11`](../harness/tests/x11_seqdex_paylock_btc_lmr.py)
+splits the first grant into seven staking outputs with nonstandard relay
+enabled. It does not run linear release.

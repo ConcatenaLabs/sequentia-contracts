@@ -178,5 +178,8 @@ cargo test --test seqdex_lmr_vault_2
 ```
 
 `UPDATE_LMR_VAULT_2_FILLS=1` with the last command rewrites `fills.json`. The
-tests run the program on the Bit Machine. The harness does not yet spend this
-template on a regtest node.
+tests run the program on the Bit Machine.
+
+The anchored regtest [`x11`](../harness/tests/x11_seqdex_paylock_btc_lmr.py)
+runs two claims against a 16-level tree. The first updates the root and the
+second drains the vault. The test does not run claims on deeper trees.
