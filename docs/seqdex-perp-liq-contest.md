@@ -249,3 +249,7 @@ cargo run --bin seqc -- descriptor check templates/seqdex_perp_liq_contest/descr
 cargo test --test descriptor vectors_cover_every_order_of_every_branch_with_both_parities
 cargo test --test seqdex_perp_liq_contest --test foreign_gate --test descriptor
 ```
+
+The anchored regtest `x10` funds a liquidation contest directly and lets it
+time out into an ordinary contest without running initiation, challenge or
+price settlement.

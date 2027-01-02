@@ -209,5 +209,8 @@ cargo test --test seqdex_lmr_emitter
 ```
 
 `UPDATE_LMR_EMITTER_FILLS=1` with the last command rewrites `fills.json`. The
-tests run the program on the Bit Machine. The harness does not yet spend this
-template on a regtest node.
+tests run the program on the Bit Machine.
+
+The anchored regtest [`x11`](../harness/tests/x11_seqdex_paylock_btc_lmr.py)
+rotates the committee key and releases the full epoch 1 cap into the vault.
+It does not skip an epoch, exhaust the reserve or run a late emission.
